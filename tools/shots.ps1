@@ -34,6 +34,25 @@ $seed = @'
     if (sc === 'light') {
       st.settings.theme = 'light';
       U.storage.set(KEY, st);
+    } else if (sc === 'tablet' || sc === 'mobile') {
+      st.settings.viewMode = sc;
+      st.collapsedTouched = false;
+      st.collapsed = { left: false, right: false };
+      U.storage.set(KEY, st);
+    } else if (sc === 'collapsed') {
+      st.collapsed = { left: true, right: true };
+      st.collapsedTouched = true;
+      U.storage.set(KEY, st);
+    } else if (sc === 'ai-settings') {
+      st.tab = 'settings';
+      st.settings.viewMode = 'desktop';
+      var aiSeed = st.settings.ai || {};
+      aiSeed.provider = 'openrouter';
+      aiSeed.baseUrl = 'https://openrouter.ai/api/v1';
+      aiSeed.model = 'deepseek/deepseek-chat-v3-0324:free';
+      aiSeed.rememberKey = true;
+      st.settings.ai = aiSeed;
+      U.storage.set(KEY, st);
     } else if (sc === 'portfolio') {
       st.tab = 'portfolio';
       U.storage.set(KEY, st);
@@ -226,6 +245,20 @@ $scenario = @'
       } else if (sc === 'settings') {
         IV.App.openTab('settings');
         await sleep(700);
+      } else if (sc === 'ai-settings') {
+        IV.App.openTab('settings');
+        await waitFor(function () { return document.querySelector('#tab-settings'); }, 5000);
+        await sleep(400);
+        var titles = Array.prototype.slice.call(document.querySelectorAll('#tab-settings .section-title'));
+        for (var ti = 0; ti < titles.length; ti++) {
+          if ((titles[ti].textContent || '').indexOf('Inteligencia') >= 0) {
+            titles[ti].scrollIntoView({ block: 'start' });
+            break;
+          }
+        }
+        await sleep(700);
+      } else if (sc === 'tablet' || sc === 'mobile' || sc === 'collapsed') {
+        await sleep(1300);
       } else if (sc === 'picker') {
         IV.App.openSymbolPicker();
         await sleep(600);
@@ -291,7 +324,11 @@ $all = @(
   @{ name = 'interval';  hash = 'interval';  w = 1600; h = 900; budget = 22000 },
   @{ name = 'stock';     hash = 'stock';     w = 1600; h = 900; budget = 26000 },
   @{ name = 'narrow';    hash = 'main';      w = 1024; h = 768; budget = 14000 },
-  @{ name = 'portfolio-narrow'; hash = 'portfolio'; w = 1024; h = 768; budget = 18000 }
+  @{ name = 'portfolio-narrow'; hash = 'portfolio'; w = 1024; h = 768; budget = 18000 },
+  @{ name = 'tablet';    hash = 'tablet';    w = 1280; h = 800; budget = 16000 },
+  @{ name = 'mobile';    hash = 'mobile';    w = 500; h = 900; budget = 16000 },
+  @{ name = 'collapsed'; hash = 'collapsed'; w = 1600; h = 900; budget = 16000 },
+  @{ name = 'ai-settings'; hash = 'ai-settings'; w = 1600; h = 900; budget = 18000 }
 )
 
 if ($Only) {
