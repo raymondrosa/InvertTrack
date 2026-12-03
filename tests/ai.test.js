@@ -1,0 +1,839 @@
+/*!
+ * InverTrack · tests/ai.test.js
+ * Pruebas del motor local de IV.AI y del cliente LLM (sin DOM, sin red).
+ * Ejecutar: node tests/ai.test.js
+ *
+ * Carga las utilidades reales (js/util.js) para probar el formato y el
+ * markdown seguros, y luego js/ai.js con un `global.IV` preparado.
+ * Cualquier intento de red real se considera un fallo de la prueba.
+ */
+'use strict';
+
+const assert = require('assert');
+const path = require('path');
+
+/* Red de seguridad: si algo intenta usar fetch de verdad, falla. */
+let fetchCalls = 0;
+global.fetch = function () {
+  fetchCalls++;
+  throw new Error('fetch no permitido en las pruebas');
+};
+
+/* 1) Utilidades reales (solo lógica; no tocan el DOM al cargar). */
+require(path.join(__dirname, '..', 'js', 'util.js'));
+
+/* 2) Módulo bajo prueba. */
+require(path.join(__dirname, '..', 'js', 'ai.js'));
+
+const IV = global.IV;
+const AI = IV.AI;
+const I = AI._internal;
+const U = IV.util;
+
+/* ============================================================
+ * Datos sintéticos (deterministas)
+ * ============================================================ */
+function round(v, d) {
+  const f = Math.pow(10, d == null ? 2 : d);
+  return Math.round(v * f) / f;
+}
+
+function makeCandles(n, start, base) {
+  const out = [];
+  let price = base;
+  for (let i = 0; i < n; i++) {
+    const drift = Math.sin(i / 6) * 0.0035 + 0.0006;
+    const o = price;
+    price = round(price * (1 + drift), 4);
+    const c = price;
+    const h = round(Math.max(o, c) * 1.002, 4);
+    const l = round(Math.min(o, c) * 0.998, 4);
+    out.push({ t: start + i * 3600, o, h, l, c, v: 100 + (i % 13) });
+  }
+  return out;
+}
+
+function makeSnapshot() {
+  return {
+    ok: true,
+    last: 97011.2,
+    prevClose: 95820.5,
+    change: 1190.7,
+    changePct: 1.24,
+    ema20: 96500.4,
+    ema50: 95100.8,
+    ema200: 91200.5,
+    sma20: 96400,
+    sma50: 95000,
+    sma200: 91000,
+    vwap: 96330,
+    trend: { direction: 'up', strength: 62, label: 'Alcista', emaAligned: true, priceVsEma200: 6.4, slopePct: 0.42 },
+    momentum: { rsi: 58.3, rsiState: 'neutro', macdValue: 120.4, macdSignal: 108.0, macdHist: 12.4, macdState: 'alcista', stochK: 72.1, stochD: 68.9 },
+    volatility: { atr: 412.3, atrPct: 0.42, bbWidth: 2.4, bbPctB: 0.68, regime: 'media' },
+    volume: { last: 412, avg20: 380, ratio: 1.08, state: 'normal' },
+    levels: {
+      support: 95200,
+      resistance: 99100,
+      supports: [{ price: 95200, strength: 3, touches: 4, kind: 'support' }],
+      resistances: [{ price: 99100, strength: 2, touches: 2, kind: 'resistance' }],
+      pivots: [96300]
+    },
+    structure: { higherHighs: true, higherLows: true, lowerHighs: false, lowerLows: false, description: 'máximos y mínimos crecientes' },
+    range: { high: 98100, low: 80000, high52w: 108000, low52w: 80000, drawdownPct: 10.2, distToHighPct: -10.2, distToLowPct: 21.3 },
+    patterns: [{ index: 120, kind: 'engulfing', direction: 'bull', name: 'Envolvente alcista', note: 'posible continuación' }],
+    score: 42,
+    verdict: 'Alcista',
+    risk: { atrPct: 0.42, label: 'medio', suggestedStop: 94500, target1: 99100, target2: 100800, rr: 0.8 },
+    stats: { candles: 300, from: 1700000000, to: 1701076400, intervalSec: 3600 }
+  };
+}
+
+const SNAPSHOT = makeSnapshot();
+const SNAPSHOT_JSON = JSON.stringify(SNAPSHOT);
+const CANDLES = makeCandles(300, 1700000000, 90000);
+const CANDLES_JSON = JSON.stringify(CANDLES);
+const BTC_SPEC = { id: 'BTCUSDT', label: 'BTC/USDT', name: 'Bitcoin', type: 'crypto', currency: 'USD', exchange: 'Binance' };
+const FUNDAMENTALS = {
+  ok: true,
+  source: 'CoinGecko',
+  asOf: '2025-12-03',
+  data: {
+    marketCap: 1920000000000,
+    volume24h: 45000000000,
+    circulating: 19800000,
+    maxSupply: 21000000,
+    ath: 108000,
+    athChangePct: -10.2,
+    high52: 108000,
+    low52: 80000,
+    pe: 24.5,
+    eps: 3.2,
+    dividendYield: 0.55,
+    beta: 1.1,
+    sector: 'Tecnología',
+    industry: 'Software',
+    changes: { d1: 0.5, d7: 2.1, d30: 8.4, d90: 20, y1: 45 }
+  }
+};
+
+/* El análisis "real" lo aporta el módulo de indicadores; aquí usamos un
+ * snapshot sintético para probar el motor de redacción del informe. */
+IV.Indicators = {
+  analyze: function () { return SNAPSHOT; }
+};
+
+/* ============================================================
+ * Runner mínimo de pruebas
+ * ============================================================ */
+let passed = 0;
+const failures = [];
+
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log('  ✓ ' + name);
+  } catch (err) {
+    failures.push({ name, err });
+    console.error('  ✗ ' + name);
+    console.error('    ' + String(err && err.stack ? err.stack : err).split('\n').slice(0, 4).join('\n    '));
+  }
+}
+
+function reportOpts(extra) {
+  return Object.assign({
+    mode: 'technical',
+    symbol: BTC_SPEC,
+    interval: '1h',
+    candles: CANDLES,
+    fetchDaily: false,
+    fetchFundamentals: false
+  }, extra || {});
+}
+
+/* ============================================================
+ * DOM mínimo para probar mount() sin navegador
+ * ============================================================ */
+function makeDom() {
+  function classListOf(node) {
+    return {
+      _set: function () {
+        const set = Object.create(null);
+        String(node.className || '').split(/\s+/).forEach(function (c) { if (c) set[c] = true; });
+        return set;
+      },
+      _write: function (set) { node.className = Object.keys(set).join(' '); },
+      add: function () {
+        const set = this._set();
+        for (let i = 0; i < arguments.length; i++) set[arguments[i]] = true;
+        this._write(set);
+      },
+      remove: function () {
+        const set = this._set();
+        for (let i = 0; i < arguments.length; i++) delete set[arguments[i]];
+        this._write(set);
+      },
+      contains: function (c) { return !!this._set()[c]; },
+      toggle: function (c, force) {
+        const on = force === undefined ? !this.contains(c) : !!force;
+        if (on) this.add(c); else this.remove(c);
+        return on;
+      }
+    };
+  }
+
+  function El(tag) {
+    this.nodeType = 1;
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.style = {};
+    this.dataset = {};
+    this.attrs = {};
+    this.listeners = {};
+    this.className = '';
+    this.id = '';
+    this._text = '';
+    this._html = '';
+    this._classList = null;
+    this.scrollTop = 0;
+    this.scrollHeight = 0;
+    this.clientHeight = 0;
+  }
+  El.prototype.appendChild = function (child) {
+    if (!child) return child;
+    if (child.parentNode && typeof child.parentNode.removeChild === 'function') child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  };
+  El.prototype.removeChild = function (child) {
+    const i = this.children.indexOf(child);
+    if (i >= 0) this.children.splice(i, 1);
+    if (child) child.parentNode = null;
+    return child;
+  };
+  El.prototype.setAttribute = function (k, v) { this.attrs[k] = String(v); };
+  El.prototype.removeAttribute = function (k) { delete this.attrs[k]; };
+  El.prototype.addEventListener = function (evt, fn) {
+    (this.listeners[evt] = this.listeners[evt] || []).push(fn);
+  };
+  El.prototype.removeEventListener = function (evt, fn) {
+    const arr = this.listeners[evt] || [];
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  };
+  El.prototype.click = function () {
+    (this.listeners.click || []).forEach(function (fn) { fn({ target: this }); });
+  };
+  Object.defineProperty(El.prototype, 'firstChild', {
+    get: function () { return this.children[0] || null; }
+  });
+  Object.defineProperty(El.prototype, 'textContent', {
+    get: function () { return this._text; },
+    set: function (v) { this._text = String(v); this.children = []; }
+  });
+  Object.defineProperty(El.prototype, 'innerHTML', {
+    get: function () { return this._html; },
+    set: function (v) { this._html = String(v); }
+  });
+  Object.defineProperty(El.prototype, 'classList', {
+    get: function () {
+      if (!this._classList) this._classList = classListOf(this);
+      return this._classList;
+    }
+  });
+
+  const head = new El('head');
+  const body = new El('body');
+  const html = new El('html');
+  html.appendChild(head);
+  html.appendChild(body);
+
+  function walk(node, fn) {
+    if (!node) return;
+    fn(node);
+    (node.children || []).forEach(function (c) { walk(c, fn); });
+  }
+
+  const document = {
+    head,
+    body,
+    documentElement: html,
+    readyState: 'complete',
+    createElement: function (tag) { return new El(tag); },
+    createTextNode: function (v) { return { nodeType: 3, textContent: String(v), parentNode: null }; },
+    getElementById: function (id) {
+      let found = null;
+      walk(html, function (n) { if (!found && n.id === id) found = n; });
+      return found;
+    },
+    querySelector: function () { return null; },
+    addEventListener: function () {},
+    removeEventListener: function () {}
+  };
+  return { document, El };
+}
+
+function textOf(node) {
+  const out = [];
+  (function walk(node) {
+    if (!node) return;
+    if (node.nodeType === 3) { out.push(node.textContent); return; }
+    if (node._text) out.push(node._text);
+    if (node._html) out.push(String(node._html).replace(/<[^>]*>/g, ' '));
+    (node.children || []).forEach(walk);
+  })(node);
+  return out.join(' ');
+}
+
+function findButton(node, label) {
+  let found = null;
+  (function walk(n) {
+    if (!n || found) return;
+    if (n.nodeType === 1 && n.tagName === 'BUTTON' && (n._text === label || textOf(n).trim() === label)) {
+      found = n;
+      return;
+    }
+    (n.children || []).forEach(walk);
+  })(node);
+  return found;
+}
+
+/* ============================================================
+ * Pruebas
+ * ============================================================ */
+(async function main() {
+  console.log('IV.AI · motor local y LLM (sin DOM ni red)');
+  console.log('');
+
+  await test('carga de módulos y API pública', function () {
+    assert.ok(IV, 'IV no existe');
+    assert.ok(U && typeof U.fmt.price === 'function', 'IV.util no cargó');
+    assert.strictEqual(typeof AI.mount, 'function');
+    assert.strictEqual(typeof AI.buildReport, 'function');
+    assert.strictEqual(typeof AI.localAnswer, 'function');
+    assert.strictEqual(typeof AI.refresh, 'function');
+    assert.strictEqual(typeof AI.destroy, 'function');
+    assert.ok(I && typeof I.requestLLM === 'function', 'faltan ganchos internos');
+    assert.strictEqual(fetchCalls, 0, 'nadie debe llamar a fetch');
+  });
+
+  await test('buildReport technical: secciones y cifras reales del snapshot', async function () {
+    const rep = await AI.buildReport(reportOpts());
+    assert.strictEqual(rep.ok, true);
+    assert.strictEqual(rep.mode, 'technical');
+    assert.strictEqual(rep.analysisOk, true);
+    assert.strictEqual(rep.source, 'local');
+    assert.strictEqual(rep.symbolId, 'BTCUSDT');
+    assert.strictEqual(rep.disclaimer.indexOf('Análisis educativo'), 0);
+    assert.ok(rep.markdown.indexOf('# Informe técnico · BTC/USDT') === 0, 'título incorrecto');
+    assert.strictEqual(rep.markdown.indexOf('## Informe técnico'), -1);
+
+    ['## Resumen ejecutivo', '## Tendencia y estructura', '## Momentum',
+      '## Volatilidad y riesgo', '## Niveles clave', '## Plan sugerido', '## Advertencias'
+    ].forEach(function (h) {
+      assert.ok(rep.markdown.includes(h), 'falta la sección ' + h);
+    });
+    assert.ok(!rep.markdown.includes('## Fundamental'), 'el informe técnico no debe incluir fundamentales');
+
+    /* Números reales del snapshot, con el formato de IV.util */
+    assert.ok(rep.markdown.includes(U.fmt.price(SNAPSHOT.last)), 'falta el último precio');
+    assert.ok(rep.markdown.includes(U.fmt.price(SNAPSHOT.levels.support)), 'falta el soporte');
+    assert.ok(rep.markdown.includes(U.fmt.price(SNAPSHOT.levels.resistance)), 'falta la resistencia');
+    assert.ok(rep.markdown.includes(U.fmt.num(SNAPSHOT.momentum.rsi, 1)), 'falta el RSI');
+    assert.ok(rep.markdown.includes(U.fmt.price(SNAPSHOT.volatility.atr)), 'falta el ATR');
+    assert.ok(rep.markdown.includes('score +42/100'), 'falta el score');
+    assert.ok(rep.markdown.includes('Alcista'), 'falta el veredicto');
+    assert.ok(rep.markdown.includes('Análisis educativo; no es asesoría financiera'));
+    assert.ok(rep.markdown.includes('R:R'), 'el plan debe mostrar R:R');
+    assert.strictEqual(rep.cards.length, 7);
+    assert.strictEqual(rep.analysis, SNAPSHOT);
+    assert.strictEqual(fetchCalls, 0, 'el motor local no debe usar red');
+  });
+
+  await test('buildReport es determinista y no muta sus entradas', async function () {
+    const a = await AI.buildReport(reportOpts());
+    const b = await AI.buildReport(reportOpts());
+    assert.strictEqual(a.markdown, b.markdown);
+    assert.strictEqual(JSON.stringify(CANDLES), CANDLES_JSON, 'las velas cambiaron');
+    assert.strictEqual(JSON.stringify(SNAPSHOT), SNAPSHOT_JSON, 'el snapshot cambió');
+    assert.ok(a.markdown.indexOf(String(a.generatedAt)) === -1, 'la marca de tiempo no debe filtrarse al markdown');
+  });
+
+  await test('buildReport full y fundamental con datos fundamentales', async function () {
+    const full = await AI.buildReport(reportOpts({ mode: 'full', fundamentals: FUNDAMENTALS }));
+    assert.ok(full.markdown.startsWith('# Informe completo · BTC/USDT'));
+    assert.ok(full.markdown.includes('## Fundamental'));
+    assert.ok(full.markdown.includes('## Momentum'));
+    assert.ok(full.markdown.includes('CoinGecko'));
+    assert.ok(full.markdown.includes('Capitalización de mercado'));
+    assert.ok(full.markdown.includes(U.fmt.pct(2.1)), 'debe citar el rendimiento a 7 días');
+    assert.ok(full.markdown.includes(U.fmt.price(108000)), 'debe citar el ATH');
+
+    const fund = await AI.buildReport(reportOpts({ mode: 'fundamental', fundamentals: FUNDAMENTALS }));
+    assert.ok(fund.markdown.startsWith('# Informe fundamental · BTC/USDT'));
+    assert.ok(fund.markdown.includes('## Fundamental'));
+    assert.ok(!fund.markdown.includes('## Momentum'), 'el informe fundamental no lleva momentum técnico');
+    assert.ok(fund.markdown.includes('CoinGecko'));
+    assert.strictEqual(fetchCalls, 0);
+  });
+
+  await test('buildReport cartera: P&L, tabla y concentración', async function () {
+    const portfolio = {
+      currency: 'USD',
+      positions: [
+        { symbolId: 'BTCUSDT', qty: 0.5, avgPrice: 90000 },
+        { symbolId: 'ETHUSDT', qty: 2, avgPrice: 3000 }
+      ]
+    };
+    const quotes = { ETHUSDT: { price: 3200 } };
+    const rep = await AI.buildReport(reportOpts({ mode: 'portfolio', portfolio, quotes }));
+    const last = CANDLES[CANDLES.length - 1].c;
+    const value = 0.5 * last + 2 * 3200;
+    const invested = 0.5 * 90000 + 2 * 3000;
+    const pnl = value - invested;
+
+    assert.ok(rep.markdown.startsWith('# Análisis de cartera'));
+    assert.ok(rep.markdown.includes('BTCUSDT'));
+    assert.ok(rep.markdown.includes('ETHUSDT'));
+    assert.ok(rep.markdown.includes('| Símbolo | Cantidad |'));
+    assert.ok(rep.portfolio && rep.portfolio.positions.length === 2);
+    assert.ok(Math.abs(rep.portfolio.value - value) < 1e-6, 'valor de mercado incorrecto');
+    assert.ok(Math.abs(rep.portfolio.pnl - pnl) < 1e-6, 'P&L incorrecto');
+    assert.ok(rep.markdown.includes(U.fmt.money(rep.portfolio.pnl, 'USD')), 'el markdown debe citar el P&L');
+    assert.ok(rep.markdown.includes('Exposición por activo'));
+    assert.strictEqual(fetchCalls, 0);
+  });
+
+  await test('buildReport tolera velas vacías y argumentos ausentes', async function () {
+    const empty = await AI.buildReport(reportOpts({ candles: [] }));
+    assert.strictEqual(empty.ok, true);
+    assert.strictEqual(empty.analysisOk, false);
+    assert.strictEqual(empty.analysis, null);
+    assert.strictEqual(empty.cards.length, 0);
+    assert.ok(empty.markdown.includes('insuficientes'), 'debe avisar de datos insuficientes');
+    assert.ok(empty.markdown.includes('## Advertencias'));
+
+    const none = await AI.buildReport();
+    assert.strictEqual(none.ok, true);
+    assert.strictEqual(typeof none.markdown, 'string');
+    assert.ok(none.markdown.length > 60);
+    assert.strictEqual(none.mode, 'technical');
+    assert.strictEqual(fetchCalls, 0);
+  });
+
+  await test('buildReport tolera fallos de IV.Market (sin romper la promesa)', async function () {
+    IV.Market = {
+      candles: function () { throw new Error('fallo de red simulado'); },
+      fundamentals: function () { throw new Error('fallo de red simulado'); }
+    };
+    try {
+      const rep = await AI.buildReport(reportOpts({ mode: 'full', fetchDaily: true, fetchFundamentals: true }));
+      assert.strictEqual(rep.ok, true);
+      assert.strictEqual(rep.dailyAnalysis, null);
+      assert.strictEqual(rep.fundamentals, null);
+      assert.ok(rep.markdown.includes('## Fundamental'));
+      assert.ok(rep.markdown.includes('No hay datos fundamentales disponibles'));
+      assert.strictEqual(fetchCalls, 0);
+    } finally {
+      delete IV.Market;
+    }
+  });
+
+  await test('IV.Market solo se consulta para el marco/modo necesarios', async function () {
+    const calls = [];
+    IV.Market = {
+      candles: async function () { calls.push('candles'); return { candles: makeCandles(120, 1700000000, 90000) }; },
+      fundamentals: async function () { calls.push('fundamentals'); return { ok: false, error: 'sin clave' }; }
+    };
+    try {
+      await AI.buildReport(reportOpts({ mode: 'technical', fetchDaily: true, fetchFundamentals: true }));
+      assert.deepStrictEqual(calls, ['candles'], 'technical solo debe pedir velas diarias');
+      calls.length = 0;
+      await AI.buildReport(reportOpts({ mode: 'fundamental', fetchDaily: true, fetchFundamentals: true }));
+      assert.deepStrictEqual(calls, ['fundamentals'], 'fundamental solo debe pedir fundamentales');
+    } finally {
+      delete IV.Market;
+    }
+  });
+
+  await test('tarjetas de resumen con datos reales', function () {
+    const cards = I.buildCards(SNAPSHOT);
+    assert.strictEqual(cards.length, 7);
+    const byKey = {};
+    cards.forEach(function (c) { byKey[c.key] = c; });
+    assert.strictEqual(byKey.veredicto.value, 'Alcista');
+    assert.strictEqual(byKey.veredicto.hint, 'score +42/100');
+    assert.strictEqual(byKey.tendencia.value, 'Alcista');
+    assert.strictEqual(byKey.tendencia.hint, 'fuerza 62/100');
+    assert.strictEqual(byKey.rsi.value, U.fmt.num(58.3, 1));
+    assert.strictEqual(byKey.macd.value, U.fmt.num(120.4, 2));
+    assert.ok(byKey.atr.value.includes(U.fmt.price(412.3)));
+    assert.ok(byKey.niveles.value.includes(U.fmt.price(95200)));
+    assert.ok(byKey.niveles.value.includes(U.fmt.price(99100)));
+    assert.strictEqual(byKey.patron.value, 'Envolvente alcista');
+    assert.deepStrictEqual(I.buildCards(null), []);
+    assert.deepStrictEqual(I.buildCards({}), []);
+  });
+
+  await test('plan educativo con ATR y niveles (stop bajo soporte, R:R)', function () {
+    const plan = I.buildPlan(SNAPSHOT);
+    assert.ok(plan, 'debe calcularse el plan');
+    assert.strictEqual(plan.entry, 97011.2);
+    assert.ok(plan.stop < plan.entry, 'el stop debe estar bajo la entrada');
+    /* Prefiere el stop bajo el soporte (95.200) antes que el del analizador (94.500) */
+    assert.ok(plan.stop > 94500, 'debe elegir el stop basado en el soporte');
+    assert.ok(Math.abs(plan.stop - 95096.925) < 0.02, 'stop inesperado: ' + plan.stop);
+    assert.ok(plan.target1 > plan.entry);
+    assert.ok(plan.rr1 > 0, 'debe calcular R:R');
+    assert.strictEqual(plan.rr1, 0.8, 'usa el R:R del analizador cuando es válido');
+
+    /* Fallback sin `risk`: stop más cercano entre 1,5×ATR y bajo el soporte */
+    const withSupport = I.buildPlan({ last: 100, volatility: { atr: 5 }, levels: { support: 97, resistance: 106 } });
+    assert.ok(Math.abs(withSupport.stop - 95.75) < 1e-9, 'stop basado en soporte: ' + withSupport.stop);
+    assert.strictEqual(withSupport.target1, 106);
+    assert.ok(Math.abs(withSupport.rr1 - (106 - 100) / (100 - 95.75)) < 1e-9);
+
+    const atrOnly = I.buildPlan({ last: 100, volatility: { atr: 2 } });
+    assert.ok(Math.abs(atrOnly.stop - 97) < 1e-9, 'stop por ATR: ' + atrOnly.stop);
+    assert.ok(Math.abs(atrOnly.target1 - 103) < 1e-9);
+    assert.ok(Math.abs(atrOnly.rr1 - 1) < 1e-9);
+
+    assert.strictEqual(I.buildPlan({ last: null }), null);
+  });
+
+  await test('chat local: responde por palabras clave con números reales', function () {
+    const data = {
+      symbol: BTC_SPEC,
+      interval: '1h',
+      candles: CANDLES,
+      analysis: SNAPSHOT,
+      daily: SNAPSHOT,
+      fundamentals: FUNDAMENTALS,
+      portfolio: {
+        currency: 'USD',
+        positions: [{ symbolId: 'BTCUSDT', qty: 1, avgPrice: 90000 }]
+      }
+    };
+    const trend = AI.localAnswer('¿Cómo está la tendencia?', data);
+    assert.ok(/alcista/i.test(trend), 'la respuesta de tendencia debe citar la dirección');
+    assert.ok(trend.includes(U.fmt.price(SNAPSHOT.ema20)), 'debe citar las EMAs');
+
+    const rsi = AI.localAnswer('rsi', data);
+    assert.ok(rsi.includes(U.fmt.num(58.3, 1)), 'debe citar el RSI real');
+    assert.ok(/neutro/i.test(rsi));
+
+    const stop = AI.localAnswer('¿Dónde pongo el stop?', data);
+    const plan = I.buildPlan(SNAPSHOT);
+    assert.ok(stop.includes(U.fmt.price(plan.stop)), 'debe citar el stop calculado');
+    assert.ok(stop.includes('Análisis educativo'));
+
+    const risk = AI.localAnswer('¿riesgos del activo?', data);
+    assert.ok(risk.includes(U.fmt.price(SNAPSHOT.volatility.atr)), 'debe citar el ATR');
+
+    const levels = AI.localAnswer('soportes y resistencias', data);
+    assert.ok(levels.includes(U.fmt.price(95200)) && levels.includes(U.fmt.price(99100)));
+
+    const fund = AI.localAnswer('fundamentales', data);
+    assert.ok(fund.includes('CoinGecko'));
+    assert.ok(fund.includes(U.fmt.compact(1920000000000)));
+
+    const portfolio = AI.localAnswer('¿Cómo va la cartera?', data);
+    assert.ok(portfolio.includes('Cartera actual'));
+    assert.ok(portfolio.includes('P&L'));
+
+    const summary = AI.localAnswer('resumen', data);
+    assert.ok(/Resumen de BTC\/USDT/.test(summary));
+
+    const hello = AI.localAnswer('hola', data);
+    assert.ok(/motor local/i.test(hello));
+
+    const unknown = AI.localAnswer('¿Qué me recomiendas sobre la vida?', data);
+    assert.ok(/Resumen rápido/.test(unknown), 'pregunta desconocida -> resumen');
+    assert.ok(!/recomiendo comprar/i.test(unknown));
+
+    const noData = AI.localAnswer('tendencia', {});
+    assert.ok(/No hay datos suficientes/i.test(noData));
+  });
+
+  await test('contexto JSON para el LLM: símbolo, indicadores, niveles y cierres', function () {
+    const ctx = I.buildContextJSON({
+      symbol: BTC_SPEC,
+      interval: '1h',
+      candles: CANDLES,
+      analysis: SNAPSHOT,
+      daily: SNAPSHOT,
+      fundamentals: FUNDAMENTALS
+    });
+    const obj = JSON.parse(ctx);
+    assert.strictEqual(obj.simbolo.id, 'BTCUSDT');
+    assert.strictEqual(obj.simbolo.etiqueta, 'BTC/USDT');
+    assert.strictEqual(obj.simbolo.moneda, 'USD');
+    assert.strictEqual(obj.marco, '1h');
+    assert.strictEqual(obj.precio.ultimo, 97011.2);
+    assert.strictEqual(obj.tendencia.direccion, 'up');
+    assert.strictEqual(obj.momentum.rsi, 58.3);
+    assert.strictEqual(obj.volatilidad.atr, 412.3);
+    assert.strictEqual(obj.niveles.soporte, 95200);
+    assert.strictEqual(obj.niveles.resistencia, 99100);
+    assert.deepStrictEqual(obj.ultimos_cierres, CANDLES.slice(-20).map(function (c) { return c.c; }));
+    assert.strictEqual(obj.diario.veredicto, 'Alcista');
+    assert.strictEqual(obj.fundamentales.capitalizacion, 1920000000000);
+    assert.strictEqual(obj.fundamentales.sector, 'Tecnología');
+    assert.ok(obj.plan_calculado && obj.plan_calculado.stop != null);
+    assert.ok(obj.veredicto === 'Alcista' && obj.score === 42);
+  });
+
+  await test('aviso: el markdown del informe es seguro frente a HTML del símbolo', async function () {
+    const evil = await AI.buildReport(reportOpts({
+      symbol: { id: 'X<script>', label: '<img src=x onerror=alert(1)>', name: '<b>x</b>', type: 'crypto' }
+    }));
+    const html = U.md(evil.markdown);
+    assert.ok(!html.includes('<img'), 'no debe aparecer HTML crudo');
+    assert.ok(!html.includes('<script'), 'no debe aparecer <script>');
+  });
+
+  await test('requestLLM OpenAI-compatible: URL, auth y streaming SSE', async function () {
+    const encoder = new TextEncoder();
+    const sse = [
+      'data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"Hola "}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"mundo"}}]}\n\n',
+      ': comentario keep-alive\n\n',
+      'data: [DONE]\n\n'
+    ].join('');
+    let captured = null;
+    const fakeFetch = async function (url, init) {
+      captured = { url, init };
+      const stream = new ReadableStream({
+        start: function (c) { c.enqueue(encoder.encode(sse)); c.close(); }
+      });
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    };
+    const deltas = [];
+    const out = await I.requestLLM({
+      config: { provider: 'openai', baseUrl: 'https://api.test/v1', apiKey: 'test-key', model: 'gpt-test', temperature: 0.3, maxTokens: 120 },
+      messages: [{ role: 'user', content: 'Analiza BTC' }],
+      fetchImpl: fakeFetch,
+      onDelta: function (p) { deltas.push(p); }
+    });
+    assert.strictEqual(out.text, 'Hola mundo');
+    assert.deepStrictEqual(deltas, ['Hola ', 'mundo']);
+    assert.strictEqual(captured.url, 'https://api.test/v1/chat/completions');
+    assert.strictEqual(captured.init.method, 'POST');
+    assert.strictEqual(captured.init.headers.Authorization, 'Bearer test-key');
+    const sent = JSON.parse(captured.init.body);
+    assert.strictEqual(sent.model, 'gpt-test');
+    assert.strictEqual(sent.stream, true);
+    assert.strictEqual(sent.temperature, 0.3);
+    assert.strictEqual(sent.max_tokens, 120);
+    assert.strictEqual(sent.messages[0].role, 'system');
+    assert.ok(sent.messages[0].content.includes('español'), 'system prompt en español');
+    assert.strictEqual(sent.messages[1].content, 'Analiza BTC');
+  });
+
+  await test('requestLLM Gemini: URL, cuerpo y streaming SSE', async function () {
+    const encoder = new TextEncoder();
+    const sse = 'data: {"candidates":[{"content":{"parts":[{"text":"Hola "}]}}]}\n\n' +
+      'data: {"candidates":[{"content":{"parts":[{"text":"Gemini"}]}}]}\n\n';
+    let captured = null;
+    const fakeFetch = async function (url, init) {
+      captured = { url, init };
+      const stream = new ReadableStream({
+        start: function (c) { c.enqueue(encoder.encode(sse)); c.close(); }
+      });
+      return new Response(stream, { status: 200 });
+    };
+    const out = await I.requestLLM({
+      config: { provider: 'gemini', apiKey: 'gk', model: 'gemini-2.0-flash' },
+      messages: [{ role: 'user', content: 'Analiza BTC' }],
+      fetchImpl: fakeFetch
+    });
+    assert.strictEqual(out.text, 'Hola Gemini');
+    assert.ok(captured.url.indexOf('/models/gemini-2.0-flash:streamGenerateContent') > -1, captured.url);
+    assert.ok(captured.url.indexOf('alt=sse') > -1);
+    assert.ok(captured.url.indexOf('key=gk') > -1);
+    const body = JSON.parse(captured.init.body);
+    assert.ok(body.systemInstruction.parts[0].text.includes('español'));
+    assert.strictEqual(body.contents[0].role, 'user');
+    assert.strictEqual(body.contents[0].parts[0].text, 'Analiza BTC');
+    assert.strictEqual(body.generationConfig.temperature, 0.4);
+  });
+
+  await test('requestLLM normaliza baseUrl y respeta /chat/completions', async function () {
+    assert.strictEqual(I.completionsUrl('https://x.test/v1/'), 'https://x.test/v1/chat/completions');
+    assert.strictEqual(I.completionsUrl('https://x.test/v1/chat/completions'), 'https://x.test/v1/chat/completions');
+    assert.strictEqual(I.completionsUrl(''), '');
+    assert.ok(I.geminiUrl({ baseUrl: 'https://g.test/v1beta', model: 'gemini-2.0-flash', apiKey: 'k' })
+      .indexOf('/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse&key=k') > -1);
+    const cfg = I.normalizeProviderConfig({ provider: 'openai', temperature: 9, maxTokens: 999999 });
+    assert.strictEqual(cfg.provider, 'openai');
+    assert.strictEqual(cfg.temperature, 2);
+    assert.strictEqual(cfg.maxTokens, 8192);
+    assert.strictEqual(cfg.baseUrl, 'https://api.openai.com/v1');
+    assert.strictEqual(I.normalizeProviderConfig({}).provider, 'none');
+    assert.strictEqual(I.normalizeProviderConfig({ provider: 'openai', temperature: -5 }).temperature, 0);
+  });
+
+  await test('requestLLM: errores accionables (401, red, timeout, none)', async function () {
+    /* 401 / clave inválida */
+    let err = null;
+    try {
+      await I.requestLLM({
+        config: { provider: 'deepseek', baseUrl: 'https://api.test/v1', apiKey: 'bad', model: 'deepseek-chat' },
+        messages: [],
+        fetchImpl: async function () { return new Response('unauthorized', { status: 401 }); }
+      });
+    } catch (e) { err = e; }
+    assert.ok(err, 'debe rechazar con 401');
+    assert.strictEqual(err.ivKind, 'http');
+    assert.strictEqual(err.status, 401);
+    assert.ok(/Clave de API inválida/.test(err.message), err.message);
+    const friendly = I.llmErrorMarkdown(err);
+    assert.ok(/401/.test(friendly) || /clave/i.test(friendly));
+    assert.ok(/motor local/i.test(friendly));
+
+    /* error de red / CORS */
+    let netErr = null;
+    try {
+      await I.requestLLM({
+        config: { provider: 'openai', baseUrl: 'https://api.test/v1', apiKey: 'x', model: 'm' },
+        messages: [],
+        fetchImpl: async function () { throw new TypeError('Failed to fetch'); }
+      });
+    } catch (e) { netErr = e; }
+    assert.strictEqual(netErr.ivKind, 'network');
+    assert.ok(/CORS/.test(I.llmErrorMarkdown(netErr)));
+
+    /* timeout (60 s reales; en prueba usamos un límite corto) */
+    let timeoutErr = null;
+    try {
+      await I.requestLLM({
+        config: { provider: 'openai', baseUrl: 'https://api.test/v1', apiKey: 'x', model: 'm' },
+        messages: [],
+        timeoutMs: 25,
+        fetchImpl: function (url, init) {
+          return new Promise(function (resolve, reject) {
+            init.signal.addEventListener('abort', function () {
+              const e = new Error('aborted');
+              e.name = 'AbortError';
+              reject(e);
+            });
+          });
+        }
+      });
+    } catch (e) { timeoutErr = e; }
+    assert.ok(timeoutErr, 'debe rechazar por timeout');
+    assert.strictEqual(timeoutErr.ivKind, 'timeout');
+    assert.ok(/60|segundos/.test(I.llmErrorMarkdown(timeoutErr)));
+
+    /* proveedor none */
+    let noneErr = null;
+    try {
+      await I.requestLLM({ config: { provider: 'none' }, messages: [] });
+    } catch (e) { noneErr = e; }
+    assert.ok(noneErr);
+    assert.strictEqual(noneErr.ivKind, 'config');
+  });
+
+  await test('mount es defensivo sin DOM/ctx (no lanza)', function () {
+    assert.strictEqual(typeof document, 'undefined', 'estas pruebas son sin DOM');
+    assert.strictEqual(AI.mount(null, null), null);
+    assert.strictEqual(AI.mount({}, {}), null);
+    assert.strictEqual(AI.mount({ appendChild: 1 }, {}), null);
+    assert.doesNotThrow(function () { AI.destroy(); });
+    assert.strictEqual(fetchCalls, 0, 'nadie debe llamar a fetch');
+  });
+
+  await test('mount construye la pestaña, genera informe y responde el chat (DOM mínimo)', async function () {
+    const dom = makeDom();
+    global.document = dom.document;
+    try {
+      const host = dom.document.createElement('div');
+      const candles = makeCandles(300, 1700000000, 90000);
+      const ctx = {
+        getSymbol: function () { return BTC_SPEC; },
+        getSymbolId: function () { return 'BTCUSDT'; },
+        getInterval: function () { return '1h'; },
+        getCandles: function () { return candles; },
+        getSettings: function () { return { ai: { provider: 'none' } }; },
+        toast: function () {},
+        openTab: function () {},
+        bus: { on: function () { return function () {}; }, emit: function () {} },
+        util: U
+      };
+      const api = AI.mount(host, ctx);
+      assert.ok(api, 'mount debe devolver la API');
+      assert.ok(dom.document.getElementById('ai-css'), 'debe inyectar <style id="ai-css">');
+
+      const root = host.children[0];
+      assert.ok(root, 'debe crear el DOM de la pestaña');
+      assert.ok(String(root.className).includes('ai-root'));
+
+      const shell = textOf(root);
+      assert.ok(shell.includes('IA local (motor de reglas)'), 'cabecera de estado local');
+      assert.ok(shell.includes('Informe técnico'));
+      assert.ok(shell.includes('Fundamental'));
+      assert.ok(shell.includes('Informe completo'));
+      assert.ok(shell.includes('Análisis educativo'), 'aviso siempre visible');
+      assert.ok(shell.includes(U.fmt.price(SNAPSHOT.levels.support)), 'tarjetas con el soporte real');
+      assert.ok(shell.includes(U.fmt.price(SNAPSHOT.volatility.atr)), 'tarjetas con el ATR real');
+      assert.ok(shell.includes('RSI (14)'));
+      assert.ok(shell.includes('Enter envía · Shift+Enter salto de línea'), 'ayuda bajo el compositor');
+      assert.strictEqual(I.state.refs.input.placeholder, 'Pregunta sobre el símbolo…');
+      assert.strictEqual(I.state.refs.cards.children[0].dataset.key, 'veredicto');
+
+      /* CSS inyectado: layout de altura completa, salida flexible y tarjetas compactas */
+      const styleNode = dom.document.getElementById('ai-css');
+      assert.ok(styleNode && styleNode.textContent, 'debe existir <style id="ai-css">');
+      const css = styleNode.textContent;
+      assert.ok(css.indexOf('.ai-root{display:flex') === 0 || css.indexOf('.ai-root{display:flex') > -1, 'raíz flex');
+      assert.ok(css.includes('height:100%'), 'la pestaña ocupa toda la altura disponible');
+      assert.ok(css.includes('.ai-output{flex:1 1 auto'), 'la salida se adapta al alto restante');
+      assert.ok(css.includes('.ai-output.ai-out-empty'), 'estado vacío de la salida');
+      assert.ok(css.includes('.ai-chat-body'), 'cuerpo del chat');
+      assert.ok(css.includes('.ai-help'), 'línea de ayuda del compositor');
+      assert.strictEqual((css.match(/{/g) || []).length, (css.match(/}/g) || []).length, 'llaves CSS balanceadas');
+      assert.ok(!css.includes('\\n'), 'sin secuencias \\n literales en el CSS');
+
+      /* Informe local sin red (provider none). Simula que el usuario estaba al fondo. */
+      I.state.refs.out.scrollTop = 500;
+      await api.run('technical');
+      const rendered = textOf(root);
+      assert.ok(rendered.includes('Informe técnico'), 'título de la salida');
+      assert.ok(rendered.includes('Resumen ejecutivo'));
+      assert.ok(rendered.includes('Niveles clave'));
+      assert.ok(rendered.includes(U.fmt.price(SNAPSHOT.levels.support)), 'precio real en la salida');
+      assert.strictEqual(I.state.refs.out.scrollTop, 0, 'el informe generado debe quedar al principio');
+
+      /* Chat local por palabras clave */
+      await api.send('¿Cómo está la tendencia?');
+      const afterChat = textOf(root);
+      assert.ok(afterChat.includes('Tendencia de BTC/USDT'), 'respuesta local en el chat');
+
+      /* Detener no debe lanzar cuando no hay generación */
+      assert.doesNotThrow(function () { I.state.refs.btnStop.click(); });
+
+      /* refresh() de la pestaña montada (lo llama app.js al abrir la pestaña) */
+      assert.doesNotThrow(function () { AI.refresh(); });
+
+      assert.strictEqual(fetchCalls, 0, 'sin proveedor configurado no debe haber red');
+      AI.destroy();
+      assert.strictEqual(host.children.length, 0, 'destroy limpia el contenedor');
+    } finally {
+      delete global.document;
+    }
+  });
+
+  console.log('');
+  if (failures.length) {
+    console.error('FALLARON ' + failures.length + ' de ' + (passed + failures.length) + ' pruebas');
+    process.exitCode = 1;
+  } else {
+    console.log('OK ' + passed + ' pruebas');
+  }
+})().catch(function (err) {
+  console.error(err && err.stack ? err.stack : err);
+  process.exitCode = 1;
+});

@@ -1,0 +1,626 @@
+/*!
+ * InverTrack · tests/panels.test.js
+ * Pruebas de lógica pura de IV.Portfolio e IV.Alerts (sin navegador ni red).
+ * Ejecutar: node tests/panels.test.js   ·   Termina con "OK n pruebas".
+ * Rol: panels-dev · 2026-12-03
+ */
+'use strict';
+
+const assert = require('assert');
+const path = require('path');
+
+/* Carga de los scripts clásicos en el orden de index.html (util primero). */
+require(path.join(__dirname, '..', 'js', 'util.js'));
+require(path.join(__dirname, '..', 'js', 'portfolio.js'));
+require(path.join(__dirname, '..', 'js', 'alerts.js'));
+
+const IV = globalThis.IV;
+const U = IV.util;
+const P = IV.Portfolio;
+const A = IV.Alerts;
+const pc = P.calc;
+const ac = A.calc;
+
+let passed = 0;
+const failures = [];
+
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+  } catch (err) {
+    failures.push({ name: name, error: err });
+  }
+}
+
+/* ============================================================
+ * 1. API pública expuesta
+ * ============================================================ */
+test('IV.Portfolio expone mount/positions/refresh', function () {
+  assert.strictEqual(typeof P.mount, 'function');
+  assert.strictEqual(typeof P.positions, 'function');
+  assert.strictEqual(typeof P.refresh, 'function');
+  assert.ok(pc, 'falta IV.Portfolio.calc');
+});
+
+test('IV.Alerts expone mount/items/linesFor/openCreate/refresh', function () {
+  assert.strictEqual(typeof A.mount, 'function');
+  assert.strictEqual(typeof A.items, 'function');
+  assert.strictEqual(typeof A.linesFor, 'function');
+  assert.strictEqual(typeof A.openCreate, 'function');
+  assert.strictEqual(typeof A.refresh, 'function');
+  assert.ok(ac, 'falta IV.Alerts.calc');
+});
+
+test('positions() e items() devuelven listas vacías antes de montar', function () {
+  assert.deepStrictEqual(P.positions(), []);
+  assert.deepStrictEqual(A.items(), []);
+  assert.deepStrictEqual(A.linesFor('BTCUSDT'), []);
+});
+
+/* ============================================================
+ * 2. Conversión numérica tolerante (coma decimal española)
+ * ============================================================ */
+test('toNum acepta números, decimales con coma y rechaza basura', function () {
+  assert.strictEqual(pc.toNum(42), 42);
+  assert.strictEqual(pc.toNum('2'), 2);
+  assert.strictEqual(pc.toNum('1.234,5'), 1234.5);
+  assert.strictEqual(pc.toNum('0,25'), 0.25);
+  assert.strictEqual(pc.toNum('-3.5'), -3.5);
+  assert.ok(Number.isNaN(pc.toNum('abc')));
+  assert.ok(Number.isNaN(pc.toNum('')));
+  assert.ok(Number.isNaN(pc.toNum(null)));
+  assert.ok(Number.isNaN(pc.toNum(Infinity)));
+});
+
+/* ============================================================
+ * 3. P&L por posición
+ * ============================================================ */
+const pos = function (symbolId, qty, avgPrice, extra) {
+  return Object.assign({ id: 'p_' + symbolId, symbolId: symbolId, qty: qty, avgPrice: avgPrice }, extra || {});
+};
+
+test('P&L de posición con cotización: valor, P&L y porcentaje', function () {
+  const m = pc.positionMetrics(pos('BTCUSDT', 2, 50000), { id: 'BTCUSDT', price: 60000, change: -1000, changePct: -1.7 });
+  assert.strictEqual(m.invested, 100000);
+  assert.strictEqual(m.value, 120000);
+  assert.strictEqual(m.pnl, 20000);
+  assert.strictEqual(m.pnlPct, 20);
+  assert.strictEqual(m.estimated, false);
+  assert.strictEqual(m.price, 60000);
+  assert.strictEqual(m.dayPnl, -2000);
+  assert.strictEqual(m.dayPct, -1.7);
+});
+
+test('P&L de posición fraccionaria perdedora', function () {
+  const m = pc.positionMetrics(pos('ETHUSDT', 0.5, 100), { id: 'ETHUSDT', price: 90 });
+  assert.strictEqual(m.invested, 50);
+  assert.strictEqual(m.value, 45);
+  assert.strictEqual(m.pnl, -5);
+  assert.strictEqual(m.pnlPct, -10);
+  assert.strictEqual(m.dayPnl, 0);
+  assert.strictEqual(m.dayPct, null);
+});
+
+test('Sin cotización se usa avgPrice y se marca estimado', function () {
+  const m = pc.positionMetrics(pos('XYZ', 3, 20), null);
+  assert.strictEqual(m.estimated, true);
+  assert.strictEqual(m.price, null);
+  assert.strictEqual(m.value, 60);
+  assert.strictEqual(m.pnl, 0);
+  assert.strictEqual(m.pnlPct, 0);
+  assert.strictEqual(m.dayPnl, 0);
+});
+
+/* ============================================================
+ * 4. Totales de cartera
+ * ============================================================ */
+test('Totales con posiciones cotizadas y sin cotizar', function () {
+  const positions = [
+    pos('AAA', 2, 50000),
+    pos('BBB', 1, 30000),   // sin cotización -> estimado con avgPrice
+    pos('CCC', 1, 100)
+  ];
+  const quotes = {
+    AAA: { id: 'AAA', price: 60000, change: -1000, changePct: -1.7 },
+    CCC: { id: 'CCC', price: 90, change: -5, changePct: -5 }
+  };
+  const t = pc.totals(positions, quotes);
+  assert.strictEqual(t.count, 3);
+  assert.strictEqual(t.quoted, 2);
+  assert.strictEqual(t.estimated, 1);
+  assert.strictEqual(t.marketValue, 120000 + 30000 + 90);
+  assert.strictEqual(t.invested, 100000 + 30000 + 100);
+  assert.strictEqual(t.pnl, 20000 - 10);
+  assert.ok(Math.abs(t.pnlPct - ((20000 - 10) / 130100) * 100) < 1e-9);
+  assert.strictEqual(t.dayPnl, -2000 - 5);
+  const prevValue = t.marketValue - t.dayPnl;
+  assert.ok(Math.abs(t.dayPct - (t.dayPnl / prevValue) * 100) < 1e-9);
+  assert.strictEqual(t.best.symbolId, 'AAA');
+  assert.strictEqual(t.worst.symbolId, 'CCC');
+});
+
+test('Totales de cartera vacía son neutros', function () {
+  const t = pc.totals([], {});
+  assert.strictEqual(t.count, 0);
+  assert.strictEqual(t.marketValue, 0);
+  assert.strictEqual(t.invested, 0);
+  assert.strictEqual(t.pnl, 0);
+  assert.strictEqual(t.pnlPct, 0);
+  assert.strictEqual(t.best, null);
+  assert.strictEqual(t.worst, null);
+  assert.strictEqual(t.dayPct, null);
+});
+
+test('Totales toleran posiciones inválidas sin lanzar', function () {
+  const t = pc.totals([{ symbolId: 'X', qty: NaN, avgPrice: 'x' }, null, undefined], {});
+  assert.strictEqual(t.count, 3);
+  assert.strictEqual(t.marketValue, 0);
+});
+
+/* ============================================================
+ * 5. Asignación, concentración y orden
+ * ============================================================ */
+test('Asignación suma 100 % y ordena de mayor a menor', function () {
+  const t = pc.totals([
+    pos('AAA', 1, 100),
+    pos('BBB', 2, 100),
+    pos('CCC', 3, 100)
+  ], {
+    AAA: { price: 100 }, BBB: { price: 100 }, CCC: { price: 100 }
+  });
+  const alloc = pc.allocation(t);
+  assert.strictEqual(alloc.length, 3);
+  assert.strictEqual(alloc[0].symbolId, 'CCC');
+  assert.strictEqual(alloc[2].symbolId, 'AAA');
+  let sum = 0;
+  alloc.forEach(function (a) { sum += a.weight; });
+  assert.ok(Math.abs(sum - 100) < 1e-9);
+  assert.ok(alloc[0].weight > alloc[1].weight && alloc[1].weight > alloc[2].weight);
+});
+
+test('Asignación vacía devuelve []', function () {
+  assert.deepStrictEqual(pc.allocation(pc.totals([], {})), []);
+  assert.deepStrictEqual(pc.allocation(null), []);
+});
+
+test('Concentración >40 % se detecta', function () {
+  const t = pc.totals([
+    pos('AAA', 9, 100),
+    pos('BBB', 1, 100)
+  ], { AAA: { price: 100 }, BBB: { price: 100 } });
+  const c = pc.concentration(t);
+  assert.strictEqual(c.limit, 40);
+  assert.strictEqual(c.over, true);
+  assert.strictEqual(c.symbolId, 'AAA');
+  assert.ok(c.weight > 40);
+  assert.strictEqual(pc.CONCENTRATION_LIMIT, 40);
+});
+
+test('Cartera equilibrada no supera el límite de concentración', function () {
+  const t = pc.totals([
+    pos('AAA', 1, 100),
+    pos('BBB', 1, 100),
+    pos('CCC', 1, 100)
+  ], { AAA: { price: 100 }, BBB: { price: 100 }, CCC: { price: 100 } });
+  assert.strictEqual(pc.concentration(t).over, false);
+});
+
+test('sortRows ordena por porcentaje y por símbolo', function () {
+  const t = pc.totals([
+    pos('AAA', 1, 100),
+    pos('BBB', 1, 100),
+    pos('CCC', 1, 100)
+  ], {
+    AAA: { price: 110 }, BBB: { price: 100 }, CCC: { price: 90 }
+  });
+  const desc = pc.sortRows(t.rows, 'pnlPct', 'desc');
+  assert.deepStrictEqual(desc.map(function (r) { return r.symbolId; }), ['AAA', 'BBB', 'CCC']);
+  const asc = pc.sortRows(t.rows, 'pnlPct', 'asc');
+  assert.deepStrictEqual(asc.map(function (r) { return r.symbolId; }), ['CCC', 'BBB', 'AAA']);
+  const bySym = pc.sortRows(t.rows, 'symbol', 'asc');
+  assert.deepStrictEqual(bySym.map(function (r) { return r.symbolId; }), ['AAA', 'BBB', 'CCC']);
+  const bySymDesc = pc.sortRows(t.rows, 'symbol', 'desc');
+  assert.deepStrictEqual(bySymDesc.map(function (r) { return r.symbolId; }), ['CCC', 'BBB', 'AAA']);
+});
+
+test('los campos de orden de la lista son todos válidos para sortRows', function () {
+  assert.ok(Array.isArray(pc.SORT_FIELDS));
+  assert.ok(pc.SORT_FIELDS.length >= 5);
+  const t = pc.totals([
+    pos('AAA', 1, 100),
+    pos('BBB', 2, 50),
+    pos('CCC', 3, 10)
+  ], {
+    AAA: { price: 110, change: 5 },
+    BBB: { price: 45, change: -2 }
+    // CCC sin cotización: las claves numéricas deben tratarse como 0 sin lanzar
+  });
+  pc.SORT_FIELDS.forEach(function (field) {
+    const asc = pc.sortRows(t.rows, field.key, 'asc');
+    const desc = pc.sortRows(t.rows, field.key, 'desc');
+    assert.strictEqual(asc.length, 3, 'asc ' + field.key);
+    assert.strictEqual(desc.length, 3, 'desc ' + field.key);
+  });
+  const byPriceDesc = pc.sortRows(t.rows, 'price', 'desc');
+  assert.strictEqual(byPriceDesc[0].symbolId, 'AAA');
+  assert.strictEqual(byPriceDesc[2].symbolId, 'CCC'); // estimada (precio nulo) va al final
+});
+
+/* ============================================================
+ * 6. Validación y saneado de posiciones
+ * ============================================================ */
+test('validatePosition acepta datos válidos (incluidas comas decimales)', function () {
+  const ok = pc.validatePosition({ symbolId: 'BTCUSDT', qty: '2', avgPrice: '50.000,5', note: '' });
+  assert.strictEqual(ok.ok, true);
+  assert.deepStrictEqual(ok.errors, {});
+});
+
+test('validatePosition rechaza símbolo, cantidad y precio inválidos', function () {
+  assert.strictEqual(pc.validatePosition({ symbolId: '', qty: 1, avgPrice: 1 }).ok, false);
+  assert.ok(pc.validatePosition({ symbolId: 'X', qty: 0, avgPrice: 1 }).errors.qty);
+  assert.ok(pc.validatePosition({ symbolId: 'X', qty: -2, avgPrice: 1 }).errors.qty);
+  assert.ok(pc.validatePosition({ symbolId: 'X', qty: 'abc', avgPrice: 1 }).errors.qty);
+  assert.ok(pc.validatePosition({ symbolId: 'X', qty: 1, avgPrice: 0 }).errors.avgPrice);
+  assert.ok(pc.validatePosition({ symbolId: 'X', qty: 1, avgPrice: -5 }).errors.avgPrice);
+  const longNote = new Array(220).join('x');
+  assert.ok(pc.validatePosition({ symbolId: 'X', qty: 1, avgPrice: 1, note: longNote }).errors.note);
+});
+
+test('sanitizePosition descarta datos incompletos y trunca la nota', function () {
+  assert.strictEqual(pc.sanitizePosition(null), null);
+  assert.strictEqual(pc.sanitizePosition({ symbolId: 'X', qty: 0, avgPrice: 10 }), null);
+  assert.strictEqual(pc.sanitizePosition({ symbolId: '', qty: 1, avgPrice: 10 }), null);
+  const note = new Array(260).join('y');
+  const clean = pc.sanitizePosition({ symbolId: 'AAA', qty: '2', avgPrice: '10', note: note });
+  assert.ok(clean);
+  assert.strictEqual(clean.symbolId, 'AAA');
+  assert.strictEqual(clean.qty, 2);
+  assert.strictEqual(clean.avgPrice, 10);
+  assert.strictEqual(clean.note.length, 200);
+  assert.ok(clean.id);
+});
+
+test('sanitizeData normaliza efectivo, moneda y posiciones', function () {
+  const data = pc.sanitizeData({
+    cash: '1500,5',
+    currency: 'usd',
+    positions: [pos('AAA', 1, 10), { symbolId: 'BAD', qty: 0, avgPrice: 0 }]
+  });
+  assert.strictEqual(data.cash, 1500.5);
+  assert.strictEqual(data.currency, 'USD');
+  assert.strictEqual(data.positions.length, 1);
+  assert.deepStrictEqual(pc.sanitizeData(null), { cash: 0, currency: 'USD', positions: [] });
+});
+
+/* ============================================================
+ * 7. Importación y exportación
+ * ============================================================ */
+test('parseImport acepta array de posiciones', function () {
+  const r = pc.parseImport([{ symbolId: 'AAA', qty: 2, avgPrice: 10 }]);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.count, 1);
+  assert.strictEqual(r.skipped, 0);
+  assert.strictEqual(r.data.positions[0].symbolId, 'AAA');
+});
+
+test('parseImport acepta el formato {cash,currency,positions}', function () {
+  const r = pc.parseImport({
+    cash: 500, currency: 'USD',
+    positions: [{ symbolId: 'AAA', qty: 2, avgPrice: 10 }]
+  });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.data.cash, 500);
+  assert.strictEqual(r.count, 1);
+});
+
+test('parseImport acepta el volcado de IV.util.storage.exportAll', function () {
+  const payload = JSON.stringify({
+    app: 'InverTrack',
+    data: { 'portfolio.v1': { cash: 100, currency: 'USD', positions: [{ symbolId: 'BBB', qty: 1, avgPrice: 5 }] } }
+  });
+  const r = pc.parseImport(payload);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.data.cash, 100);
+  assert.strictEqual(r.count, 1);
+  assert.strictEqual(r.data.positions[0].symbolId, 'BBB');
+});
+
+test('parseImport informa posiciones descartadas', function () {
+  const r = pc.parseImport([
+    { symbolId: 'AAA', qty: 1, avgPrice: 1 },
+    { symbolId: 'BBB', qty: 0, avgPrice: 1 },
+    { symbolId: 'CCC', qty: 1, avgPrice: -2 }
+  ]);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.count, 1);
+  assert.strictEqual(r.skipped, 2);
+});
+
+test('parseImport rechaza JSON inválido y formatos desconocidos', function () {
+  assert.strictEqual(pc.parseImport('no es json').ok, false);
+  assert.strictEqual(pc.parseImport(null).ok, false);
+  assert.strictEqual(pc.parseImport({ foo: 1 }).ok, false);
+  const allBad = pc.parseImport({ positions: [{ symbolId: 'X', qty: 0, avgPrice: 0 }] });
+  assert.strictEqual(allBad.ok, false);
+  assert.ok(typeof allBad.error === 'string' && allBad.error.length > 0);
+  assert.strictEqual(pc.parseImport('[]').ok, true);
+});
+
+/* ============================================================
+ * 8. Cruces de precio / variación / RSI (alertas)
+ * ============================================================ */
+test('evaluateTick: supera (above) es un disparo por cruce', function () {
+  assert.strictEqual(ac.evaluateTick('above', 101, 100, 99).trigger, true);
+  assert.strictEqual(ac.evaluateTick('above', 102, 100, 101).trigger, false); // ya estaba arriba
+  assert.strictEqual(ac.evaluateTick('above', 100, 100, 99).trigger, false);  // tocar no supera
+  assert.strictEqual(ac.evaluateTick('above', 101, 100, 100).trigger, true);
+  assert.strictEqual(ac.evaluateTick('above', 99, 100, 98).trigger, false);
+});
+
+test('evaluateTick: baja de (below) es un disparo por cruce', function () {
+  assert.strictEqual(ac.evaluateTick('below', 99, 100, 101).trigger, true);
+  assert.strictEqual(ac.evaluateTick('below', 98, 100, 99).trigger, false);
+  assert.strictEqual(ac.evaluateTick('below', 100, 100, 101).trigger, false);
+  assert.strictEqual(ac.evaluateTick('below', 101, 100, 102).trigger, false);
+});
+
+test('evaluateTick: cruce hacia arriba exige valor previo', function () {
+  assert.strictEqual(ac.evaluateTick('crossUp', 100, 100, 99).trigger, true);
+  assert.strictEqual(ac.evaluateTick('crossUp', 101, 100, 100).trigger, true);
+  assert.strictEqual(ac.evaluateTick('crossUp', 100, 100, 100).trigger, false);
+  assert.strictEqual(ac.evaluateTick('crossUp', 99, 100, 98).trigger, false);
+  assert.strictEqual(ac.evaluateTick('crossUp', 101, 100, undefined).trigger, false);
+  assert.strictEqual(ac.evaluateTick('crossUp', 101, 100, null).trigger, false);
+});
+
+test('evaluateTick: cruce hacia abajo exige valor previo', function () {
+  assert.strictEqual(ac.evaluateTick('crossDown', 100, 100, 101).trigger, true);
+  assert.strictEqual(ac.evaluateTick('crossDown', 99, 100, 100).trigger, true);
+  assert.strictEqual(ac.evaluateTick('crossDown', 99, 100, 100.5).trigger, true);
+  assert.strictEqual(ac.evaluateTick('crossDown', 99, 100, 98).trigger, false);
+  assert.strictEqual(ac.evaluateTick('crossDown', 99, 100, undefined).trigger, false);
+});
+
+test('evaluateTick: primera lectura de above/below evalúa el estado', function () {
+  assert.deepStrictEqual(ac.evaluateTick('above', 120, 100, undefined), { trigger: true, reason: 'initial' });
+  assert.strictEqual(ac.evaluateTick('above', 80, 100, undefined).trigger, false);
+  assert.strictEqual(ac.evaluateTick('below', 80, 100, undefined).trigger, true);
+  assert.strictEqual(ac.evaluateTick('below', 120, 100, undefined).trigger, false);
+});
+
+test('evaluateTick: valores no finitos u operador desconocido no disparan', function () {
+  assert.strictEqual(ac.evaluateTick('above', NaN, 100, 99).trigger, false);
+  assert.strictEqual(ac.evaluateTick('above', 101, NaN, 99).trigger, false);
+  assert.strictEqual(ac.evaluateTick('above', 101, 100, NaN).trigger, true); // NaN prev -> estado inicial
+  assert.strictEqual(ac.evaluateTick('raro', 101, 100, 99).trigger, false);
+});
+
+test('shouldEvaluateFirst: solo alertas creadas en esta sesión', function () {
+  const start = 1000;
+  assert.strictEqual(ac.shouldEvaluateFirst({ createdAt: 1500 }, start), true);
+  assert.strictEqual(ac.shouldEvaluateFirst({ createdAt: 1000 }, start), true);
+  assert.strictEqual(ac.shouldEvaluateFirst({ createdAt: 500 }, start), false);
+  assert.strictEqual(ac.shouldEvaluateFirst({ createdAt: 0 }, start), false);
+  assert.strictEqual(ac.shouldEvaluateFirst({}, start), false);
+  assert.strictEqual(ac.shouldEvaluateFirst(null, start), false);
+});
+
+/* ============================================================
+ * 9. Validación y saneado de alertas
+ * ============================================================ */
+function validAlert(overrides) {
+  return Object.assign({
+    symbolId: 'BTCUSDT', kind: 'price', op: 'above', value: 100000, note: '', enabled: true, once: false
+  }, overrides || {});
+}
+
+test('validateAlert acepta precio, variación negativa y RSI en rango', function () {
+  assert.strictEqual(ac.validateAlert(validAlert()).ok, true);
+  assert.strictEqual(ac.validateAlert(validAlert({ kind: 'change', op: 'crossDown', value: -5.5 })).ok, true);
+  assert.strictEqual(ac.validateAlert(validAlert({ kind: 'rsi', op: 'above', value: 70 })).ok, true);
+  assert.strictEqual(ac.validateAlert(validAlert({ kind: 'rsi', op: 'below', value: 0 })).ok, true);
+  assert.strictEqual(ac.validateAlert(validAlert({ kind: 'rsi', op: 'below', value: 100 })).ok, true);
+});
+
+test('validateAlert rechaza símbolo, tipo, condición y valor inválidos', function () {
+  assert.ok(ac.validateAlert(validAlert({ symbolId: '' })).errors.symbolId);
+  assert.ok(ac.validateAlert(validAlert({ kind: 'otro' })).errors.kind);
+  assert.ok(ac.validateAlert(validAlert({ op: 'otro' })).errors.op);
+  assert.ok(ac.validateAlert(validAlert({ value: 'abc' })).errors.value);
+  assert.ok(ac.validateAlert(validAlert({ value: 0 })).errors.value);
+  assert.ok(ac.validateAlert(validAlert({ value: -10 })).errors.value);
+  assert.ok(ac.validateAlert(validAlert({ kind: 'rsi', value: 105 })).errors.value);
+  assert.ok(ac.validateAlert(validAlert({ kind: 'rsi', value: -1 })).errors.value);
+  const longNote = new Array(220).join('x');
+  assert.ok(ac.validateAlert(validAlert({ note: longNote })).errors.note);
+  assert.strictEqual(ac.validateAlert(null).ok, false);
+});
+
+test('sanitizeAlert aplica valores por defecto y descarta registros inválidos', function () {
+  assert.strictEqual(ac.sanitizeAlert(null), null);
+  assert.strictEqual(ac.sanitizeAlert({ kind: 'price', op: 'above', value: 1 }), null); // sin símbolo
+  assert.strictEqual(ac.sanitizeAlert({ symbolId: 'X', kind: 'raro', op: 'above', value: 1 }), null);
+  assert.strictEqual(ac.sanitizeAlert({ symbolId: 'X', kind: 'price', op: 'above', value: 0 }), null);
+  assert.strictEqual(ac.sanitizeAlert({ symbolId: 'X', kind: 'rsi', op: 'above', value: 120 }), null);
+  const clean = ac.sanitizeAlert({ symbolId: 'BTCUSDT', kind: 'price', op: 'above', value: '100' });
+  assert.ok(clean);
+  assert.strictEqual(clean.enabled, true);
+  assert.strictEqual(clean.once, false);
+  assert.strictEqual(clean.triggerCount, 0);
+  assert.strictEqual(clean.lastTriggered, null);
+  assert.strictEqual(clean.createdAt, 0);
+  assert.strictEqual(clean.value, 100);
+  assert.ok(clean.id);
+  const off = ac.sanitizeAlert(validAlert({ enabled: false, once: true, triggerCount: 3, lastTriggered: 1234 }));
+  assert.strictEqual(off.enabled, false);
+  assert.strictEqual(off.once, true);
+  assert.strictEqual(off.triggerCount, 3);
+  assert.strictEqual(off.lastTriggered, 1234);
+});
+
+test('normalizeAlerts filtra inválidos y acepta el envoltorio {items}', function () {
+  const list = ac.normalizeAlerts([
+    validAlert(),
+    { symbolId: 'X', kind: 'price', op: 'above', value: 0 },
+    null,
+    validAlert({ symbolId: 'ETHUSDT', kind: 'rsi', value: 30, op: 'below' })
+  ]);
+  assert.strictEqual(list.length, 2);
+  assert.strictEqual(list[0].symbolId, 'BTCUSDT');
+  assert.strictEqual(list[1].kind, 'rsi');
+  assert.strictEqual(ac.normalizeAlerts({ items: [validAlert()] }).length, 1);
+  assert.deepStrictEqual(ac.normalizeAlerts(null), []);
+});
+
+test('normalizeHistory ordena, sanea y recorta a 100 entradas', function () {
+  const raw = [];
+  for (let i = 0; i < 105; i++) {
+    raw.push({
+      id: 'h' + i, alertId: 'a', symbolId: 'BTCUSDT', label: 'BTC/USDT',
+      kind: 'price', op: 'above', value: 100, current: 101 + i,
+      message: 'Aviso ' + i, note: '', ts: 1000 + i
+    });
+  }
+  raw.push({ ts: 5000 });          // sin mensaje -> fuera
+  raw.push({ message: 'sin ts' }); // sin ts -> fuera
+  const clean = ac.normalizeHistory(raw);
+  assert.strictEqual(clean.length, 100);
+  assert.ok(clean[0].ts > clean[99].ts, 'debe quedar ordenado de más reciente a más antiguo');
+  assert.strictEqual(clean[0].ts, 1104);
+  assert.deepStrictEqual(ac.normalizeHistory(null), []);
+});
+
+test('trimHistory recorta al máximo indicado', function () {
+  const list = [{}, {}, {}, {}];
+  assert.strictEqual(ac.trimHistory(list, 2).length, 2);
+  assert.strictEqual(ac.trimHistory(list, 0).length, 4); // máximo inválido -> límite por defecto
+  assert.strictEqual(ac.trimHistory(null, 2).length, 0);
+});
+
+test('historyEntry construye la entrada del historial disparado', function () {
+  const alert = { id: 'al_1', symbolId: 'BTCUSDT', kind: 'price', op: 'above', value: 100000, note: 'mi nota' };
+  const entry = ac.historyEntry(alert, 100250, 'BTC/USDT', 1700000000000);
+  assert.strictEqual(entry.alertId, 'al_1');
+  assert.strictEqual(entry.symbolId, 'BTCUSDT');
+  assert.strictEqual(entry.label, 'BTC/USDT');
+  assert.strictEqual(entry.kind, 'price');
+  assert.strictEqual(entry.current, 100250);
+  assert.strictEqual(entry.ts, 1700000000000);
+  assert.strictEqual(entry.note, 'mi nota');
+  assert.ok(entry.message.indexOf('BTC/USDT') === 0);
+  assert.ok(entry.message.indexOf('100.250') >= 0);
+});
+
+/* ============================================================
+ * 10. Formato y descripciones en español
+ * ============================================================ */
+test('formatValue formatea precio, variación y RSI', function () {
+  assert.ok(/100/.test(ac.formatValue('price', 100)));
+  const change = ac.formatValue('change', -5.25);
+  assert.ok(/5/.test(change) && /%/.test(change) && /-/.test(change));
+  assert.ok(/^71[.,]3$/.test(ac.formatValue('rsi', 71.26)));
+  assert.strictEqual(ac.formatValue('price', NaN), '—');
+  assert.strictEqual(ac.formatValue('price', null), '—');
+});
+
+test('describeAlert y triggerText describen la condición en español', function () {
+  const alert = { symbolId: 'BTCUSDT', kind: 'price', op: 'above', value: 100000 };
+  const described = ac.describeAlert(alert, 'BTC/USDT');
+  assert.ok(described.indexOf('BTC/USDT') === 0);
+  assert.ok(described.indexOf('supera') > 0);
+  assert.ok(described.indexOf('Precio') > 0);
+
+  const changeAlert = { symbolId: 'AAPL', kind: 'change', op: 'crossDown', value: -5 };
+  const changeText = ac.describeAlert(changeAlert, 'AAPL');
+  assert.ok(changeText.indexOf('Variación 24 h') > 0);
+  assert.ok(changeText.indexOf('cruza hacia abajo') > 0);
+
+  const rsiAlert = { symbolId: 'ETHUSDT', kind: 'rsi', op: 'above', value: 70 };
+  assert.ok(ac.describeAlert(rsiAlert, 'ETH/USDT').indexOf('RSI(14)') > 0);
+
+  const triggered = ac.triggerText(alert, 100250, 'BTC/USDT');
+  assert.ok(triggered.indexOf('valor actual') > 0);
+  assert.ok(triggered.indexOf('100.250') > 0);
+});
+
+test('etiquetas de tipo y condición', function () {
+  assert.strictEqual(ac.kindLabel('price'), 'Precio');
+  assert.strictEqual(ac.kindLabel('change'), 'Variación 24 h');
+  assert.strictEqual(ac.kindLabel('rsi'), 'RSI(14)');
+  assert.strictEqual(ac.opLabel('above'), 'supera');
+  assert.strictEqual(ac.opLabel('crossDown'), 'cruza hacia abajo');
+  assert.deepStrictEqual(ac.KINDS, ['price', 'change', 'rsi']);
+  assert.deepStrictEqual(ac.OPS, ['above', 'below', 'crossUp', 'crossDown']);
+});
+
+test('formato monetario y porcentual de IV.util no rompe con valores raros', function () {
+  assert.notStrictEqual(U.fmt.money(1234.5, 'USD'), '—');
+  assert.ok(/1\D*234/.test(U.fmt.money(1234.5, 'USD')) || /1234/.test(U.fmt.money(1234.5, 'USD')));
+  assert.ok(/%/.test(U.fmt.pct(12.345)));
+  assert.strictEqual(U.fmt.money(NaN, 'USD'), '—');
+  assert.strictEqual(U.fmt.price(Infinity), '—');
+});
+
+/* ============================================================
+ * 11. Líneas del gráfico
+ * ============================================================ */
+test('buildLines devuelve solo alertas de precio activas del símbolo', function () {
+  const alerts = [
+    { id: 'a1', symbolId: 'BTCUSDT', kind: 'price', op: 'above', value: 100000, enabled: true },
+    { id: 'a2', symbolId: 'BTCUSDT', kind: 'price', op: 'crossDown', value: 90000, enabled: true },
+    { id: 'a3', symbolId: 'BTCUSDT', kind: 'price', op: 'above', value: 95000, enabled: false },
+    { id: 'a4', symbolId: 'ETHUSDT', kind: 'price', op: 'above', value: 3000, enabled: true },
+    { id: 'a5', symbolId: 'BTCUSDT', kind: 'change', op: 'above', value: 5, enabled: true },
+    { id: 'a6', symbolId: 'BTCUSDT', kind: 'rsi', op: 'above', value: 70, enabled: true }
+  ];
+  const lines = ac.buildLines(alerts, 'BTCUSDT');
+  assert.strictEqual(lines.length, 2);
+  assert.strictEqual(lines[0].price, 100000);
+  assert.strictEqual(lines[0].color, '#26a69a');
+  assert.strictEqual(lines[0].style, 'dashed');
+  assert.ok(lines[0].label.indexOf('≥') >= 0);
+  assert.strictEqual(lines[1].price, 90000);
+  assert.strictEqual(lines[1].color, '#ef5350');
+  assert.ok(lines[1].label.indexOf('≤') >= 0);
+  assert.deepStrictEqual(ac.buildLines(null, 'BTCUSDT'), []);
+});
+
+/* ============================================================
+ * 12. Robustez general
+ * ============================================================ */
+test('la lógica pura no depende del DOM ni de IV.Market', function () {
+  assert.strictEqual(typeof document, 'undefined');
+  assert.ok(!IV.Market, 'la prueba debe correr sin IV.Market');
+  const m = pc.positionMetrics({ symbolId: 'ZZZ', qty: 1, avgPrice: 10 }, { price: 20 });
+  assert.strictEqual(m.pnl, 10);
+  assert.strictEqual(pc.symbolLabel('ZZZ'), 'ZZZ');
+});
+
+test('las funciones puras no lanzan con entradas extremas', function () {
+  assert.doesNotThrow(function () { pc.totals(null, null); });
+  assert.doesNotThrow(function () { pc.allocation(undefined); });
+  assert.doesNotThrow(function () { pc.concentration('x'); });
+  assert.doesNotThrow(function () { pc.sortRows(null, 'value', 'desc'); });
+  assert.doesNotThrow(function () { pc.parseImport(undefined); });
+  assert.doesNotThrow(function () { ac.evaluateTick('above', 1, 2, 3); });
+  assert.doesNotThrow(function () { ac.describeAlert(null, null); });
+  assert.doesNotThrow(function () { ac.historyEntry(null, null, null, null); });
+  assert.doesNotThrow(function () { ac.buildLines(undefined, 'X'); });
+});
+
+/* ============================================================
+ * Resultado
+ * ============================================================ */
+if (failures.length) {
+  console.error('FALLOS: ' + failures.length + ' de ' + (passed + failures.length) + ' pruebas');
+  failures.forEach(function (f) {
+    console.error('- ' + f.name + ': ' + (f.error && f.error.message ? f.error.message : f.error));
+    if (f.error && f.error.stack) {
+      console.error(String(f.error.stack).split('\n').slice(0, 4).join('\n'));
+    }
+  });
+  process.exit(1);
+} else {
+  console.log('OK ' + passed + ' pruebas');
+}
