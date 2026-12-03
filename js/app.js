@@ -36,14 +36,42 @@
     { id: 'stoch', label: 'Estocástico (14, 3)' }
   ];
 
-  const AI_PROVIDERS = [
-    { id: 'none', label: 'Motor local (sin clave)', baseUrl: '', model: '' },
-    { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-    { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-    { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat-v3-0324:free' },
-    { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash' },
-    { id: 'custom', label: 'Otro (compatible OpenAI)', baseUrl: 'https://mi-proxy.example.com/v1', model: '' }
+  /* Catálogo de respaldo de proveedores de IA. IV.AI.PROVIDERS (js/ai.js) tiene prioridad. */
+  const FALLBACK_AI_PROVIDERS = [
+    { id: 'none', label: 'Motor local (sin clave)', kind: 'none', tier: 'local', rank: 0, baseUrl: '', model: '', models: [], priceLabel: 'Gratis', noKey: true, note: 'Análisis técnico y fundamental calculado en tu navegador, sin internet ni claves.' },
+    { id: 'openrouter', label: 'OpenRouter', kind: 'openai', tier: 'free', rank: 1, baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat-v3-0324:free', models: ['deepseek/deepseek-chat-v3-0324:free', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.0-flash-exp:free'], priceLabel: 'Gratis', keyUrl: 'https://openrouter.ai/keys', note: 'Muchos modelos gratuitos con límite diario. Suele permitir CORS desde el navegador.' },
+    { id: 'gemini', label: 'Google Gemini', kind: 'gemini', tier: 'free', rank: 2, baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash', models: ['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash'], priceLabel: 'Gratis (nivel)', keyUrl: 'https://aistudio.google.com/apikey', note: 'Nivel gratuito con límite por minuto; CORS permitido.' },
+    { id: 'groq', label: 'Groq', kind: 'openai', tier: 'free', rank: 3, baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'], priceLabel: 'Gratis (nivel)', keyUrl: 'https://console.groq.com/keys', note: 'Nivel gratuito generoso y respuestas muy rápidas.' },
+    { id: 'github', label: 'GitHub Models', kind: 'openai', tier: 'free', rank: 4, baseUrl: 'https://models.inference.ai.azure.com', model: 'gpt-4o-mini', models: ['gpt-4o-mini', 'gpt-4o', 'Llama-3.3-70B-Instruct'], priceLabel: 'Gratis (cuota)', keyUrl: 'https://github.com/settings/tokens', note: 'Usa un token de GitHub con permiso models:read; cuota gratuita limitada.' },
+    { id: 'mistral', label: 'Mistral AI', kind: 'openai', tier: 'free', rank: 5, baseUrl: 'https://api.mistral.ai/v1', model: 'mistral-small-latest', models: ['mistral-small-latest', 'mistral-large-latest'], priceLabel: 'Gratis (experiment)', keyUrl: 'https://console.mistral.ai/api-keys', note: 'Nivel gratuito para pruebas.' },
+    { id: 'cerebras', label: 'Cerebras', kind: 'openai', tier: 'free', rank: 6, baseUrl: 'https://api.cerebras.ai/v1', model: 'llama-3.3-70b', models: ['llama-3.3-70b'], priceLabel: 'Gratis (nivel)', keyUrl: 'https://cloud.cerebras.ai/', note: 'Nivel gratuito con límites; verifica CORS en tu región.' },
+    { id: 'ollama', label: 'Ollama (local, sin clave)', kind: 'openai', tier: 'free', rank: 7, baseUrl: 'http://localhost:11434/v1', model: 'llama3.2', models: ['llama3.2', 'qwen2.5', 'mistral'], priceLabel: 'Gratis', noKey: true, note: '100% local y privado. Requiere Ollama instalado y OLLAMA_ORIGINS=* para permitir CORS.' },
+    { id: 'deepseek', label: 'DeepSeek', kind: 'openai', tier: 'cheap', rank: 1, baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', models: ['deepseek-chat', 'deepseek-reasoner'], priceLabel: '~$0,28 / 1M', keyUrl: 'https://platform.deepseek.com/api_keys', note: 'De los modelos de pago más económicos para análisis de calidad.' },
+    { id: 'openai', label: 'OpenAI / ChatGPT', kind: 'openai', tier: 'cheap', rank: 2, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', models: ['gpt-4o-mini', 'gpt-4o', 'o1-mini'], priceLabel: '~$0,15–2,50 / 1M', keyUrl: 'https://platform.openai.com/api-keys', note: 'Usa gpt-4o-mini para el menor coste; los modelos grandes cuestan más.' },
+    { id: 'xai', label: 'xAI Grok', kind: 'openai', tier: 'cheap', rank: 3, baseUrl: 'https://api.x.ai/v1', model: 'grok-3-mini', models: ['grok-3-mini', 'grok-3'], priceLabel: '~$0,30 / 1M', keyUrl: 'https://console.x.ai/', note: 'grok-3-mini es la opción más económica de Grok.' },
+    { id: 'anthropic', label: 'Anthropic Claude', kind: 'anthropic', tier: 'cheap', rank: 4, baseUrl: 'https://api.anthropic.com', model: 'claude-3-5-haiku-latest', models: ['claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest'], priceLabel: '~$0,80–3 / 1M', keyUrl: 'https://console.anthropic.com/settings/keys', note: 'Empieza por Haiku (el más económico). Requiere clave de Anthropic.' },
+    { id: 'custom', label: 'Otro (compatible OpenAI)', kind: 'openai', tier: 'custom', rank: 1, baseUrl: 'https://mi-proxy.example.com/v1', model: '', models: [], priceLabel: 'Variable', note: 'Cualquier endpoint compatible con OpenAI, incluido un proxy propio para evitar CORS.' }
   ];
+  const AI_TIER_ORDER = { local: 0, free: 1, cheap: 2, paid: 3, custom: 4 };
+
+  function aiProviders() {
+    var list = (IV.AI && Array.isArray(IV.AI.PROVIDERS) && IV.AI.PROVIDERS.length) ? IV.AI.PROVIDERS.slice() : FALLBACK_AI_PROVIDERS.slice();
+    list.sort(function (a, b) {
+      var ta = AI_TIER_ORDER[a.tier] == null ? 9 : AI_TIER_ORDER[a.tier];
+      var tb = AI_TIER_ORDER[b.tier] == null ? 9 : AI_TIER_ORDER[b.tier];
+      if (ta !== tb) return ta - tb;
+      return (a.rank || 0) - (b.rank || 0);
+    });
+    return list;
+  }
+
+  function aiProviderById(id) {
+    var list = aiProviders();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return list[0];
+  }
+
+  function isFreeProvider(p) { return p.tier === 'free' || p.tier === 'local'; }
 
   /* ============================================================
    * Estado
@@ -63,6 +91,8 @@
   let settingsRendered = false;
   let pickerOpen = false;
   let lastErrToast = 0;
+  let appliedViewMode = null;
+  const SESSION_AI_KEY = 'invertrack.aiKey.session';
 
   function defaults() {
     return {
@@ -73,8 +103,10 @@
       pane: 'rsi',
       tab: 'ai',
       collapsed: { left: false, right: false },
+      collapsedTouched: false,
       settings: {
         theme: 'dark',
+        viewMode: 'auto',
         market: {
           cryptoHost: 'api.binance.com',
           stockProvider: 'auto',
@@ -90,7 +122,8 @@
           apiKey: '',
           model: '',
           temperature: 0.4,
-          maxTokens: 900
+          maxTokens: 900,
+          rememberKey: true
         },
         alerts: { sound: true, notify: true }
       }
@@ -110,12 +143,25 @@
     if (!Array.isArray(state.indicators)) state.indicators = ['ema20', 'ema50'];
     if (!state.settings || typeof state.settings !== 'object') state.settings = defaults().settings;
     state.settings = deepMerge(defaults().settings, state.settings);
+    /* Clave de IA solo en la pestaña cuando el usuario no quiere guardarla */
+    if (state.settings.ai.rememberKey === false) {
+      try {
+        state.settings.ai.apiKey = sessionStorage.getItem(SESSION_AI_KEY) || '';
+      } catch (_) { state.settings.ai.apiKey = ''; }
+    }
   }
 
   function saveState() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
+      const ai = state.settings && state.settings.ai;
+      const hiddenKey = ai && ai.rememberKey === false ? ai.apiKey : null;
+      if (hiddenKey != null && ai) ai.apiKey = '';
       try { U.storage.set(STATE_KEY, state); } catch (_) { /* ignore */ }
+      if (hiddenKey != null && ai) {
+        ai.apiKey = hiddenKey;
+        try { sessionStorage.setItem(SESSION_AI_KEY, hiddenKey); } catch (_) { /* ignore */ }
+      }
     }, 250);
   }
 
@@ -165,6 +211,50 @@
   }
 
   /* ============================================================
+   * Modo de vista: automático / escritorio / tableta / móvil
+   * ============================================================ */
+  function computeViewMode() {
+    const pref = state.settings.viewMode;
+    if (pref === 'desktop' || pref === 'tablet' || pref === 'mobile') return pref;
+    const w = (typeof window !== 'undefined' && window.innerWidth) ||
+      (document.documentElement && document.documentElement.clientWidth) || 1200;
+    if (w >= 1100) return 'desktop';
+    if (w >= 760) return 'tablet';
+    return 'mobile';
+  }
+
+  function applyViewMode() {
+    const mode = computeViewMode();
+    document.documentElement.setAttribute('data-view', mode);
+    const changed = appliedViewMode !== mode;
+    appliedViewMode = mode;
+    if (changed && !state.collapsedTouched) {
+      const mobile = mode === 'mobile';
+      state.collapsed.left = mobile;
+      state.collapsed.right = mobile;
+      saveState();
+    }
+    applyCollapsed();
+    setTimeout(function () { if (chart && chart.resize) chart.resize(); }, 60);
+  }
+
+  function setViewMode(mode) {
+    const allowed = ['auto', 'desktop', 'tablet', 'mobile'];
+    state.settings.viewMode = allowed.indexOf(mode) >= 0 ? mode : 'auto';
+    saveState();
+    applyViewMode();
+    if (settingsRendered) renderSettings();
+    U.toast('Vista: ' + viewModeLabel(state.settings.viewMode) + '.', 'info', 2000);
+  }
+
+  function viewModeLabel(mode) {
+    if (mode === 'desktop') return 'Escritorio';
+    if (mode === 'tablet') return 'Tableta';
+    if (mode === 'mobile') return 'Móvil';
+    return 'Automático (' + computeViewMode() + ')';
+  }
+
+  /* ============================================================
    * Arranque
    * ============================================================ */
   function init() {
@@ -194,7 +284,7 @@
       bindUI();
       renderWatchlist();
       bindChartEvents();
-      applyCollapsed();
+      applyViewMode();
 
       loadSymbol({ initial: true, force: true });
       startClock();
@@ -1057,6 +1147,7 @@
 
   function toggleCollapse(side) {
     state.collapsed[side] = !state.collapsed[side];
+    state.collapsedTouched = true;
     saveState();
     applyCollapsed();
   }
@@ -1331,6 +1422,16 @@
       el('option', { value: 'light', selected: state.settings.theme === 'light' }, 'Claro')
     ));
 
+    const viewModeField = field('Modo de vista', el('select', {
+      class: 'select',
+      onchange: function (e) { setViewMode(e.target.value); }
+    },
+      opt('auto', state.settings.viewMode, 'Automático (según el tamaño de la pantalla)'),
+      opt('desktop', state.settings.viewMode, 'Escritorio'),
+      opt('tablet', state.settings.viewMode, 'Tableta'),
+      opt('mobile', state.settings.viewMode, 'Móvil')
+    ), 'Automático detecta el tamaño; también puedes forzar un modo. Se guarda en tu perfil.');
+
     /* Mercado */
     const cryptoHostField = field('Servidor de Binance', el('select', {
       class: 'select',
@@ -1388,33 +1489,8 @@
       el('button', { class: 'btn ghost sm', onclick: testStocks }, 'Probar acciones/índices')
     );
 
-    /* IA */
-    const aiProviderField = field('Proveedor de IA', el('select', {
-      class: 'select',
-      onchange: function (e) { setAiProvider(e.target.value); }
-    }, AI_PROVIDERS.map(function (p) {
-      return el('option', { value: p.id, selected: ai.provider === p.id }, p.label);
-    })), 'Sin proveedor, la pestaña IA usa un motor local de análisis (sin internet).');
-
-    const aiBaseField = field('URL base de la API', el('input', {
-      class: 'input', type: 'text', placeholder: 'https://…', value: ai.baseUrl || '',
-      onchange: function (e) { updateSettings({ ai: { baseUrl: e.target.value.trim() } }); }
-    }));
-
-    const aiModelField = field('Modelo', el('input', {
-      class: 'input', type: 'text', placeholder: 'gpt-4o-mini, deepseek-chat, gemini-2.0-flash…', value: ai.model || '',
-      onchange: function (e) { updateSettings({ ai: { model: e.target.value.trim() } }); }
-    }));
-
-    const aiKeyField = field('Clave de API', el('input', {
-      class: 'input', type: 'password', placeholder: 'Se guarda solo en este navegador', value: ai.apiKey || '',
-      onchange: function (e) { updateSettings({ ai: { apiKey: e.target.value.trim() } }); }
-    }), 'La clave se guarda en localStorage de tu navegador. No se envía a ningún servidor de InverTrack.');
-
-    const aiTempField = field('Creatividad (temperature)', el('input', {
-      class: 'input', type: 'number', min: 0, max: 1, step: 0.1, value: ai.temperature,
-      onchange: function (e) { updateSettings({ ai: { temperature: Math.max(0, Math.min(1, parseFloat(e.target.value) || 0.4)) } }); }
-    }));
+    /* IA: catálogo de proveedores, gratis primero */
+    const aiNodes = buildAiSettings(ai);
 
     /* Notificaciones */
     const alertCfg = state.settings.alerts || { sound: true, notify: true };
@@ -1456,6 +1532,7 @@
 
     host.appendChild(el('div', { class: 'section-title' }, 'Apariencia'));
     host.appendChild(themeField);
+    host.appendChild(viewModeField);
 
     host.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Datos de mercado'));
     host.appendChild(cryptoHostField);
@@ -1468,12 +1545,7 @@
     host.appendChild(testRow);
 
     host.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Inteligencia artificial'));
-    host.appendChild(aiProviderField);
-    host.appendChild(aiBaseField);
-    host.appendChild(aiModelField);
-    host.appendChild(aiKeyField);
-    host.appendChild(aiTempField);
-    host.appendChild(el('div', { class: 'hint', text: 'Consejo: OpenRouter ofrece modelos gratuitos; DeepSeek y OpenAI también sirven. Si la API bloquea peticiones desde el navegador, usa un proxy propio o un proveedor con CORS habilitado.' }));
+    aiNodes.forEach(function (node) { host.appendChild(node); });
 
     host.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Alertas y notificaciones'));
     host.appendChild(el('div', { class: 'col' }, soundField, notifyField));
@@ -1504,19 +1576,201 @@
     return f;
   }
 
-  function setAiProvider(provider) {
-    const preset = AI_PROVIDERS.filter(function (p) { return p.id === provider; })[0] || AI_PROVIDERS[0];
-    state.settings.ai.provider = provider;
+  function setAiProvider(providerId) {
+    const preset = aiProviderById(providerId);
+    state.settings.ai.provider = preset.id;
     if (preset.baseUrl) state.settings.ai.baseUrl = preset.baseUrl;
     if (preset.model) state.settings.ai.model = preset.model;
-    if (provider === 'none') {
+    if (preset.id === 'none') {
       state.settings.ai.baseUrl = '';
       state.settings.ai.model = '';
     }
     saveState();
     U.bus.emit('app:settings', { settings: state.settings });
     renderSettings();
-    U.toast(provider === 'none' ? 'IA local activada.' : 'Proveedor IA: ' + preset.label, 'info');
+    U.toast(preset.id === 'none' ? 'IA local activada.' : 'Proveedor IA: ' + preset.label + ' (' + (preset.priceLabel || '') + ')', 'info', 2600);
+  }
+
+  function buildAiSettings(ai) {
+    const nodes = [];
+    const list = aiProviders();
+    const selected = aiProviderById(ai.provider);
+    const recOrder = ['openrouter', 'gemini', 'groq', 'github', 'mistral', 'cerebras', 'ollama'];
+    const freeList = list.filter(function (p) { return p.tier === 'free'; })
+      .sort(function (a, b) {
+        const ia = recOrder.indexOf(a.id); const ib = recOrder.indexOf(b.id);
+        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+      })
+      .slice(0, 4);
+    if (!freeList.length) freeList.push.apply(freeList, list.filter(isFreeProvider).filter(function (p) { return p.id !== 'none'; }).slice(0, 4));
+
+    /* Recomendación: gratis primero */
+    const recItems = freeList.map(function (p) {
+      return el('div', { class: 'ai-rec-item' },
+        el('span', { class: 'rec-name', text: p.label }),
+        el('span', { class: 'rec-price', text: p.priceLabel || 'Gratis' }),
+        el('button', {
+          class: 'btn ghost sm', title: 'Usar ' + p.label,
+          onclick: function () { setAiProvider(p.id); }
+        }, 'Usar')
+      );
+    });
+    nodes.push(el('div', { class: 'ai-rec' },
+      el('div', { class: 'ai-rec-title', text: 'Empieza gratis (recomendado)' }),
+      el('div', { class: 'ai-rec-sub', text: 'Opciones con nivel gratuito o locales. Si necesitas más calidad o cuota, más abajo están las de pago ordenadas de la más económica a la más cara.' }),
+      el('div', { class: 'ai-rec-list' }, recItems)
+    ));
+
+    /* Selector agrupado por tier */
+    const select = el('select', {
+      class: 'select',
+      onchange: function (e) { setAiProvider(e.target.value); }
+    });
+    function addGroup(label, tiers) {
+      const arr = list.filter(function (p) { return tiers.indexOf(p.tier) >= 0; });
+      if (!arr.length) return;
+      select.appendChild(el('optgroup', { label: label }, arr.map(function (p) {
+        const suffix = p.id === 'none' ? ' · gratis' : (p.priceLabel ? ' · ' + p.priceLabel : '');
+        return el('option', { value: p.id, selected: p.id === ai.provider }, p.label + suffix);
+      })));
+    }
+    addGroup('Gratis o local (recomendado)', ['local', 'free']);
+    addGroup('Pago: de más económico a más caro', ['cheap', 'paid']);
+    addGroup('Personalizado', ['custom']);
+    nodes.push(field('Proveedor de IA', select, 'El catálogo prioriza opciones gratuitas. Los precios son orientativos; verifícalos en cada proveedor.'));
+
+    /* Detalle del proveedor */
+    const detailChildren = [];
+    if (selected.note) detailChildren.push(el('div', { class: 'hint', text: selected.note }));
+    if (selected.priceLabel) {
+      detailChildren.push(el('div', { class: 'hint', text: 'Coste orientativo: ' + selected.priceLabel + '.' }));
+    }
+    if (selected.corsHint) detailChildren.push(el('div', { class: 'hint', text: selected.corsHint }));
+    if (selected.keyUrl) {
+      detailChildren.push(el('div', { class: 'ai-provider-links' },
+        'Obtener clave: ',
+        el('a', { href: selected.keyUrl, target: '_blank', rel: 'noopener noreferrer' }, selected.keyUrl)
+      ));
+    }
+    if (!detailChildren.length) detailChildren.push(el('div', { class: 'hint', text: 'Sin configuración adicional.' }));
+    nodes.push(el('div', { class: 'ai-provider-card' }, detailChildren));
+
+    /* URL base */
+    nodes.push(field('URL base de la API', el('input', {
+      class: 'input', type: 'text', placeholder: 'https://…', value: ai.baseUrl || '',
+      onchange: function (e) { updateSettings({ ai: { baseUrl: e.target.value.trim() } }); }
+    }), 'Se rellena sola al elegir proveedor. Cámbiala solo para proxies o endpoints personalizados.'));
+
+    /* Modelo + sugerencias */
+    const datalist = el('datalist', { id: 'aiModelsDatalist' },
+      (selected.models || []).map(function (m) { return el('option', { value: m }); })
+    );
+    const modelInput = el('input', {
+      class: 'input', type: 'text', list: 'aiModelsDatalist', placeholder: 'Modelo (ej. gpt-4o-mini)',
+      value: ai.model || '',
+      onchange: function (e) { updateSettings({ ai: { model: e.target.value.trim() } }); }
+    });
+    nodes.push(field('Modelo', el('div', {}, modelInput, datalist), 'Elige un modelo del proveedor. En los gratuitos suele haber el sufijo «:free».'));
+    if ((selected.models || []).length) {
+      nodes.push(el('div', { class: 'model-chips' }, selected.models.map(function (m) {
+        return el('button', {
+          class: 'model-chip', title: m,
+          onclick: function () {
+            state.settings.ai.model = m;
+            saveState();
+            renderSettings();
+            U.toast('Modelo: ' + m, 'success', 2200);
+          }
+        }, m);
+      })));
+    }
+
+    /* Clave + recordar */
+    if (selected.noKey || selected.id === 'none') {
+      nodes.push(el('div', { class: 'hint', text: selected.noKey ? 'Este proveedor no necesita clave de API.' : 'El motor local no usa claves ni internet.' }));
+    } else {
+      const keyInput = el('input', {
+        class: 'input', type: 'password', autocomplete: 'off', spellcheck: 'false',
+        placeholder: 'Pega aquí tu clave de API', value: ai.apiKey || '',
+        onchange: function (e) {
+          state.settings.ai.apiKey = e.target.value.trim();
+          if (state.settings.ai.rememberKey === false) {
+            try { sessionStorage.setItem(SESSION_AI_KEY, state.settings.ai.apiKey); } catch (_) { /* ignore */ }
+          }
+          saveState();
+        }
+      });
+      nodes.push(field('Clave de API', keyInput, 'La clave se queda en este navegador y perfil: no se envía a ningún servidor de InverTrack.'));
+
+      const remember = ai.rememberKey !== false;
+      nodes.push(el('label', { class: 'switch' },
+        el('input', {
+          type: 'checkbox', checked: remember,
+          onchange: function (e) {
+            state.settings.ai.rememberKey = e.target.checked;
+            try {
+              if (e.target.checked) sessionStorage.removeItem(SESSION_AI_KEY);
+              else sessionStorage.setItem(SESSION_AI_KEY, state.settings.ai.apiKey || '');
+            } catch (_) { /* ignore */ }
+            saveState();
+            renderSettings();
+            U.toast(e.target.checked ? 'La clave se guardará en este navegador.' : 'La clave se mantendrá solo en esta pestaña.', 'info', 3200);
+          }
+        }),
+        el('span', { class: 'track' }),
+        el('span', { text: 'Guardar la clave en este navegador' })
+      ));
+      nodes.push(el('div', { class: 'hint', text: remember
+        ? 'Se guarda en el almacenamiento local de este perfil. Si desactivas la opción, se mantiene solo en esta pestaña (se olvida al cerrar el navegador).'
+        : 'Modo privado: la clave vive solo en esta pestaña y se olvida al cerrarla.' }));
+
+      nodes.push(el('div', { class: 'row', style: { marginTop: '8px' } },
+        el('button', { class: 'btn ghost sm', onclick: testAi }, 'Probar la conexión de IA'),
+        el('button', { class: 'btn ghost sm', onclick: function () { openTab('ai'); } }, 'Ir a la pestaña IA')
+      ));
+    }
+
+    /* Temperatura */
+    nodes.push(field('Creatividad (temperature)', el('input', {
+      class: 'input', type: 'number', min: 0, max: 1, step: 0.1, value: ai.temperature,
+      onchange: function (e) { updateSettings({ ai: { temperature: Math.max(0, Math.min(1, parseFloat(e.target.value) || 0.4)) } }); }
+    }), 'Valores bajos (0,2–0,5) dan análisis más prudentes y repetibles.'));
+
+    return nodes;
+  }
+
+  function testAi() {
+    const ai = state.settings.ai;
+    if (!IV.AI || typeof IV.AI.probeProvider !== 'function') {
+      U.toast('La prueba de conexión requiere el módulo de IA actualizado.', 'warn', 4000);
+      return;
+    }
+    if (ai.provider && ai.provider !== 'none' && ai.provider !== 'ollama' && !ai.apiKey) {
+      U.toast('Escribe primero la clave de API del proveedor.', 'warn');
+      return;
+    }
+    U.toast('Probando ' + (aiProviderById(ai.provider).label) + '…', 'info', 2500);
+    try {
+      IV.AI.probeProvider(ai).then(function (res) {
+        res = res || {};
+        const rows = [
+          el('div', { class: 'kv' }, el('span', { text: 'Proveedor' }), el('b', { text: (aiProviderById(ai.provider).label) })),
+          el('div', { class: 'kv' }, el('span', { text: 'Modelo' }), el('b', { text: res.model || ai.model || '—' })),
+          el('div', { class: 'kv' }, el('span', { text: 'Estado' }), el('b', { class: res.ok ? 'up' : 'down', text: res.ok ? 'Conexión correcta' : 'Falló' })),
+          el('div', { class: 'kv' }, el('span', { text: 'Latencia' }), el('b', { text: res.ms != null ? res.ms + ' ms' : '—' })),
+          el('div', { class: 'kv' }, el('span', { text: 'Detalle' }), el('b', { text: res.message || '—' }))
+        ];
+        if (!res.ok) {
+          rows.push(el('div', { class: 'divider' }));
+          rows.push(el('p', { class: 'hint', text: 'Si el detalle menciona CORS, prueba otro proveedor (OpenRouter/Gemini suelen permitirlo), un proxy propio o desactiva temporalmente el bloqueador del navegador. Revisa también que el modelo exista y que la clave tenga crédito.' }));
+        }
+        U.modal({ title: 'Prueba de conexión de IA', body: el('div', { class: 'col' }, rows), actions: [{ label: 'Cerrar', kind: 'primary' }] });
+      }, function (err) {
+        U.toast('Error al probar: ' + (err && err.message ? err.message : err), 'error', 6000);
+      });
+    } catch (e) {
+      U.toast('No se pudo probar la conexión: ' + e.message, 'error');
+    }
   }
 
   function updateMarket(patch) {
@@ -1664,6 +1918,8 @@
     on('#btnSnapshot', 'click', snapshotChart);
     on('#btnCollapseLeft', 'click', function () { toggleCollapse('left'); });
     on('#btnCollapseRight', 'click', function () { toggleCollapse('right'); });
+    on('#btnReopenLeft', 'click', function () { toggleCollapse('left'); });
+    on('#btnReopenRight', 'click', function () { toggleCollapse('right'); });
     on('#btnIndicators', 'click', function (e) { e.stopPropagation(); toggleDropdown('#indDropdown'); });
     on('#btnPane', 'click', function (e) { e.stopPropagation(); toggleDropdown('#paneDropdown'); });
 
@@ -1677,8 +1933,8 @@
 
     document.addEventListener('keydown', onGlobalKey);
     window.addEventListener('resize', U.debounce(function () {
-      if (chart && chart.resize) chart.resize();
-    }, 120));
+      applyViewMode();
+    }, 150));
 
     window.addEventListener('error', function (e) {
       if (!ivBooted) return;

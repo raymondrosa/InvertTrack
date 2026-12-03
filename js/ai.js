@@ -40,14 +40,155 @@
     '1h': '1 hora', '4h': '4 horas', '1d': '1 día', '1w': '1 semana'
   };
 
-  const PROVIDER_DEFAULTS = {
-    none: { label: 'Sin proveedor (motor local)', baseUrl: '', model: '' },
-    openai: { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-    deepseek: { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-    openrouter: { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' },
-    gemini: { label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash' },
-    custom: { label: 'Personalizado (OpenAI-compatible)', baseUrl: '', model: '' }
+  /* Tier del catálogo: local → gratis → pago barato → pago premium. */
+  const TIER_ORDER = { local: 0, free: 1, cheap: 2, paid: 3, custom: 4 };
+
+  /**
+   * Catálogo público de proveedores de IA (ordenado: gratis/local primero y
+   * después pago de más económico a más caro). Cada entrada documenta su
+   * transporte (`kind`), precio aproximado y notas de CORS para la UI.
+   */
+  const PROVIDERS = [
+    {
+      id: 'none', label: 'Motor local (sin clave)', kind: 'local', tier: 'local', rank: 0,
+      baseUrl: '', model: '', models: [], keyUrl: '', noKey: true,
+      priceLabel: 'Gratis, siempre disponible',
+      note: 'Análisis con reglas en el navegador: informes, tarjetas y chat sin conexión ni claves.',
+      corsHint: 'No usa red.'
+    },
+    {
+      id: 'ollama', label: 'Ollama (modelos locales)', kind: 'openai', tier: 'free', rank: 1,
+      baseUrl: 'http://localhost:11434/v1', model: 'llama3.2',
+      models: ['llama3.2', 'qwen2.5', 'mistral', 'gemma2'],
+      keyUrl: 'https://ollama.com/download', noKey: true,
+      priceLabel: 'Gratis (se ejecuta en tu equipo)',
+      note: 'Instala Ollama, ejecuta «ollama serve» y descarga un modelo («ollama pull llama3.2»). No envía datos a la nube.',
+      corsHint: 'Arranca Ollama con OLLAMA_ORIGINS=* (o con el origen de InverTrack) para permitir peticiones del navegador.'
+    },
+    {
+      id: 'openrouter', label: 'OpenRouter', kind: 'openai', tier: 'free', rank: 2,
+      baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat-v3-0324:free',
+      models: [
+        'deepseek/deepseek-chat-v3-0324:free',
+        'meta-llama/llama-3.3-70b-instruct:free',
+        'google/gemini-2.0-flash-exp:free',
+        'qwen/qwen-2.5-72b-instruct:free',
+        'anthropic/claude-3.5-haiku'
+      ],
+      keyUrl: 'https://openrouter.ai/keys',
+      priceLabel: 'Gratis con modelos «:free»; de pago muy barato en el resto',
+      note: 'Un solo proveedor con muchísimos modelos (OpenAI, Claude, Llama, Gemini…). Elige un modelo terminado en «:free» para coste cero.',
+      corsHint: 'Permite CORS desde el navegador; añade HTTP-Referer/X-Title si quieres aparecer en su ranking.'
+    },
+    {
+      id: 'groq', label: 'Groq', kind: 'openai', tier: 'free', rank: 3,
+      baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile',
+      models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'openai/gpt-oss-120b'],
+      keyUrl: 'https://console.groq.com/keys',
+      priceLabel: 'Nivel gratuito con límite generoso; pago barato',
+      note: 'Muy rápido (LPU). Perfecto para probar el chat y los informes sin gastar.',
+      corsHint: 'Permite CORS desde el navegador.'
+    },
+    {
+      id: 'gemini', label: 'Google Gemini', kind: 'gemini', tier: 'free', rank: 4,
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash',
+      models: ['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash'],
+      keyUrl: 'https://aistudio.google.com/app/apikey',
+      priceLabel: 'Nivel gratuito; de pago barato',
+      note: 'Clave gratuita en Google AI Studio. Buena calidad general y ventana de contexto amplia.',
+      corsHint: 'Permite CORS desde el navegador (la clave va en la URL).'
+    },
+    {
+      id: 'github', label: 'GitHub Models', kind: 'openai', tier: 'free', rank: 5,
+      baseUrl: 'https://models.inference.ai.azure.com', model: 'gpt-4o-mini',
+      models: ['gpt-4o-mini', 'gpt-4o', 'Meta-Llama-3.1-70B-Instruct'],
+      keyUrl: 'https://github.com/settings/tokens',
+      priceLabel: 'Gratis con tu cuenta de GitHub (límite diario)',
+      note: 'Usa un token personal de GitHub como clave. Ideal para pruebas; el límite se renueva a diario.',
+      corsHint: 'Permite CORS desde el navegador (Azure AI Inference).'
+    },
+    {
+      id: 'mistral', label: 'Mistral AI', kind: 'openai', tier: 'free', rank: 6,
+      baseUrl: 'https://api.mistral.ai/v1', model: 'mistral-small-latest',
+      models: ['mistral-small-latest', 'open-mistral-nemo', 'mistral-large-latest'],
+      keyUrl: 'https://console.mistral.ai/api-keys',
+      priceLabel: 'Nivel gratuito limitado; de pago barato',
+      note: 'Modelos europeos rápidos y económicos.',
+      corsHint: 'Permite CORS desde el navegador.'
+    },
+    {
+      id: 'cerebras', label: 'Cerebras', kind: 'openai', tier: 'free', rank: 7,
+      baseUrl: 'https://api.cerebras.ai/v1', model: 'llama-3.3-70b',
+      models: ['llama-3.3-70b', 'llama-3.1-8b', 'qwen-3-32b'],
+      keyUrl: 'https://cloud.cerebras.ai',
+      priceLabel: 'Nivel gratuito con límite; inferencia muy rápida',
+      note: 'Resultados casi instantáneos; bueno para respuestas largas.',
+      corsHint: 'Permite CORS desde el navegador.'
+    },
+    {
+      id: 'deepseek', label: 'DeepSeek', kind: 'openai', tier: 'cheap', rank: 1,
+      baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat',
+      models: ['deepseek-chat', 'deepseek-reasoner'],
+      keyUrl: 'https://platform.deepseek.com/api_keys',
+      priceLabel: 'De pago: de los más económicos (aprox. 0,14–0,28 USD/M tokens)',
+      note: 'Muy buena relación calidad/precio para análisis largos.',
+      corsHint: 'Permite CORS desde el navegador.'
+    },
+    {
+      id: 'openai', label: 'OpenAI (ChatGPT)', kind: 'openai', tier: 'cheap', rank: 2,
+      baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
+      models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4.1', 'o4-mini'],
+      keyUrl: 'https://platform.openai.com/api-keys',
+      priceLabel: 'gpt-4o-mini es barato; los modelos grandes cuestan más',
+      note: 'El clásico. Empieza con gpt-4o-mini y sube de modelo si necesitas más calidad.',
+      corsHint: 'Permite CORS desde el navegador; si falla, usa un proxy.'
+    },
+    {
+      id: 'xai', label: 'xAI Grok', kind: 'openai', tier: 'cheap', rank: 3,
+      baseUrl: 'https://api.x.ai/v1', model: 'grok-3-mini',
+      models: ['grok-3-mini', 'grok-3', 'grok-2-1212'],
+      keyUrl: 'https://console.x.ai',
+      priceLabel: 'Grok mini es barato; grok-3 cuesta más',
+      note: 'Modelos Grok (xAI) compatibles con la API de OpenAI.',
+      corsHint: 'Permite CORS desde el navegador; si falla, usa un proxy.'
+    },
+    {
+      id: 'anthropic', label: 'Anthropic Claude', kind: 'anthropic', tier: 'cheap', rank: 4,
+      baseUrl: 'https://api.anthropic.com', model: 'claude-3-5-haiku-latest',
+      models: ['claude-3-5-haiku-latest', 'claude-3-5-sonnet-latest', 'claude-3-7-sonnet-latest'],
+      keyUrl: 'https://console.anthropic.com/settings/keys',
+      priceLabel: 'Haiku es barato; Sonnet cuesta más',
+      note: 'Claude destaca redactando informes claros. Usa Haiku para empezar.',
+      corsHint: 'Desde el navegador exige la cabecera anthropic-dangerous-direct-browser-access (InverTrack la añade).'
+    },
+    {
+      id: 'custom', label: 'Personalizado (compatible OpenAI)', kind: 'openai', tier: 'custom', rank: 1,
+      baseUrl: '', model: '', models: [], keyUrl: '',
+      priceLabel: 'Según tu proveedor o proxy',
+      note: 'Cualquier endpoint compatible con OpenAI (LM Studio, vLLM, proxy propio…). Indica URL base, modelo y clave si hace falta.',
+      corsHint: 'El endpoint debe permitir CORS desde el navegador o ser un proxy que lo permita.'
+    }
+  ];
+
+  const PROVIDER_ALIASES = {
+    claude: 'anthropic', grok: 'xai', 'github-models': 'github',
+    local: 'none', off: 'none', ninguno: 'none',
+    chatgpt: 'openai', gpt: 'openai', google: 'gemini', lmstudio: 'custom'
   };
+
+  const PROVIDER_BY_ID = {};
+  PROVIDERS.forEach(function (p) { PROVIDER_BY_ID[p.id] = p; });
+
+  /* Orden final: tier (local→free→cheap→paid) y rank dentro del tier. */
+  PROVIDERS.sort(function (a, b) {
+    const tierA = TIER_ORDER[a.tier] == null ? 99 : TIER_ORDER[a.tier];
+    const tierB = TIER_ORDER[b.tier] == null ? 99 : TIER_ORDER[b.tier];
+    if (tierA !== tierB) return tierA - tierB;
+    return (a.rank || 0) - (b.rank || 0);
+  });
+
+  const PROBE_TIMEOUT_MS = 20000;
+  const ANTHROPIC_VERSION = '2023-06-01';
 
   const REPORT_TITLES = {
     technical: 'Informe técnico',
@@ -104,6 +245,10 @@
     '.ai-dot-warn{background:var(--warn,#f5a623);box-shadow:0 0 6px rgba(245,166,35,.7)}',
     '.ai-dot-online{background:var(--up,#26a69a);box-shadow:0 0 6px rgba(38,166,154,.75)}',
     '.ai-hint{flex:0 0 auto;font-size:10px;line-height:1.3;color:var(--text-3,#68707f);border-left:2px solid var(--border,#242a36);padding:1px 0 1px 7px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}',
+    '.ai-reco{flex:0 0 auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:10px;line-height:1.3;color:var(--text-2,#9aa3b2);background:var(--bg-1,rgba(255,255,255,.03));border:1px dashed var(--border-2,#313a4d);border-radius:var(--radius-sm,8px);padding:4px 7px}',
+    '.ai-reco-text{flex:1 1 auto;min-width:0}',
+    '.ai-reco .btn{height:20px;padding:0 6px;font-size:10px}',
+    '.ai-reco strong{color:var(--up,#26a69a);font-weight:650}',
     '.ai-actions{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:5px}',
     '.ai-actions .btn{white-space:nowrap;height:22px;padding:0 7px;font-size:10.5px}',
     '.ai-cards{flex:0 0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}',
@@ -421,12 +566,10 @@
    * ============================================================ */
   function normalizeProviderConfig(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
-    let provider = String(src.provider || 'none').toLowerCase().trim();
-    if (provider === 'off' || provider === 'local' || provider === 'ninguno') provider = 'none';
-    if (!PROVIDER_DEFAULTS[provider]) provider = 'none';
-    const def = PROVIDER_DEFAULTS[provider];
-    const baseUrl = String(src.baseUrl || '').trim() || def.baseUrl;
-    const model = String(src.model || '').trim() || def.model;
+    const provider = normalizeProviderId(src.provider);
+    const meta = providerMeta(provider);
+    const baseUrl = String(src.baseUrl || '').trim() || meta.baseUrl;
+    const model = String(src.model || '').trim() || meta.model;
     let temperature = numOrNull(src.temperature);
     if (temperature == null) temperature = 0.4;
     temperature = Math.max(0, Math.min(2, temperature));
@@ -435,13 +578,47 @@
     maxTokens = Math.round(Math.max(64, Math.min(8192, maxTokens)));
     return {
       provider,
+      kind: meta.kind,
+      tier: meta.tier,
+      noKey: !!meta.noKey,
+      label: meta.label,
       baseUrl,
       apiKey: String(src.apiKey || '').trim(),
       model,
       temperature,
-      maxTokens,
-      label: def.label
+      maxTokens
     };
+  }
+
+  /** Alias de id de proveedor (claude→anthropic, grok→xai, …). */
+  function normalizeProviderId(provider) {
+    let id = String(provider == null || provider === '' ? 'none' : provider).toLowerCase().trim();
+    if (PROVIDER_ALIASES[id]) id = PROVIDER_ALIASES[id];
+    if (!PROVIDER_BY_ID[id]) id = 'none';
+    return id;
+  }
+
+  /** Entrada del catálogo para un id (siempre devuelve algo). */
+  function providerMeta(providerId) {
+    return PROVIDER_BY_ID[normalizeProviderId(providerId)] || PROVIDER_BY_ID.none;
+  }
+
+  /** Lista de datos que faltan para que el proveedor sea usable. */
+  function missingConfig(cfg) {
+    const out = [];
+    if (!cfg || cfg.provider === 'none') return out;
+    const meta = providerMeta(cfg.provider);
+    if (!cfg.baseUrl) out.push('la URL base');
+    if (cfg.provider !== 'custom' && !meta.noKey && !cfg.apiKey) out.push('la clave de API');
+    if (!cfg.model) out.push('el modelo');
+    return out;
+  }
+
+  function joinSpanish(list) {
+    const arr = (Array.isArray(list) ? list : []).filter(Boolean);
+    if (!arr.length) return '';
+    if (arr.length === 1) return arr[0];
+    return arr.slice(0, -1).join(', ') + ' y ' + arr[arr.length - 1];
   }
 
   function getAIConfig() {
@@ -455,8 +632,7 @@
 
   function providerReady(cfg) {
     if (!cfg || cfg.provider === 'none') return false;
-    if (cfg.provider === 'custom') return !!cfg.baseUrl;
-    return !!(cfg.apiKey && cfg.baseUrl);
+    return missingConfig(cfg).length === 0;
   }
 
   /* ============================================================
@@ -1872,20 +2048,90 @@
       '- El **motor local** sigue disponible sin conexión.';
   }
 
+  function trimBaseUrl(value) {
+    return String(value == null ? '' : value).trim().replace(/\/+$/, '');
+  }
+
+  /**
+   * Normaliza la URL base de un proveedor: admite el host pelado y completa la
+   * ruta por defecto del catálogo (p. ej. «https://api.openai.com» → «…/v1»).
+   * Acepta también bases que ya terminen en /v1 o en /chat/completions.
+   */
+  function normalizeBaseUrl(providerId, rawBaseUrl) {
+    const meta = providerMeta(providerId);
+    const raw = trimBaseUrl(rawBaseUrl);
+    if (!raw || typeof URL !== 'function') return raw;
+    let parsed = null;
+    try { parsed = new URL(raw); } catch (_) { return raw; }
+    const path = String(parsed.pathname || '');
+    if (path && path !== '/') return raw;
+    let defPath = '';
+    try {
+      const def = new URL(meta.baseUrl || '');
+      defPath = String(def.pathname || '').replace(/\/+$/, '');
+    } catch (_) { defPath = ''; }
+    if (!defPath || defPath === '/') return parsed.origin;
+    return parsed.origin + defPath;
+  }
+
+  /** Endpoint OpenAI-compatible (/chat/completions) a partir de la base. */
   function completionsUrl(baseUrl) {
-    let u = String(baseUrl || '').trim().replace(/\/+$/, '');
+    const u = trimBaseUrl(baseUrl);
     if (!u) return '';
-    if (/\/chat\/completions$/i.test(u) || /\/chat\/completions\?/i.test(u)) return u;
+    if (/\/chat\/completions(\?|$)/i.test(u)) return u;
     return u + '/chat/completions';
   }
 
   function geminiUrl(cfg) {
-    const base = String(cfg.baseUrl || '').trim().replace(/\/+$/, '');
+    const base = normalizeBaseUrl('gemini', cfg.baseUrl);
     const model = encodeURIComponent(cfg.model || 'gemini-2.0-flash');
     const key = encodeURIComponent(cfg.apiKey || '');
     if (!base) return '';
     const prefix = /\/models$/i.test(base) ? base : base + '/models';
     return prefix + '/' + model + ':streamGenerateContent?alt=sse&key=' + key;
+  }
+
+  /** Endpoint Anthropic Messages (/v1/messages) a partir de la base. */
+  function anthropicUrl(baseUrl) {
+    let u = normalizeBaseUrl('anthropic', baseUrl);
+    if (!u) return '';
+    if (/\/v1\/messages$/i.test(u)) return u;
+    u = u.replace(/\/messages$/i, '');
+    u = u.replace(/\/v1$/i, '');
+    return trimBaseUrl(u) + '/v1/messages';
+  }
+
+  /** Mensajes para Anthropic: roles user/assistant alternos y sin rol system. */
+  function anthropicMessages(messages) {
+    const out = [];
+    (Array.isArray(messages) ? messages : []).forEach(function (m) {
+      if (!m || !m.content) return;
+      const role = m.role === 'assistant' ? 'assistant' : 'user';
+      const text = String(m.content);
+      const last = out[out.length - 1];
+      if (last && last.role === role) { last.content += '\n\n' + text; return; }
+      if (!out.length && role !== 'user') return;
+      out.push({ role, content: text });
+    });
+    return out;
+  }
+
+  function extractAnthropicDelta(obj) {
+    if (!obj || typeof obj !== 'object') return '';
+    const type = String(obj.type || '');
+    if (type === 'content_block_delta') {
+      const delta = obj.delta && typeof obj.delta === 'object' ? obj.delta : null;
+      if (delta && typeof delta.text === 'string') return delta.text;
+      return '';
+    }
+    if (type === 'content_block_start') {
+      const block = obj.content_block && typeof obj.content_block === 'object' ? obj.content_block : null;
+      if (block && typeof block.text === 'string') return block.text;
+      return '';
+    }
+    if (type === 'message_stop' || type === 'message_start' || type === 'message_delta' ||
+        type === 'content_block_stop' || type === 'ping') return '';
+    return '';
   }
 
   function geminiContents(messages) {
@@ -1899,6 +2145,230 @@
       else out.push({ role, parts: [{ text }] });
     });
     return out;
+  }
+
+  /* ============================================================
+   * Proveedores: petición de prueba ("Probar IA" de Ajustes)
+   * ============================================================ */
+  /** Acepta {config}, {id} o los ajustes ai completos (incluso sin argumentos). */
+  function resolveProbeConfig(configOrId, aiSettings) {
+    const settings = aiSettings && typeof aiSettings === 'object' ? aiSettings : {};
+    if (typeof configOrId === 'string') return Object.assign({}, settings, { provider: configOrId });
+    if (configOrId && typeof configOrId === 'object') return Object.assign({}, settings, configOrId);
+    if (configOrId == null) {
+      if (settings.provider) return Object.assign({}, settings);
+      if (state.ctx && typeof state.ctx.getSettings === 'function') {
+        try {
+          const all = state.ctx.getSettings();
+          if (all && all.ai) return Object.assign({}, all.ai);
+        } catch (_) { /* sin ajustes */ }
+      }
+    }
+    return {};
+  }
+
+  function geminiProbeUrl(cfg) {
+    const base = normalizeBaseUrl('gemini', cfg.baseUrl);
+    if (!base) return '';
+    const prefix = /\/models$/i.test(base) ? base : base + '/models';
+    return prefix + '/' + encodeURIComponent(cfg.model || 'gemini-2.0-flash') +
+      ':generateContent?key=' + encodeURIComponent(cfg.apiKey || '');
+  }
+
+  /** URL, cabeceras y cuerpo mínimos (sin streaming) para probar un proveedor. */
+  function probeRequestSpec(cfg, meta) {
+    if (meta.kind === 'anthropic') {
+      return {
+        url: anthropicUrl(cfg.baseUrl),
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': cfg.apiKey,
+          'anthropic-version': ANTHROPIC_VERSION,
+          'anthropic-dangerous-direct-browser-access': 'true'
+        },
+        body: {
+          model: cfg.model,
+          max_tokens: 8,
+          messages: [{ role: 'user', content: 'ping' }],
+          temperature: 0,
+          stream: false
+        }
+      };
+    }
+    if (meta.kind === 'gemini') {
+      return {
+        url: geminiProbeUrl(cfg),
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
+          generationConfig: { maxOutputTokens: 8, temperature: 0 }
+        }
+      };
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
+    if (cfg.provider === 'openrouter') headers['X-Title'] = 'InverTrack';
+    return {
+      url: completionsUrl(normalizeBaseUrl(cfg.provider, cfg.baseUrl)),
+      headers,
+      body: {
+        model: cfg.model,
+        messages: [{ role: 'user', content: 'ping' }],
+        max_tokens: 8,
+        temperature: 0,
+        stream: false
+      }
+    };
+  }
+
+  function probeResponseText(kind, obj) {
+    if (!obj || typeof obj !== 'object') return '';
+    if (kind === 'anthropic') {
+      return (Array.isArray(obj.content) ? obj.content : []).map(function (c) {
+        return c && typeof c.text === 'string' ? c.text : '';
+      }).join(' ').trim();
+    }
+    if (kind === 'gemini') {
+      const cands = Array.isArray(obj.candidates) ? obj.candidates : [];
+      const parts = cands[0] && cands[0].content && cands[0].content.parts;
+      return (Array.isArray(parts) ? parts : []).map(function (p) {
+        return p && typeof p.text === 'string' ? p.text : '';
+      }).join(' ').trim();
+    }
+    const choices = Array.isArray(obj.choices) ? obj.choices : [];
+    const msg = choices[0] && choices[0].message;
+    if (msg && typeof msg.content === 'string') return msg.content;
+    return '';
+  }
+
+  function probeHttpMessage(status, detail, meta) {
+    const snippet = shortDetail(detail);
+    const keyHint = meta && meta.keyUrl ? ' Revisa o consigue tu clave en ' + meta.keyUrl + '.' : '';
+    if (status === 401 || status === 403) {
+      return 'Clave de API inválida o sin permisos (HTTP ' + status + ').' + keyHint;
+    }
+    if (status === 402) {
+      return 'La cuenta no tiene saldo o crédito (HTTP 402). Revisa la facturación del proveedor.';
+    }
+    if (status === 404) {
+      return 'Modelo o URL no encontrados (HTTP 404). Revisa «model» y «baseUrl» en Ajustes → IA.';
+    }
+    if (status === 429) {
+      return 'Límite de peticiones o cuota agotada (HTTP 429). Espera un momento o cambia de modelo.';
+    }
+    if (status === 400) {
+      return 'Solicitud rechazada (HTTP 400).' + (snippet ? ' Detalle: ' + snippet : ' Revisa el modelo elegido.');
+    }
+    if (status >= 500) {
+      return 'El proveedor está fallando (HTTP ' + status + '). Reintenta más tarde.';
+    }
+    return 'El proveedor respondió con un error (HTTP ' + status + ').' +
+      (snippet ? ' Detalle: ' + snippet : '');
+  }
+
+  /**
+   * Prueba rápida de un proveedor de IA (botón "Probar IA" de Ajustes).
+   * Hace una petición mínima SIN streaming (max_tokens 8, "ping") con ~20 s
+   * de timeout. Nunca rechaza: resuelve {ok, status, ms, message, model, provider}.
+   * @param {string|object} configOrId id del catálogo o configuración ai
+   * @param {object} [aiSettings] ajustes ai para completar la configuración
+   * @param {object} [opts] {fetchImpl, timeoutMs} (solo pruebas)
+   */
+  async function probeProvider(configOrId, aiSettings, opts) {
+    const started = Date.now();
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const finish = function (patch) {
+      return Object.assign({
+        ok: false,
+        status: 0,
+        ms: Date.now() - started,
+        message: '',
+        model: '',
+        provider: ''
+      }, patch || {});
+    };
+    try {
+      const cfg = normalizeProviderConfig(resolveProbeConfig(configOrId, aiSettings));
+      if (cfg.provider === 'none') {
+        return finish({
+          ok: true,
+          provider: 'none',
+          model: LOCAL_TITLE,
+          message: 'Motor local activo: no necesita clave ni conexión.'
+        });
+      }
+      const meta = providerMeta(cfg.provider);
+      const missing = missingConfig(cfg);
+      if (missing.length) {
+        return finish({
+          provider: cfg.provider,
+          model: cfg.model,
+          message: 'Falta configurar ' + joinSpanish(missing) + ' en Ajustes → IA.'
+        });
+      }
+      const fetchFn = safeOpts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+      if (!fetchFn) {
+        return finish({ provider: cfg.provider, model: cfg.model, message: 'Este navegador no permite peticiones fetch.' });
+      }
+      const spec = probeRequestSpec(cfg, meta);
+      if (!spec.url) {
+        return finish({ provider: cfg.provider, model: cfg.model, message: 'Falta la URL base del proveedor en Ajustes → IA.' });
+      }
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timeoutMs = numOrNull(safeOpts.timeoutMs) != null ? Math.max(50, safeOpts.timeoutMs) : PROBE_TIMEOUT_MS;
+      let timedOut = false;
+      const timer = controller ? setTimeout(function () {
+        timedOut = true;
+        try { controller.abort(); } catch (_) { /* ignorar */ }
+      }, timeoutMs) : null;
+      try {
+        const res = await fetchFn(spec.url, {
+          method: 'POST',
+          headers: spec.headers,
+          body: JSON.stringify(spec.body),
+          signal: controller ? controller.signal : undefined
+        });
+        const status = res && typeof res.status === 'number' ? res.status : 0;
+        let raw = '';
+        try { raw = typeof res.text === 'function' ? await res.text() : ''; } catch (_) { raw = ''; }
+        let data = null;
+        if (raw) { try { data = JSON.parse(raw); } catch (_) { data = null; } }
+        if (res && res.ok === true) {
+          const text = probeResponseText(meta.kind, data);
+          let message = 'Conexión correcta con ' + meta.label + ' (HTTP ' + status + ').';
+          if (text) message += ' El modelo respondió: «' + String(text).slice(0, 80) + '».';
+          return finish({ ok: true, status, provider: cfg.provider, model: cfg.model, message });
+        }
+        return finish({
+          status,
+          provider: cfg.provider,
+          model: cfg.model,
+          message: probeHttpMessage(status, raw, meta)
+        });
+      } catch (err) {
+        if (timedOut) {
+          return finish({
+            provider: cfg.provider,
+            model: cfg.model,
+            message: 'El proveedor no respondió en ' + Math.round(timeoutMs / 1000) +
+              ' s. Revisa tu conexión o prueba otro modelo.'
+          });
+        }
+        if (err && err.name === 'AbortError') {
+          return finish({ provider: cfg.provider, model: cfg.model, message: 'Prueba cancelada.' });
+        }
+        return finish({
+          provider: cfg.provider,
+          model: cfg.model,
+          message: 'No se pudo conectar con ' + meta.label + ' (red o CORS). ' +
+            (meta.corsHint || '') + ' También puede ser un bloqueo del navegador: prueba un proveedor con CORS o un proxy.'
+        });
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch (err) {
+      return finish({ message: 'No se pudo probar el proveedor: ' + String((err && err.message) || err) });
+    }
   }
 
   function extractOpenAIDelta(obj) {
@@ -1989,9 +2459,9 @@
       throw makeLLMError('config', 'El proveedor de IA está desactivado («none»): se usa el motor local.');
     }
     if (!providerReady(cfg)) {
-      throw makeLLMError('config', cfg.provider === 'custom'
-        ? 'Falta la URL base del proveedor en Ajustes → IA.'
-        : 'Falta la clave de API en Ajustes → IA.');
+      const missing = missingConfig(cfg);
+      throw makeLLMError('config', 'Falta configurar ' +
+        (missing.length ? joinSpanish(missing) : 'el proveedor') + ' en Ajustes → IA.');
     }
     const fetchFn = opts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
     if (!fetchFn) throw makeLLMError('network', 'Este navegador no permite peticiones fetch.');
@@ -2010,12 +2480,28 @@
 
     let text = '';
     try {
+      const meta = providerMeta(cfg.provider);
       let url = '';
       const headers = { 'Content-Type': 'application/json' };
       let body = null;
       let extract = extractOpenAIDelta;
 
-      if (cfg.provider === 'gemini') {
+      if (meta.kind === 'anthropic') {
+        url = anthropicUrl(cfg.baseUrl);
+        if (!url) throw makeLLMError('config', 'Falta la URL base de Anthropic en Ajustes → IA.');
+        headers['x-api-key'] = cfg.apiKey;
+        headers['anthropic-version'] = ANTHROPIC_VERSION;
+        headers['anthropic-dangerous-direct-browser-access'] = 'true';
+        body = {
+          model: cfg.model,
+          max_tokens: cfg.maxTokens,
+          system,
+          messages: anthropicMessages(messages),
+          temperature: cfg.temperature,
+          stream: true
+        };
+        extract = extractAnthropicDelta;
+      } else if (meta.kind === 'gemini') {
         url = geminiUrl(cfg);
         if (!url) throw makeLLMError('config', 'Falta la URL base de Gemini en Ajustes → IA.');
         body = {
@@ -2025,7 +2511,7 @@
         };
         extract = extractGeminiDelta;
       } else {
-        url = completionsUrl(cfg.baseUrl);
+        url = completionsUrl(normalizeBaseUrl(cfg.provider, cfg.baseUrl));
         if (!url) throw makeLLMError('config', 'Falta la URL base del proveedor en Ajustes → IA.');
         if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
         if (cfg.provider === 'openrouter') headers['X-Title'] = 'InverTrack';
@@ -2285,29 +2771,36 @@
     const refs = state.refs || {};
     if (!refs.statusDot || !refs.statusText) return;
     const cfg = getAIConfig();
+    const meta = providerMeta(cfg.provider);
     refs.statusDot.className = 'ai-dot';
+    refreshRecommendation(cfg);
     if (cfg.provider === 'none') {
       refs.statusDot.classList.add('ai-dot-local');
-      refs.statusText.textContent = LOCAL_TITLE;
-      if (refs.hint) {
-        refs.hint.textContent = 'IA local sin conexión: informes y chat con el motor de reglas. ' +
-          'Conecta un LLM en Ajustes → IA.';
-        refs.hint.classList.remove('hidden');
-      }
-    } else if (!providerReady(cfg)) {
-      refs.statusDot.classList.add('ai-dot-warn');
-      refs.statusText.textContent = 'IA local · falta configurar ' + cfg.label;
-      if (refs.hint) {
-        refs.hint.textContent = (cfg.provider === 'custom' && !cfg.baseUrl)
-          ? 'Falta la URL base del proveedor: se usa el motor local. Configúrala en Ajustes → IA.'
-          : 'Falta la clave de API: se usa el motor local. Configúrala en Ajustes → IA.';
-        refs.hint.classList.remove('hidden');
-      }
-    } else {
-      refs.statusDot.classList.add('ai-dot-online');
-      refs.statusText.textContent = 'IA conectada: ' + cfg.label + (cfg.model ? ' · ' + cfg.model : '');
+      refs.statusText.textContent = meta.label;
       if (refs.hint) refs.hint.classList.add('hidden');
+      return;
     }
+    if (!providerReady(cfg)) {
+      const missing = missingConfig(cfg);
+      refs.statusDot.classList.add('ai-dot-warn');
+      refs.statusText.textContent = meta.label + ' · falta configuración';
+      if (refs.hint) {
+        refs.hint.textContent = 'Falta ' + joinSpanish(missing) +
+          ': se usa el motor local. Configúralo en Ajustes → IA.';
+        refs.hint.classList.remove('hidden');
+      }
+      return;
+    }
+    refs.statusDot.classList.add('ai-dot-online');
+    refs.statusText.textContent = 'IA conectada: ' + meta.label + (cfg.model ? ' · ' + cfg.model : '');
+    if (refs.hint) refs.hint.classList.add('hidden');
+  }
+
+  /** Muestra la recomendación de opciones gratuitas solo con proveedor «none». */
+  function refreshRecommendation(cfg) {
+    const refs = state.refs || {};
+    if (!refs.reco) return;
+    refs.reco.classList.toggle('hidden', !cfg || cfg.provider !== 'none');
   }
 
   function renderCards(analysis) {
@@ -2440,7 +2933,7 @@
       appendChatBubble('assistant', answer);
       rememberMessage('assistant', answer);
       if (cfg.provider !== 'none' && !providerReady(cfg)) {
-        toast('Sin clave de API configurada: respuesta del motor local.', 'info');
+        toast('IA sin configurar del todo: respuesta del motor local. Revisa Ajustes → IA.', 'info');
       }
       return;
     }
@@ -2630,7 +3123,7 @@
         }
       } else {
         if (cfg.provider !== 'none' && !providerReady(cfg)) {
-          toast('IA sin clave configurada: informe del motor local.', 'info');
+          toast('IA sin configurar del todo: informe del motor local. Revisa Ajustes → IA.', 'info');
         }
         const report = await buildLocalReport(mode, { symbol, interval, candles, portfolio });
         state.lastMarkdown = report.markdown;
@@ -2801,6 +3294,17 @@
       headActions);
     root.appendChild(head);
     root.appendChild(refs.hint);
+    refs.reco = mk('div', { class: 'ai-reco hidden' },
+      mk('span', { class: 'ai-reco-text' },
+        mk('strong', { text: 'Empieza gratis: ' }),
+        'OpenRouter (modelos «:free»), Google Gemini (nivel gratuito) y Groq (límite generoso).'),
+      mk('button', {
+        class: 'btn sm ghost',
+        attrs: { type: 'button' },
+        title: 'Abrir Ajustes → IA',
+        on: { click: openSettings }
+      }, 'Ver opciones'));
+    root.appendChild(refs.reco);
 
     /* --- Acciones --- */
     const actions = mk('div', { class: 'ai-actions' });
@@ -2934,7 +3438,13 @@
    * API pública
    * ============================================================ */
   IV.AI = {
-    VERSION: '1.0.0',
+    VERSION: '1.1.0',
+    /** Catálogo ordenado de proveedores (gratis/local → pago barato → premium). */
+    PROVIDERS: PROVIDERS,
+    /** Entrada del catálogo para un id (con alias y fallback). */
+    providerMeta: providerMeta,
+    /** Prueba mínima de un proveedor: {ok, status, ms, message, model, provider}. */
+    probeProvider: probeProvider,
     mount: mount,
     buildReport: buildReport,
     localAnswer: localAnswer,
@@ -2944,14 +3454,29 @@
     _internal: {
       SYSTEM_PROMPT: SYSTEM_PROMPT,
       LLM_TIMEOUT_MS: LLM_TIMEOUT_MS,
+      PROBE_TIMEOUT_MS: PROBE_TIMEOUT_MS,
+      ANTHROPIC_VERSION: ANTHROPIC_VERSION,
       MAX_CHAT: MAX_CHAT,
-      requestLLM: requestLLM,
-      llmErrorMarkdown: llmErrorMarkdown,
+      PROVIDERS: PROVIDERS,
+      providerMeta: providerMeta,
+      normalizeProviderId: normalizeProviderId,
       normalizeProviderConfig: normalizeProviderConfig,
+      missingConfig: missingConfig,
+      joinSpanish: joinSpanish,
+      normalizeBaseUrl: normalizeBaseUrl,
       completionsUrl: completionsUrl,
       geminiUrl: geminiUrl,
+      geminiProbeUrl: geminiProbeUrl,
+      anthropicUrl: anthropicUrl,
+      anthropicMessages: anthropicMessages,
       extractOpenAIDelta: extractOpenAIDelta,
       extractGeminiDelta: extractGeminiDelta,
+      extractAnthropicDelta: extractAnthropicDelta,
+      probeProvider: probeProvider,
+      probeRequestSpec: probeRequestSpec,
+      probeResponseText: probeResponseText,
+      requestLLM: requestLLM,
+      llmErrorMarkdown: llmErrorMarkdown,
       buildCards: buildCards,
       buildPlan: buildPlan,
       normLevels: normLevels,
