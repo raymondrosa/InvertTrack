@@ -1,0 +1,1350 @@
+/*!
+ * InverTrack · tools/smoke.js
+ * Smoke test de integración sin navegador: instala el shim DOM, carga
+ * index.html + js/*.js con vm.runInThisContext, espera el arranque y ejecuta
+ * aserciones de contrato (SPEC.md §5–§15).
+ *
+ * Uso:  node tools/smoke.js
+ * Salida: [PASS]/[FAIL] por aserción, resumen PASS n / FAIL m.
+ * Exit code: 0 si todo pasa, 1 si algo falla, 2 si el arnés se cuelga.
+ *
+ * Autor: test-harness-dev · 2026-12-03
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..');
+const HTML_PATH = path.join(ROOT, 'index.html');
+const TIMEOUT_TOTAL_MS = 25000;
+
+const t0 = Date.now();
+
+/* ============================================================
+ * 0) Captura de errores globales ANTES de cargar la app
+ * ============================================================ */
+const uncaught = [];
+const rejections = [];
+const consoleErrors = [];
+const notes = [];
+
+process.on('uncaughtException', function (err) {
+  uncaught.push(err);
+  notes.push('[uncaughtException] ' + (err && err.message ? err.message : String(err)));
+});
+process.on('unhandledRejection', function (reason) {
+  rejections.push(reason);
+  notes.push('[unhandledRejection] ' + describe(reason));
+});
+
+const origConsoleError = console.error.bind(console);
+console.error = function () {
+  const text = Array.prototype.map.call(arguments, function (a) {
+    if (a instanceof Error) return a.message || String(a);
+    return typeof a === 'string' ? a : describe(a);
+  }).join(' ');
+  consoleErrors.push(text);
+  notes.push('[console.error] ' + text);
+};
+
+/* ============================================================
+ * 1) Instalar shim DOM
+ * ============================================================ */
+const { install } = require('./dom-stub');
+const doc = install();
+const win = globalThis.window;
+const stub = globalThis.__DOM_STUB__;
+const IV = function (name) {
+  try { return win.IV ? win.IV[name] : undefined; } catch (_) { return undefined; }
+};
+
+/* watchdog: nunca colgarse con timers/intervalos de la app */
+const watchdog = setTimeout(function () {
+  console.log('[FAIL] watchdog: el smoke superó ' + TIMEOUT_TOTAL_MS + ' ms');
+  process.exit(2);
+}, TIMEOUT_TOTAL_MS);
+if (watchdog.unref) watchdog.unref();
+
+/* ============================================================
+ * Helpers de aserción
+ * ============================================================ */
+let PASS = 0;
+let FAIL = 0;
+const failures = [];
+
+function describe(err) {
+  if (err instanceof Error) return err.message || String(err);
+  if (err && typeof err === 'object') {
+    try { return JSON.stringify(err); } catch (_) { return String(err); }
+  }
+  return String(err);
+}
+
+function ok(name, detail) {
+  PASS++;
+  console.log('[PASS] ' + name + (detail ? ' — ' + detail : ''));
+}
+
+function fail(name, err) {
+  FAIL++;
+  const msg = describe(err);
+  failures.push({ name: name, msg: msg });
+  console.log('[FAIL] ' + name + ' — ' + msg);
+}
+
+async function test(name, fn) {
+  try {
+    const detail = await fn();
+    ok(name, typeof detail === 'string' ? detail : '');
+  } catch (err) {
+    fail(name, err);
+  }
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg || 'condición falsa');
+}
+
+function assertFinite(value, name) {
+  assert(typeof value === 'number' && isFinite(value), name + ' no es un número finito (valor: ' + String(value) + ')');
+}
+
+function assertArray(value, name) {
+  assert(Array.isArray(value), name + ' no es un array (valor: ' + describe(value) + ')');
+}
+
+function delay(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+
+function withTimeout(promise, ms, label) {
+  let timer = null;
+  const timeout = new Promise(function (_resolve, reject) {
+    timer = setTimeout(function () { reject(new Error(label || ('timeout de ' + ms + ' ms'))); }, ms);
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(function () {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function fmtSeconds(sec) {
+  try { return new Date(sec * 1000).toISOString(); } catch (_) { return String(sec); }
+}
+
+/* ============================================================
+ * 2) Cargar index.html + scripts en orden
+ * ============================================================ */
+let indexHTML = '';
+try {
+  indexHTML = fs.readFileSync(HTML_PATH, 'utf8');
+} catch (err) {
+  console.log('[FAIL] no se pudo leer index.html: ' + describe(err));
+  process.exit(1);
+}
+
+function extractScriptSrcs(html) {
+  const out = [];
+  const re = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;
+  let m;
+  while ((m = re.exec(html))) out.push(m[1]);
+  return out;
+}
+
+const scriptSrcs = extractScriptSrcs(indexHTML);
+const loadedFiles = [];
+const missingFiles = [];
+const loadErrors = [];
+
+for (const src of scriptSrcs) {
+  const abs = path.resolve(ROOT, src);
+  if (!fs.existsSync(abs)) {
+    missingFiles.push(src);
+    continue;
+  }
+  try {
+    const code = fs.readFileSync(abs, 'utf8');
+    vm.runInThisContext(code, { filename: path.join(ROOT, src) });
+    loadedFiles.push(src);
+  } catch (err) {
+    loadErrors.push({ file: src, error: describe(err) });
+  }
+}
+
+console.log('[INFO] scripts declarados en index.html: ' + scriptSrcs.length);
+console.log('[INFO] cargados: ' + (loadedFiles.join(', ') || '(ninguno)'));
+if (missingFiles.length) console.log('[INFO] ausentes: ' + missingFiles.join(', '));
+loadErrors.forEach(function (e) { console.log('[FAIL] carga de ' + e.file + ': ' + e.error); FAIL++; failures.push({ name: 'carga ' + e.file, msg: e.error }); });
+
+/* ============================================================
+ * 3) Arrancar la app como lo haría el navegador
+ * ============================================================ */
+async function boot() {
+  try {
+    doc.readyState = 'interactive';
+    doc.dispatchEvent(new globalThis.Event('DOMContentLoaded', { bubbles: true }));
+    doc.readyState = 'complete';
+    win.dispatchEvent(new globalThis.Event('load'));
+  } catch (err) {
+    console.log('[FAIL] arranque (DOMContentLoaded): ' + describe(err));
+    FAIL++;
+    failures.push({ name: 'arranque DOMContentLoaded', msg: describe(err) });
+    return;
+  }
+
+  const bootErrorBox = doc.getElementById('bootError');
+  function booted() {
+    try {
+      if (bootErrorBox && !bootErrorBox.classList.contains('hidden') && bootErrorBox.textContent.trim()) return true;
+      if (!win.IV || !win.IV.App || typeof win.IV.App.state !== 'function') return false;
+      const st = win.IV.App.state();
+      if (!st) return false;
+      const rows = doc.querySelectorAll('.watch-row').length;
+      const chart = typeof win.IV.App.getChart === 'function' ? win.IV.App.getChart() : null;
+      return rows > 0 && !!chart;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  const deadline = Date.now() + 2500;
+  while (Date.now() < deadline && !booted()) {
+    await delay(50);
+  }
+  await delay(150); // deja correr rAF/timers de arranque
+}
+
+/* ============================================================
+ * 4) Datos sintéticos deterministas
+ * ============================================================ */
+function makeCandles(n, startT, basePrice) {
+  const count = n || 400;
+  const start = startT || (Math.floor(Date.now() / 1000 / 3600) * 3600 - count * 3600);
+  const base = basePrice || 50000;
+  let seed = 0x12345678;
+  function rnd() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  const candles = [];
+  let prevClose = base;
+  for (let i = 0; i < count; i++) {
+    const cycle = 1 + 0.0006 * Math.sin(i / 9) + 0.0003 * Math.cos(i / 23);
+    const shock = (rnd() - 0.5) * 0.012;
+    const open = prevClose;
+    const close = Math.max(0.01, open * Math.max(0.5, Math.min(1.5, cycle + shock)));
+    const high = Math.max(open, close) * (1 + rnd() * 0.004);
+    const low = Math.min(open, close) * (1 - rnd() * 0.004);
+    const volume = Math.round(80 + rnd() * 900);
+    candles.push({
+      t: start + i * 3600,
+      o: round(open), h: round(high), l: round(low), c: round(close), v: volume
+    });
+    prevClose = close;
+  }
+  return candles;
+}
+
+function round(v) { return Math.round(v * 100) / 100; }
+
+function seriesValuesFinite(series, name) {
+  assertArray(series, name);
+  assert(series.length > 0, name + ' está vacío');
+  for (let i = 0; i < series.length; i++) {
+    const item = series[i];
+    assert(item && typeof item === 'object', name + '[' + i + '] no es un objeto {t,v}');
+    assertFinite(item.t, name + '[' + i + '].t');
+    assertFinite(item.v, name + '[' + i + '].v');
+  }
+  return series[series.length - 1];
+}
+
+/* ============================================================
+ * 5) Aserciones
+ * ============================================================ */
+async function runTests() {
+  /* ---------- 5.1 Arranque ---------- */
+  await test('arranque: IV.App disponible y estado inicial válido', function () {
+    assert(win.IV, 'window.IV no existe (util.js no se cargó)');
+    assert(typeof win.IV.App === 'object' && win.IV.App, 'IV.App no existe');
+    assert(typeof win.IV.App.state === 'function', 'IV.App.state no es función');
+    const st = win.IV.App.state();
+    assert(st && typeof st === 'object', 'IV.App.state() no devuelve objeto');
+    assert(typeof st.symbolId === 'string' && st.symbolId.length > 0, 'state().symbolId inválido');
+    assert(win.IV.util && win.IV.util.TF, 'IV.util.TF no disponible');
+    assert(win.IV.util.TF[st.interval], 'state().interval inválido: ' + String(st.interval));
+    assert(st.settings && st.settings.market, 'state().settings.market ausente');
+    return 'símbolo=' + st.symbolId + ' · tf=' + st.interval + ' · tab=' + st.tab;
+  });
+
+  await test('arranque: #bootError oculto (sin error de init)', function () {
+    const box = doc.getElementById('bootError');
+    assert(box, '#bootError no existe en el DOM');
+    const visible = !box.classList.contains('hidden') && box.textContent.trim().length > 0;
+    assert(!visible, 'error de arranque visible: ' + box.textContent.trim().slice(0, 240));
+    return 'oculto';
+  });
+
+  await test('arranque: sin excepciones no capturadas (uncaught/window.onerror)', function () {
+    const list = uncaught.map(function (e) { return 'uncaught: ' + describe(e); });
+    if (stub && Array.isArray(stub.errors)) {
+      stub.errors.forEach(function (e) {
+        list.push('listener ' + e.type + ' en ' + e.target + ': ' + e.message);
+      });
+    }
+    assert(list.length === 0, list.slice(0, 5).join(' | '));
+    return 'ninguna';
+  });
+
+  /* ---------- 5.2 Chart ---------- */
+  const chart = (function () {
+    try { return typeof win.IV.App.getChart === 'function' ? win.IV.App.getChart() : null; } catch (_) { return null; }
+  })();
+
+  await test('chart: instancia montada en #chartHost con canvas', function () {
+    assert(chart, 'IV.App.getChart() devolvió null');
+    assert(chart.layers, 'chart.layers no existe');
+    assert(chart.layers.price, 'chart.layers.price (canvas) no existe');
+    const host = doc.getElementById('chartHost');
+    assert(host, '#chartHost no existe');
+    const canvases = host.querySelectorAll('canvas');
+    assert(canvases.length >= 1, '#chartHost no contiene ningún <canvas> rendereado por el chart');
+    return 'canvas en host: ' + canvases.length;
+  });
+
+  await test('chart: geometry() con números finitos y plot positivo', function () {
+    assert(typeof chart.geometry === 'function', 'chart.geometry no es función');
+    const g = chart.geometry();
+    assert(g && typeof g === 'object', 'geometry() no devuelve objeto');
+    assertFinite(g.dpr, 'geometry().dpr');
+    assertFinite(g.width, 'geometry().width');
+    assertFinite(g.height, 'geometry().height');
+    assertFinite(g.barSpacing, 'geometry().barSpacing');
+    assertFinite(g.priceMin, 'geometry().priceMin');
+    assertFinite(g.priceMax, 'geometry().priceMax');
+    assert(g.barSpacing >= 1, 'barSpacing < 1 (' + g.barSpacing + ')');
+    assert(g.priceMax > g.priceMin, 'priceMax <= priceMin');
+    assert(g.plot && typeof g.plot === 'object', 'geometry().plot ausente');
+    ['x', 'y', 'w', 'h'].forEach(function (k) { assertFinite(g.plot[k], 'geometry().plot.' + k); });
+    assert(g.plot.w > 0 && g.plot.h > 0, 'plot sin área (w=' + g.plot.w + ', h=' + g.plot.h + ')');
+    assert(g.visible && typeof g.visible === 'object', 'geometry().visible ausente');
+    assertFinite(g.visible.from, 'geometry().visible.from');
+    assertFinite(g.visible.to, 'geometry().visible.to');
+    assertFinite(g.candles, 'geometry().candles');
+    assert(g.candles > 0, 'geometry().candles = 0: el chart no tiene velas');
+    return 'plot ' + g.plot.w + '×' + g.plot.h + ' · velas=' + g.candles + ' · precio ' + g.priceMin + '…' + g.priceMax;
+  });
+
+  await test('chart: snapshot() devuelve PNG en data URL', function () {
+    assert(typeof chart.snapshot === 'function', 'chart.snapshot no es función');
+    const url = chart.snapshot();
+    assert(typeof url === 'string' && url.length > 20, 'snapshot() devolvió ' + describe(url));
+    assert(url.indexOf('data:image/png') === 0, 'snapshot() no devuelve data URL PNG: ' + url.slice(0, 60));
+    return 'PNG de ' + url.length + ' caracteres';
+  });
+
+  await test('chart: coordenadas xForIndex/indexForX/yForPrice/priceForY coherentes', function () {
+    ['xForIndex', 'indexForX', 'yForPrice', 'priceForY'].forEach(function (fn) {
+      assert(typeof chart[fn] === 'function', 'chart.' + fn + ' no existe');
+    });
+    const g = chart.geometry();
+    const idx = (g.visible.from + g.visible.to) / 2;
+    const x = chart.xForIndex(idx);
+    assertFinite(x, 'xForIndex(' + idx + ')');
+    const back = chart.indexForX(x);
+    assertFinite(back, 'indexForX(' + x + ')');
+    assert(Math.abs(back - idx) < 0.01, 'roundtrip índice/x inexacto: ' + idx + ' → ' + back);
+    const price = (g.priceMin + g.priceMax) / 2;
+    const y = chart.yForPrice(price);
+    assertFinite(y, 'yForPrice(' + price + ')');
+    const backPrice = chart.priceForY(y);
+    assertFinite(backPrice, 'priceForY(' + y + ')');
+    assert(Math.abs(backPrice - price) < Math.max(0.01, Math.abs(price) * 1e-6),
+      'roundtrip precio/y inexacto: ' + price + ' → ' + backPrice);
+    return 'roundtrips correctos';
+  });
+
+  await test('chart: setData/updateLast/setIndicators/setPane/setPriceLines no lanzan', async function () {
+    const synthetic = makeCandles(400);
+    chart.setTimeframe('1h');
+    chart.setData(synthetic, { resetView: true });
+    const last = synthetic[synthetic.length - 1];
+    chart.updateLast({ t: last.t, o: last.o, h: last.h, l: last.l, c: round(last.c * 1.002), v: last.v + 10 });
+    chart.updateLast({ t: last.t + 3600, o: last.c, h: last.c * 1.003, l: last.c * 0.997, c: last.c * 1.001, v: 100 });
+    chart.setIndicators([
+      { type: 'ema', period: 20, color: '#f5a623' },
+      { type: 'ema', period: 50, color: '#4caf50' },
+      { type: 'sma', period: 20, color: '#42a5f5' },
+      { type: 'bb', period: 20, mult: 2, color: '#7e57c2' },
+      { type: 'vwap', color: '#00acc1' }
+    ]);
+    chart.setPane({ type: 'rsi', period: 14 });
+    chart.setPane({ type: 'macd', fast: 12, slow: 26, signal: 9 });
+    chart.setPane({ type: 'stoch', k: 14, d: 3 });
+    chart.setPane(null);
+    if (typeof chart.setPriceLines === 'function') {
+      chart.setPriceLines([{ price: last.c, color: '#ef5350', label: 'smoke', style: 'dashed' }]);
+    }
+    if (typeof chart.fitContent === 'function') chart.fitContent();
+    if (typeof chart.resize === 'function') chart.resize();
+    if (typeof chart.requestDraw === 'function') chart.requestDraw();
+    const vis = typeof chart.getVisible === 'function' ? chart.getVisible() : null;
+    if (vis) {
+      assertFinite(vis.from, 'getVisible().from');
+      assertFinite(vis.to, 'getVisible().to');
+      assert(vis.to > vis.from, 'getVisible(): to <= from');
+    }
+    const g = typeof chart.geometry === 'function' ? chart.geometry() : null;
+    if (g) {
+      assertFinite(g.barSpacing, 'geometry().barSpacing tras setData');
+      assert(g.priceMax > g.priceMin, 'rango de precios inválido tras setData');
+    }
+    return 'métodos del contrato ejecutados';
+  });
+
+  // Restaura los datos reales de la app tras las pruebas del chart.
+  try {
+    if (win.IV.App && typeof win.IV.App.reload === 'function') {
+      await withTimeout(win.IV.App.reload(), 5000, 'IV.App.reload timeout');
+      await delay(100);
+    }
+  } catch (err) {
+    notes.push('[info] IV.App.reload() tras pruebas de chart falló: ' + describe(err));
+  }
+
+  /* ---------- 5.3 Watchlist / pestañas ---------- */
+  await test('watchlist: al menos 1 .watch-row renderizada', function () {
+    const rows = doc.querySelectorAll('.watch-row');
+    assert(rows.length >= 1, 'watchlist vacía: ' + rows.length + ' filas');
+    const first = rows[0];
+    assert(first.querySelector('.watch-sym') || first.querySelector('.watch-id'), 'fila sin estructura de símbolo');
+    return rows.length + ' filas; primera: ' + (first.textContent || '').trim().slice(0, 40);
+  });
+
+  await test('pestañas: #tab-ai/#tab-portfolio/#tab-alerts/#tab-settings montadas', function () {
+    const ids = ['#tab-ai', '#tab-portfolio', '#tab-alerts', '#tab-settings'];
+    const problems = [];
+    ids.forEach(function (sel) {
+      const pane = doc.querySelector(sel);
+      if (!pane) { problems.push(sel + ' no existe'); return; }
+      if (pane.children.length < 1) problems.push(sel + ' sin contenido montado');
+      const text = (pane.textContent || '');
+      if (text.indexOf('Módulo no disponible') >= 0) problems.push(sel + ' muestra "Módulo no disponible"');
+      if (text.indexOf('Error al cargar la pestaña') >= 0) problems.push(sel + ' muestra "Error al cargar la pestaña"');
+    });
+    assert(problems.length === 0, problems.join(' | '));
+    return ids.join(' ') + ' con contenido';
+  });
+
+  await test('app: cambio de símbolo por API recarga el chart', async function () {
+    const App = win.IV.App;
+    assert(typeof App.setSymbol === 'function', 'IV.App.setSymbol no es función');
+    await withTimeout(Promise.resolve(App.setSymbol('ETHUSDT')), 8000, 'App.setSymbol(ETHUSDT) timeout');
+    await delay(80);
+    const st = App.state();
+    assert(st.symbolId === 'ETHUSDT', 'state().symbolId no cambió a ETHUSDT (es ' + st.symbolId + ')');
+    const chart2 = App.getChart();
+    assert(chart2, 'getChart() null tras cambiar de símbolo');
+    const g2 = chart2.geometry();
+    assertFinite(g2.candles, 'geometry().candles tras cambiar de símbolo');
+    assert(g2.candles > 100, 'pocas velas tras cambiar a ETHUSDT: ' + g2.candles);
+    const header = doc.getElementById('topSymLabel');
+    assert(header && header.textContent.length > 0, '#topSymLabel vacío tras cambiar de símbolo');
+    await withTimeout(Promise.resolve(App.setSymbol('BTCUSDT')), 8000, 'App.setSymbol(BTCUSDT) timeout');
+    await delay(80);
+    assert(App.state().symbolId === 'BTCUSDT', 'no se pudo restaurar BTCUSDT (es ' + App.state().symbolId + ')');
+    return 'ETHUSDT → BTCUSDT';
+  });
+
+  await test('app: openTab() activa una sola pestaña y panel', function () {
+    const App = win.IV.App;
+    assert(typeof App.openTab === 'function', 'IV.App.openTab no es función');
+    ['portfolio', 'alerts', 'settings', 'ai'].forEach(function (tab) {
+      App.openTab(tab);
+      assert(App.state().tab === tab, 'openTab("' + tab + '") no actualizó state().tab');
+      assert(doc.querySelectorAll('#tabBody .tab-pane.active').length === 1,
+        'openTab("' + tab + '"): debe haber 1 tab-pane activo');
+      assert(doc.querySelectorAll('#rightTabs .tab.active').length === 1,
+        'openTab("' + tab + '"): debe haber 1 pestaña activa');
+    });
+    return '4 pestañas con un único panel activo';
+  });
+
+  await test('app: el botón de tema cambia y restaura data-theme', function () {
+    const btn = doc.getElementById('btnTheme');
+    assert(btn, '#btnTheme no existe');
+    const before = doc.documentElement.getAttribute('data-theme');
+    btn.click();
+    const after = doc.documentElement.getAttribute('data-theme');
+    assert(after && after !== before, 'data-theme no cambió al pulsar #btnTheme (' + before + ' → ' + after + ')');
+    btn.click();
+    assert(doc.documentElement.getAttribute('data-theme') === before, 'data-theme no volvió a su valor original');
+    return before + ' → ' + after + ' → ' + before;
+  });
+
+  /* ---------- 5.4 Market (offline/demo) ---------- */
+  await test('market: candles(offline) devuelve > 100 velas demo coherentes', async function () {
+    const Market = IV('Market');
+    assert(Market && typeof Market.candles === 'function', 'IV.Market.candles no existe');
+    const res = await withTimeout(Market.candles('BTCUSDT', '1h'), 8000, 'Market.candles timeout');
+    assert(res && typeof res === 'object', 'Market.candles() no devuelve objeto');
+    assertArray(res.candles, 'res.candles');
+    assert(res.candles.length > 100, 'solo ' + res.candles.length + ' velas (se esperaban > 100)');
+    let prevT = null;
+    for (let i = 0; i < res.candles.length; i++) {
+      const c = res.candles[i];
+      assert(c && typeof c === 'object', 'vela ' + i + ' no es objeto');
+      ['t', 'o', 'h', 'l', 'c', 'v'].forEach(function (k) {
+        assertFinite(c[k], 'vela[' + i + '].' + k);
+      });
+      assert(c.t > 1e8 && c.t < 1e10, 'vela[' + i + '].t no está en segundos Unix: ' + c.t);
+      assert(c.h >= Math.max(c.o, c.c) - 1e-6, 'vela[' + i + '] high < max(o,c)');
+      assert(c.l <= Math.min(c.o, c.c) + 1e-6, 'vela[' + i + '] low > min(o,c)');
+      assert(c.v >= 0, 'vela[' + i + '] volumen negativo');
+      if (prevT !== null) assert(c.t > prevT, 'velas no ascendentes en índice ' + i);
+      prevT = c.t;
+    }
+    assert(res.demo === true, 'se esperaba demo:true sin red (demo=' + String(res.demo) + ')');
+    return res.candles.length + ' velas · source=' + String(res.source) + ' · demo=' + res.demo + ' · ' +
+      fmtSeconds(res.candles[0].t) + ' → ' + fmtSeconds(res.candles[res.candles.length - 1].t);
+  });
+
+  await test('market: quote(BTCUSDT) devuelve cotización numérica', async function () {
+    const Market = IV('Market');
+    const q = await withTimeout(Market.quote('BTCUSDT'), 8000, 'Market.quote timeout');
+    assert(q && typeof q === 'object', 'Market.quote() devolvió ' + describe(q));
+    ['price'].forEach(function (k) { assertFinite(q[k], 'quote.' + k); });
+    ['change', 'changePct'].forEach(function (k) {
+      if (q[k] !== undefined && q[k] !== null) assertFinite(q[k], 'quote.' + k);
+    });
+    return 'precio=' + q.price + ' · cambio=' + q.changePct + '% · demo=' + String(q.demo);
+  });
+
+  await test('market: getStatus() responde sin lanzar', function () {
+    const Market = IV('Market');
+    assert(typeof Market.getStatus === 'function', 'IV.Market.getStatus no existe');
+    const st = Market.getStatus();
+    assert(st && typeof st === 'object', 'getStatus() no devuelve objeto');
+    return 'claves=' + Object.keys(st).join(',');
+  });
+
+  await test('market: catálogo amplio, byId() y search() válidos', function () {
+    const Market = IV('Market');
+    assertArray(Market.catalog, 'IV.Market.catalog');
+    assert(Market.catalog.length >= 150, 'catálogo demasiado pequeño: ' + Market.catalog.length + ' símbolos');
+    const spec = Market.byId('BTCUSDT');
+    assert(spec && spec.id === 'BTCUSDT', 'byId("BTCUSDT") no devuelve el spec del catálogo');
+    assert(typeof spec.label === 'string' && spec.label.length > 0, 'spec.label vacío');
+    assertFinite(spec.basePrice, 'spec.basePrice');
+    assert(spec.basePrice > 0, 'spec.basePrice <= 0');
+    const unknownId = 'ZZZSMOKEUNKNOWN';
+    const synthetic = Market.byId(unknownId);
+    assert(synthetic && synthetic.id === unknownId, 'byId(desconocido) no devuelve un spec sintético con ese id');
+    assertFinite(synthetic.basePrice, 'byId(desconocido).basePrice');
+    assert(synthetic.basePrice > 0, 'byId(desconocido).basePrice <= 0');
+    const found = Market.search('BTC', 10);
+    assertArray(found, 'Market.search("BTC")');
+    assert(found.length > 0, 'Market.search("BTC") no devuelve resultados');
+    return 'catálogo=' + Market.catalog.length + ' · search("BTC")=' + found.length;
+  });
+
+  /* ---------- 5.5 Indicators ---------- */
+  const synthCandles = makeCandles(400);
+
+  await test('indicators: analyze() coherente con 400 velas deterministas', function () {
+    const I = IV('Indicators');
+    assert(I && typeof I.analyze === 'function', 'IV.Indicators.analyze no existe');
+    const snap = I.analyze(synthCandles);
+    assert(snap && typeof snap === 'object', 'analyze() no devuelve objeto');
+    assert(snap.ok === true, 'analyze().ok distinto de true (' + describe(snap.ok) + ') reason=' + describe(snap.reason));
+    assertFinite(snap.score, 'analyze().score');
+    assert(snap.score >= -100 && snap.score <= 100, 'score fuera de [-100,100]: ' + snap.score);
+    assert(typeof snap.verdict === 'string' && snap.verdict.length > 0, 'verdict vacío');
+    assert(snap.trend && typeof snap.trend === 'object', 'trend ausente');
+    assert(['up', 'down', 'side'].indexOf(snap.trend.direction) >= 0,
+      'trend.direction inválido: ' + describe(snap.trend.direction));
+    if (snap.trend.strength !== undefined) {
+      assertFinite(snap.trend.strength, 'trend.strength');
+      assert(snap.trend.strength >= 0 && snap.trend.strength <= 100, 'trend.strength fuera de 0..100');
+    }
+    ['ema20', 'ema50', 'ema200', 'sma20', 'sma50', 'sma200', 'vwap', 'last', 'prevClose'].forEach(function (k) {
+      assertFinite(snap[k], 'analyze().' + k);
+    });
+    assert(snap.momentum && typeof snap.momentum === 'object', 'momentum ausente');
+    assertFinite(snap.momentum.rsi, 'momentum.rsi');
+    assert(snap.momentum.rsi >= 0 && snap.momentum.rsi <= 100, 'RSI fuera de 0..100: ' + snap.momentum.rsi);
+    ['macdValue', 'macdSignal', 'macdHist'].forEach(function (k) {
+      if (snap.momentum[k] !== undefined) assertFinite(snap.momentum[k], 'momentum.' + k);
+    });
+    assert(snap.volatility && typeof snap.volatility === 'object', 'volatility ausente');
+    assertFinite(snap.volatility.atr, 'volatility.atr');
+    if (snap.volatility.atrPct !== undefined) assertFinite(snap.volatility.atrPct, 'volatility.atrPct');
+    assert(snap.volume && typeof snap.volume === 'object', 'volume ausente');
+    assert(snap.levels && typeof snap.levels === 'object', 'levels ausente');
+    assert(snap.stats && snap.stats.candles === 400, 'stats.candles != 400 (' + describe(snap.stats && snap.stats.candles) + ')');
+    if (snap.risk) {
+      ['suggestedStop', 'target1', 'target2'].forEach(function (k) {
+        if (snap.risk[k] !== undefined) assertFinite(snap.risk[k], 'risk.' + k);
+      });
+    }
+    return 'score=' + snap.score + ' · verdict=' + snap.verdict + ' · trend=' + snap.trend.direction + ' · RSI=' +
+      round(snap.momentum.rsi);
+  });
+
+  await test('indicators: rsi()/macd() sin NaN y en rangos', function () {
+    const I = IV('Indicators');
+    assert(typeof I.rsi === 'function', 'IV.Indicators.rsi no existe');
+    assert(typeof I.macd === 'function', 'IV.Indicators.macd no existe');
+    const rsiLast = seriesValuesFinite(I.rsi(synthCandles, 14), 'rsi(candles,14)');
+    assert(rsiLast.v >= 0 && rsiLast.v <= 100, 'RSI final fuera de 0..100: ' + rsiLast.v);
+    const macd = I.macd(synthCandles, { fast: 12, slow: 26, signal: 9 });
+    assert(macd && typeof macd === 'object', 'macd() no devuelve objeto');
+    ['macd', 'signal', 'hist'].forEach(function (k) {
+      const last = seriesValuesFinite(macd[k], 'macd.' + k);
+      assertFinite(last.v, 'macd.' + k + ' último valor');
+    });
+    return 'RSI=' + round(rsiLast.v) + ' · macd=' + round(macd.macd[macd.macd.length - 1].v);
+  });
+
+  await test('indicators: analyze() con pocas velas no lanza y marca ok:false', function () {
+    const I = IV('Indicators');
+    const few = makeCandles(30);
+    const snap = I.analyze(few);
+    assert(snap && typeof snap === 'object', 'analyze(pocas) no devuelve objeto');
+    assert(snap.ok === false, 'analyze(30 velas).ok debería ser false, es ' + describe(snap.ok));
+    assert(typeof snap.reason === 'string' && snap.reason.length > 0, 'analyze(30 velas).reason vacío');
+    return 'ok:false · ' + snap.reason;
+  });
+
+  /* ---------- 5.6 Drawings ---------- */
+  await test('drawings: tools.length >= 10 y cada herramienta tiene id/name/icon', function () {
+    const D = IV('Drawings');
+    assert(D, 'IV.Drawings no existe');
+    assertArray(D.tools, 'IV.Drawings.tools');
+    assert(D.tools.length >= 10, 'tools.length = ' + D.tools.length + ' (< 10)');
+    const ids = [];
+    D.tools.forEach(function (t, i) {
+      assert(t && typeof t.id === 'string' && t.id.length > 0, 'tools[' + i + '] sin id');
+      assert(typeof t.name === 'string' && t.name.length > 0, 'tools[' + i + '] sin name');
+      assert(typeof t.icon === 'string' && t.icon.length > 0, 'tools[' + i + '] sin icon SVG');
+      ids.push(t.id);
+    });
+    ['cursor', 'trendline', 'hline', 'vline', 'rect', 'fib', 'text', 'arrow', 'measure', 'position'].forEach(function (need) {
+      assert(ids.indexOf(need) >= 0, 'falta la herramienta obligatoria "' + need + '"');
+    });
+    return ids.length + ' herramientas: ' + ids.join(',');
+  });
+
+  await test('drawings: setTool("trendline")/setSymbol("BTCUSDT") no lanzan', function () {
+    const D = IV('Drawings');
+    assert(typeof D.setTool === 'function', 'IV.Drawings.setTool no existe');
+    assert(typeof D.setSymbol === 'function', 'IV.Drawings.setSymbol no existe');
+    D.setTool('trendline');
+    if (typeof D.getTool === 'function') {
+      const tool = D.getTool();
+      const id = tool && typeof tool === 'object' ? tool.id : tool;
+      assert(id === 'trendline', 'getTool() no refleja trendline: ' + describe(id));
+    }
+    D.setSymbol('BTCUSDT');
+    return 'herramienta y símbolo aplicados';
+  });
+
+  await test('drawings: setStyle()/getStyle() y refresh() no lanzan', function () {
+    const D = IV('Drawings');
+    assert(typeof D.setStyle === 'function', 'IV.Drawings.setStyle no existe');
+    assert(typeof D.getStyle === 'function', 'IV.Drawings.getStyle no existe');
+    D.setStyle({ color: '#ef5350', width: 3, style: 'dashed' });
+    const style = D.getStyle();
+    assert(style && typeof style === 'object', 'getStyle() no devuelve objeto');
+    assert(style.color === '#ef5350', 'getStyle().color no refleja setStyle (' + describe(style.color) + ')');
+    assert(style.width === 3, 'getStyle().width no refleja setStyle (' + describe(style.width) + ')');
+    assert(style.style === 'dashed', 'getStyle().style no refleja setStyle (' + describe(style.style) + ')');
+    if (typeof D.refresh === 'function') D.refresh();
+    D.setStyle({ color: '#2962ff', width: 2, style: 'solid' });
+    return 'estilo aplicado y refresco sin errores';
+  });
+
+  await test('drawings: crear un dibujo con eventos pointer (si es viable)', async function () {
+    const D = IV('Drawings');
+    if (typeof D.getDrawings !== 'function' && typeof D.exportData !== 'function') {
+      return 'sin getDrawings()/exportData(): creación con pointer no verificable (se omite)';
+    }
+    const layer = chart && chart.layers ? chart.layers.draw : null;
+    if (!layer || typeof layer.dispatchEvent !== 'function') return 'sin chart.layers.draw: no verificable (se omite)';
+
+    function flattenDrawings(data) {
+      if (data === null || data === undefined) return null;
+      if (Array.isArray(data)) return data;
+      if (typeof data !== 'object') return null;
+      const keysPriority = ['drawings', 'items', 'list', 'data'];
+      for (const k of keysPriority) {
+        if (Object.prototype.hasOwnProperty.call(data, k)) {
+          const inner = flattenDrawings(data[k]);
+          if (inner !== null) return inner;
+        }
+      }
+      const values = Object.keys(data).map(function (k) { return data[k]; });
+      if (values.length && values.every(function (v) { return Array.isArray(v); })) {
+        return values.reduce(function (acc, v) { return acc.concat(v); }, []);
+      }
+      return null;
+    }
+
+    function readDrawings() {
+      if (typeof D.getDrawings === 'function') {
+        const arr = D.getDrawings();
+        if (Array.isArray(arr)) return arr;
+      }
+      if (typeof D.exportData === 'function') return flattenDrawings(D.exportData());
+      return null;
+    }
+
+    const listBefore = readDrawings();
+    if (listBefore === null) return 'no se pudo leer la lista de dibujos: creación con pointer no verificable (se omite)';
+    const before = listBefore.length;
+
+    const g = chart.geometry();
+    const x1 = g.plot.x + g.plot.w * 0.30;
+    const x2 = g.plot.x + g.plot.w * 0.62;
+    const y1 = g.plot.y + g.plot.h * 0.35;
+    const y2 = g.plot.y + g.plot.h * 0.60;
+    const dir = typeof D.getTool === 'function' ? D.getTool() : null;
+    if (dir && (dir.id || dir) !== 'trendline') D.setTool('trendline');
+
+    const P = globalThis.PointerEvent;
+    const down = new P('pointerdown', {
+      bubbles: true, cancelable: true, clientX: x1, clientY: y1, offsetX: x1, offsetY: y1,
+      button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true
+    });
+    layer.dispatchEvent(down);
+    const move = new P('pointermove', {
+      bubbles: true, cancelable: true, clientX: x2, clientY: y2, offsetX: x2, offsetY: y2,
+      button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true
+    });
+    layer.dispatchEvent(move);
+    const up = new P('pointerup', {
+      bubbles: true, cancelable: true, clientX: x2, clientY: y2, offsetX: x2, offsetY: y2,
+      button: 0, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true
+    });
+    layer.dispatchEvent(up);
+
+    await delay(50);
+    const listAfter = readDrawings();
+    assert(listAfter !== null, 'no se pudo leer la lista de dibujos tras crear');
+    const after = listAfter.length;
+    assert(after === before + 1,
+      'el dibujo no se creó con pointer events (antes=' + before + ', después=' + after + ')');
+    const createdDump = listAfter[listAfter.length - 1];
+    assert(createdDump && typeof createdDump === 'object', 'el dibujo creado no es un objeto');
+    assert(createdDump.type === 'trendline', 'el dibujo creado no es de tipo trendline (' + describe(createdDump.type) + ')');
+
+    // Limpieza: intenta borrar el dibujo recién creado por API (sin modal).
+    try {
+      if (createdDump.id) {
+        if (typeof D.deleteById === 'function') D.deleteById(createdDump.id);
+        else if (typeof D.select === 'function' && typeof D.deleteSelected === 'function') {
+          D.select(createdDump.id);
+          D.deleteSelected();
+        }
+      }
+    } catch (_) { /* la limpieza es best-effort */ }
+    return 'dibujo trendline creado con pointerdown/move/up (' + before + ' -> ' + after + ')';
+  });
+
+  /* ---------- 5.7 AI ---------- */
+  await test('ai: buildReport/mount presentes y provider local (sin red)', function () {
+    const AI = IV('AI');
+    assert(AI, 'IV.AI no existe');
+    assert(typeof AI.buildReport === 'function', 'IV.AI.buildReport no es función');
+    assert(typeof AI.mount === 'function', 'IV.AI.mount no es función');
+    const st = win.IV.App.state();
+    const provider = st && st.settings && st.settings.ai ? st.settings.ai.provider : undefined;
+    assert(provider === 'none', 'el proveedor IA por defecto debería ser "none", es ' + describe(provider));
+    return 'provider=none';
+  });
+
+  await test('ai: informe local produce texto con secciones y números', async function () {
+    const AI = IV('AI');
+    const Market = IV('Market');
+    const spec = Market && typeof Market.byId === 'function' ? Market.byId('BTCUSDT') : { id: 'BTCUSDT', label: 'BTC/USDT', type: 'crypto' };
+    const rep = await withTimeout(
+      AI.buildReport({ mode: 'technical', symbol: spec, candles: synthCandles }),
+      10000,
+      'AI.buildReport timeout'
+    );
+    assert(rep !== null && rep !== undefined, 'buildReport() devolvió ' + describe(rep));
+
+    function reportText(r) {
+      if (typeof r === 'string') return r;
+      if (!r || typeof r !== 'object') return '';
+      const direct = ['text', 'markdown', 'report', 'content', 'body'];
+      for (const k of direct) {
+        if (typeof r[k] === 'string' && r[k].length) return r[k];
+      }
+      if (Array.isArray(r.sections)) {
+        return r.sections.map(function (s) {
+          return typeof s === 'string' ? s : (s.title || s.name || '') + '\n' + (s.body || s.text || s.content || s.markdown || '');
+        }).join('\n\n');
+      }
+      if (Array.isArray(r.blocks)) {
+        return r.blocks.map(function (s) {
+          return typeof s === 'string' ? s : (s.title || '') + '\n' + (s.text || s.body || '');
+        }).join('\n\n');
+      }
+      return JSON.stringify(r);
+    }
+
+    const text = reportText(rep);
+    if (rep && rep.ok === false && (!text || text === '{}')) {
+      throw new Error('buildReport().ok:false sin texto: ' + describe(rep.error || rep.reason));
+    }
+    assert(text.length > 150, 'informe demasiado corto (' + text.length + ' caracteres)');
+    assert(/resumen|tendencia|momentum|volatilidad|niveles|plan/i.test(text),
+      'el informe no contiene secciones esperadas (Resumen/Tendencia/Momentum/…): ' + text.slice(0, 160));
+    assert(/\d/.test(text), 'el informe no cita ningún número');
+    return text.length + ' caracteres · secciones detectadas';
+  });
+
+  /* ---------- 5.8 Portfolio / Alerts ---------- */
+  await test('portfolio: positions() es array y alta/baja por API no lanzan', async function () {
+    const P = IV('Portfolio');
+    assert(P, 'IV.Portfolio no existe');
+    assert(typeof P.positions === 'function', 'IV.Portfolio.positions no es función');
+    const initial = P.positions();
+    assertArray(initial, 'Portfolio.positions()');
+    if (typeof P.refresh === 'function') {
+      await withTimeout(Promise.resolve(P.refresh()), 5000, 'Portfolio.refresh timeout');
+      assertArray(P.positions(), 'Portfolio.positions() tras refresh()');
+    }
+
+    const addNames = ['addPosition', 'add', 'create', 'savePosition', 'upsertPosition', 'openPosition'];
+    const addFn = addNames.map(function (n) { return P[n]; }).filter(function (f) { return typeof f === 'function'; })[0];
+    if (!addFn) return 'sin API pública de alta (positions() devuelve array de ' + initial.length + ' elementos)';
+
+    const before = P.positions().length;
+    await withTimeout(Promise.resolve(addFn({ symbolId: 'BTCUSDT', qty: 0.5, avgPrice: 50000, note: 'smoke' })), 4000, 'Portfolio alta timeout');
+    const after = P.positions();
+    assertArray(after, 'Portfolio.positions() tras alta');
+    const added = after.length === before + 1;
+    if (added) {
+      const created = after[after.length - 1];
+      const removeNames = ['removePosition', 'remove', 'deletePosition', 'deleteById', 'closePosition', 'removeById'];
+      const removeFn = removeNames.map(function (n) { return P[n]; }).filter(function (f) { return typeof f === 'function'; })[0];
+      if (removeFn) {
+        await withTimeout(Promise.resolve(removeFn(created && created.id !== undefined ? created.id : created)), 4000, 'Portfolio baja timeout');
+        assert(P.positions().length === before, 'la baja no eliminó la posición añadida');
+      }
+    }
+    return 'positions() array (' + before + '→' + after.length + ')' + (added ? ' · alta/baja OK' : ' · alta vía API no alteró el array (firma distinta)');
+  });
+
+  await test('alerts: items()/linesFor() y alta/baja por API no lanzan', async function () {
+    const A = IV('Alerts');
+    assert(A, 'IV.Alerts no existe');
+    assert(typeof A.items === 'function', 'IV.Alerts.items no es función');
+    assert(typeof A.openCreate === 'function', 'IV.Alerts.openCreate no es función');
+    const initial = A.items();
+    assertArray(initial, 'Alerts.items()');
+    if (typeof A.refresh === 'function') {
+      await withTimeout(Promise.resolve(A.refresh()), 5000, 'Alerts.refresh timeout');
+      assertArray(A.items(), 'Alerts.items() tras refresh()');
+    }
+    if (typeof A.linesFor === 'function') {
+      const lines = A.linesFor('BTCUSDT');
+      assertArray(lines, 'Alerts.linesFor()');
+      if (chart && typeof chart.setPriceLines === 'function') chart.setPriceLines(lines);
+    }
+
+    const addNames = ['addAlert', 'add', 'create', 'createAlert', 'addItem', 'save'];
+    const addFn = addNames.map(function (n) { return A[n]; }).filter(function (f) { return typeof f === 'function'; })[0];
+    if (!addFn) return 'sin API pública de alta (items() devuelve array de ' + initial.length + ' elementos)';
+
+    const before = A.items().length;
+    await withTimeout(Promise.resolve(addFn({
+      symbolId: 'BTCUSDT', kind: 'price', op: 'above', value: 999999, note: 'smoke', enabled: true
+    })), 4000, 'Alerts alta timeout');
+    const after = A.items();
+    assertArray(after, 'Alerts.items() tras alta');
+    const added = after.length === before + 1;
+    if (added) {
+      const created = after[after.length - 1];
+      const removeNames = ['removeAlert', 'remove', 'deleteAlert', 'deleteById', 'removeById', 'delete'];
+      const removeFn = removeNames.map(function (n) { return A[n]; }).filter(function (f) { return typeof f === 'function'; })[0];
+      if (removeFn) {
+        await withTimeout(Promise.resolve(removeFn(created && created.id !== undefined ? created.id : created)), 4000, 'Alerts baja timeout');
+        assert(A.items().length === before, 'la baja no eliminó la alerta añadida');
+      }
+    }
+    return 'items() array (' + before + '→' + after.length + ')' + (added ? ' · alta/baja OK' : ' · alta vía API no alteró el array (firma distinta)');
+  });
+
+  /* ============================================================
+   * 5.9 Comentarios con autor (SPEC §18)
+   * ============================================================ */
+  const commentsState = { persistId: null, persistText: 'Nota persistente de smoke', updatedId: null };
+  const profilesState = {};
+
+  await test('drawings: API de comentarios y herramienta "comment" presentes', function () {
+    const D = IV('Drawings');
+    ['createComment', 'getComments', 'updateComment', 'deleteComment'].forEach(function (fn) {
+      assert(typeof D[fn] === 'function', 'IV.Drawings.' + fn + ' no existe (SPEC §18.1)');
+    });
+    assertArray(D.tools, 'IV.Drawings.tools');
+    const tool = D.tools.filter(function (t) { return t && t.id === 'comment'; })[0];
+    assert(tool, 'falta la herramienta tools id "comment" (SPEC §18.1)');
+    if (tool.points !== undefined) assert(tool.points === 1, 'comment.points debería ser 1 (' + describe(tool.points) + ')');
+    return 'createComment/getComments/updateComment/deleteComment + herramienta comment';
+  });
+
+  await test('drawings: createComment crea tipo comment y getComments lo devuelve', function () {
+    const D = IV('Drawings');
+    const candles = win.IV.App.getContext().getCandles();
+    assertArray(candles, 'ctx.getCandles()');
+    assert(candles.length > 0, 'ctx.getCandles() vacío: no se puede crear comentario');
+    const c = candles[candles.length - 1];
+    const created = D.createComment({ t: c.t, price: c.c, text: 'Comentario smoke A', author: 'Smoke Tester' });
+    assert(created && typeof created === 'object', 'createComment() devolvió ' + describe(created));
+    assert(created.type === 'comment', 'type=' + describe(created.type));
+    assert(created.text === 'Comentario smoke A', 'text no conservado');
+    assert(created.author === 'Smoke Tester', 'author no conservado');
+    assertArray(created.points, 'created.points');
+    assert(created.points.length >= 1, 'points vacío');
+    assertFinite(created.points[0].t, 'points[0].t');
+    assertFinite(created.points[0].price, 'points[0].price');
+    const symbolId = win.IV.App.state().symbolId;
+    const list = D.getComments(symbolId);
+    assertArray(list, 'getComments("' + symbolId + '")');
+    const found = list.filter(function (x) { return x && x.id === created.id; })[0];
+    assert(found, 'getComments() no contiene el comentario recién creado');
+    assert(found.text === 'Comentario smoke A', 'getComments().text no coincide');
+    assert(found.author === 'Smoke Tester', 'getComments().author no coincide');
+    ['t', 'price', 'created', 'updated'].forEach(function (k) {
+      assertFinite(found[k], 'getComments()[0].' + k);
+    });
+    const all = D.getComments();
+    assertArray(all, 'getComments() sin argumento');
+    assert(all.some(function (x) { return x && x.id === created.id; }), 'getComments() sin argumento no lo contiene');
+    const empty = D.createComment({ t: c.t, price: c.c, text: '   ', author: 'X' });
+    assert(empty === null, 'createComment con texto vacío debería devolver null (' + describe(empty) + ')');
+    commentsState.updatedId = created.id;
+    return 'comentario creado en ' + fmtSeconds(c.t) + ' (' + list.length + ' comentarios)';
+  });
+
+  await test('drawings: updateComment/deleteComment y evento drawings:changed', function () {
+    const D = IV('Drawings');
+    const bus = win.IV.util.bus;
+    let events = 0;
+    let lastPayload = null;
+    const off = bus.on('drawings:changed', function (p) { events++; lastPayload = p; });
+    try {
+      assert(D.updateComment(commentsState.updatedId, { text: 'Comentario editado', author: 'Editor' }) === true,
+        'updateComment() no devolvió true');
+      const edited = D.getComments().filter(function (x) { return x && x.id === commentsState.updatedId; })[0];
+      assert(edited, 'el comentario desapareció tras updateComment');
+      assert(edited.text === 'Comentario editado', 'text no actualizado (' + describe(edited.text) + ')');
+      assert(edited.author === 'Editor', 'author no actualizado (' + describe(edited.author) + ')');
+      assert(events >= 1, 'drawings:changed no se emitió tras updateComment');
+      assert(D.updateComment('no-existe-smoke', { text: 'x' }) === false, 'updateComment(id inexistente) debería ser false');
+      assert(D.deleteComment(commentsState.updatedId) === true, 'deleteComment() no devolvió true');
+      assert(!D.getComments().some(function (x) { return x && x.id === commentsState.updatedId; }),
+        'el comentario sigue presente tras deleteComment');
+      assert(events >= 2, 'drawings:changed no se emitió tras deleteComment (eventos=' + events + ')');
+      assert(lastPayload && typeof lastPayload === 'object', 'payload de drawings:changed vacío');
+      assert(typeof lastPayload.symbolId === 'string' && lastPayload.symbolId.length > 0,
+        'drawings:changed sin symbolId (' + describe(lastPayload) + ')');
+      assert(D.deleteComment('no-existe-smoke') === false, 'deleteComment(id inexistente) debería ser false');
+    } finally {
+      off();
+    }
+    // Deja un comentario persistente para las comprobaciones de Notas/export.
+    const candles = win.IV.App.getContext().getCandles();
+    const c = candles[candles.length - 1];
+    const keep = D.createComment({ t: c.t, price: c.c, text: commentsState.persistText, author: 'Smoke Tester' });
+    assert(keep && keep.id, 'no se pudo crear el comentario persistente');
+    commentsState.persistId = keep.id;
+    return 'update/delete + ' + events + ' eventos drawings:changed · comentario persistente ' + keep.id;
+  });
+
+  await test('drawings: el comentario se persiste en storage del perfil', async function () {
+    const D = IV('Drawings');
+    if (typeof D.save === 'function') D.save();
+    await delay(320);
+    const U = win.IV.util;
+    const symbolId = win.IV.App.state().symbolId;
+    const stored = U.storage.get('drawings.' + symbolId, null);
+    assertArray(stored, 'storage drawings.' + symbolId);
+    const found = stored.filter(function (d) { return d && d.id === commentsState.persistId; })[0];
+    assert(found, 'el comentario no está en drawings.' + symbolId + ' del perfil activo');
+    assert(found.type === 'comment', 'el dibujo persistido no es tipo comment');
+    return stored.length + ' dibujos persistidos en ' + symbolId;
+  });
+
+  /* ============================================================
+   * 5.10 chart.centerOn (SPEC §18.2)
+   * ============================================================ */
+  await test('chart: centerOn(t) existe, devuelve true y deja visible el índice', function () {
+    assert(typeof chart.centerOn === 'function', 'chart.centerOn no existe (SPEC §18.2)');
+    const candles = win.IV.App.getContext().getCandles();
+    assertArray(candles, 'ctx.getCandles()');
+    assert(candles.length > 100, 'pocas velas para centerOn: ' + candles.length);
+    const idx = Math.floor(candles.length * 0.7);
+    const t = candles[idx].t;
+    const moved = chart.centerOn(t);
+    assert(moved === true, 'centerOn(t) devolvió ' + describe(moved));
+    const g = chart.geometry();
+    assertFinite(g.visible.from, 'geometry().visible.from tras centerOn');
+    assertFinite(g.visible.to, 'geometry().visible.to tras centerOn');
+    assert(g.visible.from <= idx + 1 && idx < g.visible.to,
+      'el índice ' + idx + ' no queda visible tras centerOn (' + g.visible.from + ' … ' + g.visible.to + ')');
+    assert(typeof chart.centerOn(candles[0].t) === 'boolean', 'centerOn(borde inferior) no devuelve boolean');
+    assert(typeof chart.centerOn(candles[candles.length - 1].t) === 'boolean', 'centerOn(borde superior) no devuelve boolean');
+    return 'centro en índice ' + idx + ' · visible ' + round(g.visible.from) + '…' + round(g.visible.to);
+  });
+
+  /* ============================================================
+   * 5.11 UI de perfil y pestaña Notas (SPEC §17.1 / §18.3)
+   * ============================================================ */
+  await test('ui: #btnProfile muestra el nombre del perfil activo', function () {
+    const U = win.IV.util;
+    const chip = doc.getElementById('btnProfile');
+    assert(chip, '#btnProfile no existe en index.html');
+    const name = U.profiles.currentName();
+    const text = (chip.textContent || '').replace(/\s+/g, ' ').trim();
+    assert(text.length > 0, '#btnProfile sin texto');
+    assert(text.indexOf(name) >= 0, '#btnProfile no muestra el perfil activo (texto "' + text + '", esperado "' + name + '")');
+    const nameEl = doc.getElementById('profileName');
+    if (nameEl) assert((nameEl.textContent || '').trim().length > 0, '#profileName vacío');
+    return 'chip: ' + text;
+  });
+
+  await test('ui: pestaña Notas (#tab-notes) montada con IV.Notes', function () {
+    const Notes = IV('Notes');
+    assert(Notes, 'IV.Notes no existe (js/notes.js)');
+    assert(typeof Notes.mount === 'function', 'IV.Notes.mount no es función');
+    assert(typeof Notes.refresh === 'function', 'IV.Notes.refresh no es función');
+    const pane = doc.querySelector('#tab-notes');
+    assert(pane, '#tab-notes no existe');
+    assert(pane.children.length >= 1, '#tab-notes sin contenido montado');
+    const text = pane.textContent || '';
+    assert(text.indexOf('Módulo no disponible') < 0, '#tab-notes muestra "Módulo no disponible"');
+    assert(text.indexOf('Error al cargar la pestaña') < 0, '#tab-notes muestra "Error al cargar la pestaña"');
+    assert(/comentario/i.test(text), 'la pestaña Notas no menciona "Comentario(s)"');
+    const badge = doc.getElementById('notesBadge');
+    assert(badge, '#notesBadge no existe');
+    win.IV.App.openTab('notes');
+    assert(win.IV.App.state().tab === 'notes', 'openTab("notes") no actualizó state().tab');
+    assert(doc.querySelectorAll('#tabBody .tab-pane.active').length === 1, 'openTab("notes") dejó varios paneles activos');
+    win.IV.App.openTab('ai');
+    return 'pestaña Notas con ' + pane.children.length + ' hijos';
+  });
+
+  await test('ui: Notas.refresh() muestra el comentario y actualiza #notesBadge', async function () {
+    if (!commentsState.persistId) return 'sin comentario persistente que verificar (omitido)';
+    const Notes = IV('Notes');
+    Notes.refresh();
+    await delay(80);
+    const pane = doc.querySelector('#tab-notes');
+    const text = pane.textContent || '';
+    assert(text.indexOf(commentsState.persistText) >= 0, 'la pestaña Notas no muestra el texto del comentario creado');
+    const badge = doc.getElementById('notesBadge');
+    assert(badge, '#notesBadge no existe');
+    const badgeText = (badge.textContent || '').trim();
+    const count = parseInt(badgeText, 10);
+    assert(!isNaN(count) ? count >= 1 : !badge.classList.contains('hidden'),
+      '#notesBadge no refleja el comentario (texto "' + badgeText + '", hidden=' + badge.classList.contains('hidden') + ')');
+    win.IV.App.openTab('ai');
+    return 'comentario visible en Notas · badge="' + badgeText + '"';
+  });
+
+  /* ============================================================
+   * 5.12 Perfiles: aislamiento de storage (SPEC §17)
+   * ============================================================ */
+  await test('perfiles: list()/active()/initials() válidos', function () {
+    const U = win.IV.util;
+    const P = U.profiles;
+    assert(P && typeof P === 'object', 'IV.util.profiles no existe');
+    assert(typeof P.list === 'function', 'profiles.list no es función');
+    assert(typeof P.active === 'function', 'profiles.active no es función');
+    const list = P.list();
+    assertArray(list, 'profiles.list()');
+    assert(list.length >= 1, 'profiles.list() vacío');
+    list.forEach(function (p, i) {
+      assert(p && typeof p.id === 'string' && p.id.length > 0, 'list()[' + i + '] sin id');
+      assert(typeof p.name === 'string' && p.name.length > 0, 'list()[' + i + '] sin name');
+      assertFinite(p.createdAt, 'list()[' + i + '].createdAt');
+    });
+    const active = P.active();
+    assert(active && typeof active.id === 'string', 'profiles.active() inválido');
+    assert(typeof active.name === 'string' && active.name.length > 0, 'active().name inválido');
+    assert(P.activeId() === active.id, 'activeId() no coincide con active().id');
+    assert(P.currentName() === active.name, 'currentName() no coincide con active().name');
+    const ini = P.initials(active.name);
+    assert(typeof ini === 'string' && ini.length >= 1 && ini.length <= 2, 'initials() devolvió ' + describe(ini));
+    assertArray(P.palette, 'profiles.palette');
+    return list.length + ' perfiles · activo "' + active.name + '"';
+  });
+
+  await test('perfiles: create/switchTo aíslan el storage (A escribe, B no lo ve, vuelta a A)', async function () {
+    await delay(320); // deja flush de cualquier saveState pendiente de la app
+    const U = win.IV.util;
+    const P = U.profiles;
+    const storage = U.storage;
+    const original = P.active();
+    const originalState = storage.get('state.v1', null);
+    assert(originalState && typeof originalState === 'object', 'state.v1 del perfil original ausente');
+    profilesState.originalId = original.id;
+
+    const created = P.create('Perfil Smoke A');
+    assert(created && typeof created.id === 'string' && created.id.length > 0, 'create() no devolvió perfil con id');
+    assert(created.id !== original.id, 'create() devolvió el mismo id que el activo');
+    profilesState.createdId = created.id;
+    assert(P.activeId() === original.id, 'create() no debe cambiar el perfil activo');
+    assert(P.list().some(function (p) { return p.id === created.id; }), 'el perfil creado no aparece en list()');
+
+    assert(P.switchTo(created.id) === true, 'switchTo(perfil nuevo) devolvió false');
+    assert(P.activeId() === created.id, 'activeId no cambió tras switchTo');
+    assert(storage.set('state.v1', { marca: 'B', only: 'perfil-nuevo' }) === true, 'storage.set en el perfil B falló');
+    const bState = storage.get('state.v1', null);
+    assert(bState && bState.marca === 'B', 'el perfil B no lee sus propios datos');
+
+    assert(P.switchTo(original.id) === true, 'volver al perfil original devolvió false');
+    assert(P.activeId() === original.id, 'activeId no volvió al perfil original');
+    const back = storage.get('state.v1', null);
+    assert(back && back.marca !== 'B', 'aislamiento roto: el perfil original ve la marca de B');
+    assert(JSON.stringify(back) === JSON.stringify(originalState),
+      'aislamiento roto: el state.v1 original cambió (' + JSON.stringify(back).slice(0, 120) + ')');
+    assert(win.localStorage.getItem('iv.p.' + created.id + '.state.v1') !== null,
+      'falta la clave cruda iv.p.<id>.state.v1 del perfil B');
+    assert(win.localStorage.getItem('iv.p.' + original.id + '.state.v1') !== null,
+      'falta la clave cruda iv.p.<id>.state.v1 del perfil original');
+    return 'aislamiento OK: B escribe su state, A conserva el suyo';
+  });
+
+  await test('perfiles: claves crudas iv.p.<id>.* y registro iv.__profiles.v1', function () {
+    const U = win.IV.util;
+    const P = U.profiles;
+    const storage = U.storage;
+    assert(storage.set('smoke.profile.key', { ok: true }) === true, 'no se pudo escribir una clave de prueba');
+    const activeId = P.activeId();
+    const rawKey = 'iv.p.' + activeId + '.smoke.profile.key';
+    assert(win.localStorage.getItem(rawKey) !== null, 'no existe la clave cruda ' + rawKey);
+    const logical = storage.rawKeys();
+    assertArray(logical, 'storage.rawKeys()');
+    assert(logical.indexOf('smoke.profile.key') >= 0, 'rawKeys() no devuelve la clave lógica');
+    logical.forEach(function (k) {
+      assert(String(k).indexOf('iv.p.') !== 0, 'rawKeys() devuelve claves con prefijo: ' + k);
+    });
+    const regRaw = win.localStorage.getItem('iv.__profiles.v1');
+    assert(regRaw, 'no existe el registro global iv.__profiles.v1');
+    let reg = null;
+    try { reg = JSON.parse(regRaw); } catch (_) { reg = null; }
+    assert(reg && Array.isArray(reg.list) && reg.list.length >= 1, 'iv.__profiles.v1 sin list válida');
+    assert(typeof reg.activeId === 'string' && reg.activeId.length > 0, 'iv.__profiles.v1 sin activeId');
+    assert(reg.activeId === activeId, 'activeId del registro no coincide con profiles.activeId()');
+    const unscoped = [];
+    for (let i = 0; i < win.localStorage.length; i++) {
+      const k = win.localStorage.key(i);
+      if (!k || k.indexOf('iv.') !== 0) continue;
+      if (k === 'iv.__profiles.v1') continue;
+      if (k.indexOf('iv.p.') === 0) continue;
+      unscoped.push(k);
+    }
+    assert(unscoped.length === 0, 'hay claves iv.* sin scope de perfil: ' + unscoped.join(', '));
+    storage.remove('smoke.profile.key');
+    return 'prefijo ' + rawKey + ' · registro con ' + reg.list.length + ' perfil(es)';
+  });
+
+  await test('perfiles: rename y remove (no permite quedarse sin perfiles)', function () {
+    const U = win.IV.util;
+    const P = U.profiles;
+    const id = profilesState.createdId;
+    assert(P.rename(id, 'Perfil Renombrado') === true, 'rename() devolvió false');
+    const renamed = P.list().filter(function (p) { return p.id === id; })[0];
+    assert(renamed && renamed.name === 'Perfil Renombrado', 'el nombre no se actualizó (' + describe(renamed && renamed.name) + ')');
+    assert(P.rename('no-existe-smoke', 'X') === false, 'rename(id inexistente) debería ser false');
+
+    assert(P.switchTo(id) === true, 'no se pudo activar el perfil a eliminar');
+    assert(P.remove(id) === true, 'remove(perfil) devolvió false');
+    assert(!P.list().some(function (p) { return p.id === id; }), 'el perfil eliminado sigue en list()');
+    assert(win.localStorage.getItem('iv.p.' + id + '.state.v1') === null, 'quedaron claves crudas del perfil eliminado');
+    assert(P.switchTo(id) === false, 'switchTo a un perfil eliminado debería ser false');
+    assert(P.activeId() !== id, 'el perfil eliminado sigue siendo el activo');
+    assert(P.list().length >= 1, 'la eliminación dejó 0 perfiles');
+    const onlyId = P.activeId();
+    assert(P.remove(onlyId) === false, 'remove() debe impedir quedarse sin perfiles');
+    assert(P.list().length >= 1, 'remove() dejó la lista vacía');
+    assert(P.currentName().length > 0, 'currentName() vacío tras la limpieza');
+    return 'rename/remove OK · quedan ' + P.list().length + ' perfil(es)';
+  });
+
+  /* ============================================================
+   * 5.13 Export/Import JSON (SPEC §17.2 / §19)
+   * ============================================================ */
+  await test('perfiles: exportData() con format, drawings y apiKey excluida por defecto', async function () {
+    const U = win.IV.util;
+    const P = U.profiles;
+    const ctx = win.IV.App.getContext();
+    ctx.updateSettings({ ai: { apiKey: 'sk-smoke-secret-123' } });
+    await delay(320);
+    const plain = P.exportData();
+    assert(plain && typeof plain === 'object', 'exportData() no devuelve objeto');
+    assert(plain.format === 'invertrack.profile', 'format=' + describe(plain.format));
+    assert(plain.version === 1 || typeof plain.version === 'number', 'version inválida: ' + describe(plain.version));
+    assert(plain.profile && plain.profile.name === P.currentName(), 'profile.name no coincide con el activo');
+    assert(plain.data && typeof plain.data === 'object', 'exportData().data ausente');
+    const st = plain.data['state.v1'];
+    assert(st && typeof st === 'object', 'exportData().data["state.v1"] ausente');
+    assert(!(st.settings && st.settings.ai && st.settings.ai.apiKey), 'exportData() incluyó la apiKey por defecto');
+    const drawingKeys = Object.keys(plain.data).filter(function (k) { return k.indexOf('drawings.') === 0; });
+    assert(drawingKeys.length >= 1, 'exportData().data no contiene claves drawings.*');
+    if (commentsState.persistId) {
+      const list = plain.data[drawingKeys[0]];
+      assert(Array.isArray(list) && list.some(function (d) { return d && d.type === 'comment'; }),
+        'los drawings exportados no incluyen el comentario');
+    }
+    const withSecret = P.exportData({ includeSecrets: true });
+    const st2 = withSecret.data && withSecret.data['state.v1'];
+    assert(st2 && st2.settings && st2.settings.ai && st2.settings.ai.apiKey === 'sk-smoke-secret-123',
+      'includeSecrets:true no incluye la apiKey (' + describe(st2 && st2.settings && st2.settings.ai && st2.settings.ai.apiKey) + ')');
+    ctx.updateSettings({ ai: { apiKey: '' } });
+    await delay(320);
+    profilesState.exportPayload = plain;
+    return 'format invertrack.profile · ' + drawingKeys.length + ' símbolo(s) con dibujos · apiKey oculta por defecto';
+  });
+
+  await test('perfiles: summarize() e importData(mode:"new") crean perfil activo con datos', async function () {
+    const U = win.IV.util;
+    const P = U.profiles;
+    const payload = profilesState.exportPayload;
+    assert(payload, 'no hay payload exportado previo');
+    const info = P.summarize(payload);
+    assert(info && typeof info === 'object', 'summarize() devolvió ' + describe(info));
+    assert(info.summary && typeof info.summary === 'object', 'summarize().summary ausente');
+    ['symbols', 'comments', 'positions', 'alerts'].forEach(function (k) {
+      assertFinite(info.summary[k], 'summarize().summary.' + k);
+      assert(info.summary[k] >= 0, 'summarize().summary.' + k + ' negativo');
+    });
+    assertFinite(info.keys, 'summarize().keys');
+    assert(info.keys >= 1, 'summarize().keys < 1');
+    assert(info.summary.symbols >= 1, 'summarize().symbols < 1');
+    if (commentsState.persistId) assert(info.summary.comments >= 1, 'summarize().comments no cuenta el comentario');
+
+    const imported = P.importData(payload, { mode: 'new', name: 'Importado Smoke' });
+    assert(imported && typeof imported === 'object', 'importData() no devuelve objeto');
+    assert(imported.ok === true, 'importData() falló: ' + describe(imported.error));
+    assert(typeof imported.profileId === 'string' && imported.profileId.length > 0, 'importData() sin profileId');
+    assertFinite(imported.count, 'importData().count');
+    assert(imported.count === info.keys, 'importData().count (' + imported.count + ') != summarize().keys (' + info.keys + ')');
+    assert(P.activeId() === imported.profileId, 'importData(mode:"new") no dejó el perfil importado activo');
+    assert(P.active().name === 'Importado Smoke', 'el perfil importado no tiene el nombre indicado (' + P.active().name + ')');
+    const importedState = U.storage.get('state.v1', null);
+    assert(importedState && typeof importedState === 'object', 'state.v1 no se importó');
+    assert(JSON.stringify(importedState) === JSON.stringify(payload.data['state.v1']),
+      'state.v1 importado no coincide con el payload');
+    const dKey = Object.keys(payload.data).filter(function (k) { return k.indexOf('drawings.') === 0; })[0];
+    if (dKey) {
+      const importedDrawings = U.storage.get(dKey, null);
+      assert(Array.isArray(importedDrawings), 'los drawings importados no son un array');
+      assert(JSON.stringify(importedDrawings) === JSON.stringify(payload.data[dKey]),
+        'los drawings importados no coinciden con el payload');
+    }
+    const invalid = P.importData(null, { mode: 'new' });
+    assert(invalid && invalid.ok === false && typeof invalid.error === 'string',
+      'importData(payload inválido) no devuelve {ok:false, error}');
+    profilesState.importedId = imported.profileId;
+    return 'summarize symbols=' + info.summary.symbols + ' comments=' + info.summary.comments +
+      ' positions=' + info.summary.positions + ' alerts=' + info.summary.alerts + ' · import count=' + imported.count;
+  });
+
+  await test('perfiles: restaurar el perfil original tras importar y limpiar', function () {
+    const U = win.IV.util;
+    const P = U.profiles;
+    const originalId = profilesState.originalId;
+    assert(typeof originalId === 'string' && originalId.length > 0, 'sin id del perfil original');
+    assert(P.switchTo(originalId) === true, 'no se pudo volver al perfil original');
+    assert(P.activeId() === originalId, 'activeId no se restauró');
+    if (profilesState.importedId) {
+      assert(P.remove(profilesState.importedId) === true, 'no se pudo eliminar el perfil importado');
+      assert(win.localStorage.getItem('iv.p.' + profilesState.importedId + '.state.v1') === null,
+        'quedaron claves crudas del perfil importado');
+    }
+    assert(P.list().length === 1, 'debería quedar solo el perfil original (' + P.list().length + ')');
+    const D = IV('Drawings');
+    if (commentsState.persistId && D && typeof D.deleteComment === 'function') {
+      try { D.deleteComment(commentsState.persistId); } catch (_) { /* limpieza best-effort */ }
+    }
+    return 'perfil original "' + P.currentName() + '" restaurado · ' + P.list().length + ' perfil';
+  });
+
+  /* ---------- 5.14 Estado final ---------- */
+  await delay(100);
+  await test('final: sin excepciones/rechazos no capturados durante el smoke', function () {
+    const list = [];
+    uncaught.forEach(function (e) { list.push('uncaught: ' + describe(e)); });
+    rejections.forEach(function (e) { list.push('unhandledRejection: ' + describe(e)); });
+    if (stub && Array.isArray(stub.errors)) {
+      stub.errors.forEach(function (e) {
+        list.push('listener ' + e.type + ' en ' + e.target + ': ' + e.message);
+      });
+    }
+    assert(list.length === 0, list.slice(0, 6).join(' | '));
+    return 'ninguna';
+  });
+}
+
+/* ============================================================
+ * 6) Main
+ * ============================================================ */
+(async function main() {
+  console.log('InverTrack · smoke de integración (sin navegador)');
+  console.log('Node ' + process.version + ' · ' + ROOT);
+  console.log('');
+
+  try {
+    await boot();
+  } catch (err) {
+    console.log('[FAIL] arranque: ' + describe(err));
+    FAIL++;
+    failures.push({ name: 'arranque', msg: describe(err) });
+  }
+
+  try {
+    await runTests();
+  } catch (err) {
+    console.log('[FAIL] el smoke abortó: ' + describe(err));
+    FAIL++;
+    failures.push({ name: 'smoke abortado', msg: describe(err) });
+  }
+
+  console.log('');
+  if (consoleErrors.length) {
+    console.log('[INFO] console.error emitidos durante el smoke (' + consoleErrors.length + '):');
+    const seen = Object.create(null);
+    consoleErrors.slice(0, 10).forEach(function (msg) {
+      if (seen[msg]) return;
+      seen[msg] = 1;
+      console.log('  · ' + msg.slice(0, 300));
+    });
+  }
+  const extraNotes = notes.filter(function (n) { return n.indexOf('[console.error]') !== 0; });
+  if (extraNotes.length) {
+    console.log('[INFO] notas:');
+    extraNotes.slice(0, 12).forEach(function (n) { console.log('  · ' + n.slice(0, 300)); });
+  }
+
+  console.log('');
+  console.log('RESULTADO: PASS ' + PASS + ' / FAIL ' + FAIL);
+  if (failures.length) {
+    failures.forEach(function (f) { console.log('  ✗ ' + f.name + ' — ' + f.msg.slice(0, 400)); });
+  }
+  console.log('Tiempo: ' + (Date.now() - t0) + ' ms');
+  console.log('');
+
+  clearTimeout(watchdog);
+  process.exit(FAIL === 0 ? 0 : 1);
+})().catch(function (err) {
+  console.log('[FAIL] error fatal del arnés: ' + describe(err));
+  if (err && err.stack) console.log(err.stack);
+  process.exit(2);
+});

@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+<base href="../">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InverTrack · Análisis de inversiones</title>
+<meta name="description" content="InverTrack: gráficos de velas, dibujos, indicadores, alertas y análisis con IA para criptomonedas, acciones e índices. Funciona en el navegador, sin instalaciones.">
+<meta name="color-scheme" content="dark light">
+<link rel="stylesheet" href="css/app.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23131722'/%3E%3Cpath d='M6 23l6-7 4 4 9-11' fill='none' stroke='%2326a69a' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<div id="bootError" class="boot-error hidden" role="alert"></div>
+
+<div id="app" class="app">
+
+  <!-- ===================== BARRA SUPERIOR ===================== -->
+  <header class="topbar">
+    <div class="brand" title="InverTrack">
+      <span class="brand-mark" aria-hidden="true">◮</span>
+      <span class="brand-name">Inver<span>Track</span></span>
+      <span class="brand-tag">v1.0</span>
+    </div>
+
+    <div class="sym-header">
+      <button class="sym-pick" id="btnSymbolPicker" title="Buscar símbolo (Ctrl+K)">
+        <span class="sym-pick-name" id="topSymLabel">BTC/USDT</span>
+        <span class="sym-pick-sub" id="topSymName">Bitcoin</span>
+        <svg class="chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 3l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+      <div class="sym-live">
+        <span class="sym-price" id="topPrice">—</span>
+        <span class="sym-chg" id="topChange">—</span>
+      </div>
+    </div>
+
+    <div class="topbar-spacer"></div>
+
+    <div class="topbar-actions">
+      <button class="profile-chip" id="btnProfile" title="Perfiles de usuario, guardar y abrir .json">
+        <span class="pc-avatar" id="profileInitials">MI</span>
+        <span class="pc-name" id="profileName">Mi perfil</span>
+      </button>
+      <button class="btn ghost" id="btnNewAlert" title="Crear alerta de precio (Ctrl+Alt+A)">＋ Aviso</button>
+      <button class="btn ghost" id="btnAI" title="Análisis con IA">✦ IA</button>
+      <button class="btn icon" id="btnTheme" title="Cambiar tema (claro / oscuro)">☾</button>
+      <button class="btn icon" id="btnHelp" title="Atajos de teclado y ayuda">?</button>
+      <div class="conn" id="connStatus" title="Estado de la conexión de datos">
+        <span class="dot"></span><span class="conn-label" id="connLabel">conectando</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================== ÁREA DE TRABAJO ===================== -->
+  <main class="workspace">
+
+    <!-- ---------- Panel izquierdo: watchlist ---------- -->
+    <aside class="left-panel" id="leftPanel">
+      <div class="panel-head">
+        <div class="panel-title">Lista de seguimiento</div>
+        <div class="head-actions">
+          <button class="btn icon" id="btnAddSymbol" title="Añadir símbolo">＋</button>
+          <button class="btn icon" id="btnCollapseLeft" title="Ocultar panel">‹</button>
+        </div>
+      </div>
+      <div class="watch-head">
+        <span>Símbolo</span><span class="ta-r">Último</span><span class="ta-r">24 h</span>
+      </div>
+      <div class="watchlist" id="watchlist" role="list" aria-label="Lista de seguimiento"></div>
+      <div class="panel-foot">
+        <div class="foot-row"><span>Cotizaciones</span><b id="leftSource">—</b></div>
+        <div class="foot-row"><span>Actualizado</span><b id="leftUpdated">—</b></div>
+      </div>
+    </aside>
+
+    <!-- ---------- Centro: gráfico ---------- -->
+    <section class="chart-area">
+      <div class="chart-toolbar">
+        <div class="tf-bar" id="intervalBar" role="group" aria-label="Marco temporal"></div>
+        <div class="toolbar-right">
+          <div class="dropdown" id="indDropdown">
+            <button class="btn ghost" id="btnIndicators" aria-haspopup="true">Indicadores ▾</button>
+            <div class="dropdown-menu" id="indMenu"></div>
+          </div>
+          <div class="dropdown" id="paneDropdown">
+            <button class="btn ghost" id="btnPane" aria-haspopup="true">Oscilador ▾</button>
+            <div class="dropdown-menu" id="paneMenu"></div>
+          </div>
+          <button class="btn icon" id="btnFit" title="Ajustar vista (doble clic en el gráfico)">⛶</button>
+          <button class="btn icon" id="btnSnapshot" title="Descargar captura del gráfico (PNG)">⤓</button>
+        </div>
+      </div>
+
+      <div class="chart-wrap" id="chartWrap">
+        <div class="draw-toolbar" id="drawToolbar" role="toolbar" aria-label="Herramientas de dibujo"></div>
+        <div class="chart-host" id="chartHost"></div>
+        <div class="chart-msg hidden" id="chartMsg"></div>
+        <div class="draw-stylebar hidden" id="drawStylebar"></div>
+      </div>
+
+      <div class="chart-statusbar" id="chartStatus">
+        <span id="stSym">—</span>
+        <span class="sep">·</span>
+        <span id="stCandles">— velas</span>
+        <span class="sep">·</span>
+        <span id="stRange">—</span>
+        <span class="sep">·</span>
+        <span id="stUpdated">—</span>
+        <span class="sep">·</span>
+        <span id="stLatency">—</span>
+        <span class="grow"></span>
+        <span class="st-demo hidden" id="stDemo">Datos demo</span>
+        <span class="st-hint" id="stHint">Rueda: zoom · Arrastrar: desplazar · Doble clic: reiniciar</span>
+      </div>
+    </section>
+
+    <!-- ---------- Panel derecho: IA / cartera / avisos / ajustes ---------- -->
+    <aside class="right-panel" id="rightPanel">
+      <div class="panel-head right-head">
+        <div class="tabs" id="rightTabs" role="tablist">
+          <button class="tab active" data-tab="ai" role="tab" aria-selected="true">✦ IA</button>
+          <button class="tab" data-tab="portfolio" role="tab" aria-selected="false">Cartera</button>
+          <button class="tab" data-tab="alerts" role="tab" aria-selected="false">Avisos<span class="tab-badge hidden" id="alertsBadge">0</span></button>
+          <button class="tab" data-tab="notes" role="tab" aria-selected="false">Notas<span class="tab-badge hidden" id="notesBadge">0</span></button>
+          <button class="tab" data-tab="settings" role="tab" aria-selected="false">Ajustes</button>
+        </div>
+        <button class="btn icon" id="btnCollapseRight" title="Ocultar panel">›</button>
+      </div>
+      <div class="tab-body" id="tabBody">
+        <div class="tab-pane active" id="tab-ai" data-pane="ai" role="tabpanel"></div>
+        <div class="tab-pane" id="tab-portfolio" data-pane="portfolio" role="tabpanel"></div>
+        <div class="tab-pane" id="tab-alerts" data-pane="alerts" role="tabpanel"></div>
+        <div class="tab-pane" id="tab-notes" data-pane="notes" role="tabpanel"></div>
+        <div class="tab-pane" id="tab-settings" data-pane="settings" role="tabpanel"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- ===================== PIE ===================== -->
+  <footer class="statusbar">
+    <span class="sb-brand">InverTrack</span>
+    <span class="sb-item" id="sbSymbol">—</span>
+    <span class="sb-item" id="sbSource">Fuente: —</span>
+    <span class="sb-item" id="sbTf">1 h</span>
+    <span class="grow"></span>
+    <span class="sb-item sb-warn" id="sbDemoNotice"></span>
+    <span class="sb-item sb-disclaimer" title="InverTrack no es asesoría financiera. Opera bajo tu responsabilidad.">No es asesoría financiera</span>
+    <span class="sb-item" id="sbClock">—</span>
+  </footer>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+<div id="modalRoot"></div>
+
+<noscript>
+  <div style="padding:24px;font-family:sans-serif;color:#ddd;background:#131722">
+    InverTrack necesita JavaScript activado para funcionar.
+  </div>
+</noscript>
+
+<!-- Módulos: scripts clásicos para permitir abrir con doble clic (file://) -->
+<script src="js/util.js"></script>
+<script src="js/indicators.js"></script>
+<script src="js/market.js"></script>
+<script src="js/chart.js"></script>
+<script src="js/drawings.js"></script>
+<script src="js/portfolio.js"></script>
+<script src="js/alerts.js"></script>
+<script src="js/notes.js"></script>
+<script src="js/ai.js"></script>
+<script>
+/* SEMILLAS DE ESCENARIO (solo para capturas; se ejecuta antes de app.js) */
+(function () {
+  try {
+    var sc = (location.hash || '').replace(/^#/, '') || 'main';
+    var U = window.IV && IV.util;
+    if (!U) return;
+    var KEY = 'state.v1';
+    var st = U.storage.get(KEY, null) || {};
+    st.settings = st.settings || {};
+    if (sc === 'light') {
+      st.settings.theme = 'light';
+      U.storage.set(KEY, st);
+    } else if (sc === 'portfolio') {
+      st.tab = 'portfolio';
+      U.storage.set(KEY, st);
+      U.storage.set('portfolio.v1', {
+        cash: 2500,
+        currency: 'USD',
+        positions: [
+          { id: 'pos_bitcoin', symbolId: 'BTCUSDT', qty: 0.42, avgPrice: 48200, openedAt: Date.now() - 86400000 * 120, note: 'Largo plazo' },
+          { id: 'pos_eth', symbolId: 'ETHUSDT', qty: 3.5, avgPrice: 2650, openedAt: Date.now() - 86400000 * 80, note: 'ETH core' },
+          { id: 'pos_sol', symbolId: 'SOLUSDT', qty: 28, avgPrice: 176, openedAt: Date.now() - 86400000 * 45, note: '' },
+          { id: 'pos_aapl', symbolId: 'AAPL', qty: 12, avgPrice: 214, openedAt: Date.now() - 86400000 * 200, note: 'Dividendos' }
+        ]
+      });
+    } else if (sc === 'alerts') {
+      st.tab = 'alerts';
+      U.storage.set(KEY, st);
+      U.storage.set('alerts.v1', [
+        { id: 'al_1', symbolId: 'BTCUSDT', kind: 'price', op: 'crossUp', value: 58500, note: 'Ruptura de resistencia diaria', enabled: true, once: false, createdAt: Date.now() - 3600000, lastTriggered: null, triggerCount: 0 },
+        { id: 'al_2', symbolId: 'BTCUSDT', kind: 'price', op: 'below', value: 52000, note: 'Soporte clave', enabled: true, once: true, createdAt: Date.now() - 7200000, lastTriggered: Date.now() - 600000, triggerCount: 1 },
+        { id: 'al_3', symbolId: 'ETHUSDT', kind: 'change', op: 'crossDown', value: -5, note: 'Caida fuerte del dia', enabled: true, once: false, createdAt: Date.now() - 1800000, lastTriggered: null, triggerCount: 0 },
+        { id: 'al_4', symbolId: 'BTCUSDT', kind: 'rsi', op: 'above', value: 70, note: 'Sobrecompra RSI', enabled: false, once: false, createdAt: Date.now() - 900000, lastTriggered: null, triggerCount: 0 }
+      ]);
+    } else if (sc === 'notes') {
+      st.tab = 'notes';
+      U.storage.set(KEY, st);
+      var nowN = Date.now();
+      var t0 = Math.floor(nowN / 3600000) * 3600;
+      U.storage.set('drawings.BTCUSDT', [
+        { id: 'cm1', type: 'comment', points: [{ t: t0 - 3600 * 30, price: 57200 }], text: 'Ojo: resistencia en 57.200. Si cierra por encima con volumen, abro largo con stop bajo el m\u00ednimo del d\u00eda.', author: 'Raymond', color: '#2962ff', width: 2, style: 'solid', created: nowN - 3600000 * 5, updated: nowN - 3600000 * 5 },
+        { id: 'cm2', type: 'comment', points: [{ t: t0 - 3600 * 10, price: 54100 }], text: 'Soporte clave en 53.900-54.000. Rompi\u00f3 a la baja; esperar confirmaci\u00f3n antes de comprar.', author: 'Ana', color: '#26a69a', width: 2, style: 'solid', created: nowN - 3600000 * 26, updated: nowN - 3600000 * 26 },
+        { id: 'cm3', type: 'comment', points: [{ t: t0 - 3600 * 2, price: 54800 }], text: 'RSI en 35, vigilo posible rebote. El volumen de la \u00faltima hora es bajo.', author: 'Raymond', color: '#f5a623', width: 2, style: 'solid', created: nowN - 3600000 * 2, updated: nowN - 3600000 * 2 }
+      ]);
+    } else if (sc === 'profiles') {
+      if (!IV.util.profiles.list().some(function (p) { return p.name === 'Ana'; })) {
+        IV.util.profiles.create('Ana');
+      }
+      U.storage.set('drawings.BTCUSDT', [
+        { id: 'cmx', type: 'comment', points: [{ t: Math.floor(Date.now() / 3600000) * 3600, price: 54500 }], text: 'Comentario de Raymond para ver el chip firmado en el gr\u00e1fico.', author: 'Raymond', color: '#2962ff', width: 2, style: 'solid', created: Date.now(), updated: Date.now() }
+      ]);
+    } else if (sc === 'import-preview') {
+      st.tab = 'ai';
+      U.storage.set(KEY, st);
+      var nowI = Date.now();
+      var tI = Math.floor(nowI / 3600000) * 3600;
+      U.storage.set('drawings.BTCUSDT', [
+        { id: 'imp1', type: 'comment', points: [{ t: tI - 3600 * 6, price: 54900 }], text: 'Nota de ejemplo que viaja dentro del archivo .json.', author: 'Raymond', color: '#2962ff', width: 2, style: 'solid', created: nowI - 3600000 * 6, updated: nowI - 3600000 * 6 },
+        { id: 'imp2', type: 'trendline', points: [{ t: tI - 3600 * 20, price: 56500 }, { t: tI - 3600 * 4, price: 54500 }], color: '#26a69a', width: 2, style: 'solid', created: nowI - 86400000, updated: nowI - 86400000 }
+      ]);
+    }
+  } catch (e) { /* silencio: las capturas no deben romperse */ }
+})();
+</script>
+<script src="js/app.js"></script>
+<script>
+/* ESCENARIO DE CAPTURA */
+(function () {
+  var sc = (location.hash || '').replace(/^#/, '') || 'main';
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function waitFor(fn, timeout) {
+    var t0 = Date.now();
+    return new Promise(function (resolve) {
+      (function tick() {
+        var ok = false;
+        try { ok = !!fn(); } catch (e) { ok = false; }
+        if (ok) return resolve(true);
+        if (Date.now() - t0 > (timeout || 15000)) return resolve(false);
+        setTimeout(tick, 120);
+      })();
+    });
+  }
+  function clickText(txt) {
+    var els = Array.prototype.slice.call(document.querySelectorAll('button, .tab, .tf-btn, .dd-item, .sym-item'));
+    for (var i = 0; i < els.length; i++) {
+      var t = (els[i].textContent || '').replace(/\s+/g, ' ').trim();
+      if (t.indexOf(txt) >= 0) { els[i].click(); return els[i]; }
+    }
+    return null;
+  }
+  /* Pinta de forma sincrona para que la captura no dependa de requestAnimationFrame
+     (con --virtual-time-budget el frame puede quedar sin ejecutar). */
+  function forcePaint() {
+    try {
+      var c = IV.App && IV.App.getChart && IV.App.getChart();
+      if (!c) return;
+      try { if (typeof c.resize === 'function') c.resize(); } catch (e) { /* ignore */ }
+      if (typeof c._render === 'function') c._render();
+      else if (typeof c.requestDraw === 'function') c.requestDraw();
+      /* invalidar layout para que el compositor headless vuelva a rasterizar el canvas */
+      try {
+        var host = document.getElementById('chartHost');
+        if (host) {
+          host.style.transform = 'translateZ(0)';
+          void host.offsetHeight;
+          host.style.transform = '';
+        }
+      } catch (e) { /* ignore */ }
+    } catch (e) { /* ignore */ }
+  }
+
+  async function run() {
+    try {
+      var chart = IV.App && IV.App.getChart && IV.App.getChart();
+      if (chart) {
+        await waitFor(function () { return chart.geometry().candles > 100; }, 20000);
+      }
+      await sleep(500);
+      forcePaint();
+
+      if (sc === 'ai') {
+        IV.App.openTab('ai');
+        await sleep(450);
+        clickText('Informe completo');
+        await waitFor(function () {
+          var box = document.querySelector('#tab-ai .ai-lg, #tab-ai .md, #tab-ai [data-report]');
+          return box && (box.textContent || '').length > 600;
+        }, 25000);
+        await sleep(400);
+      } else if (sc === 'drawings') {
+        var layer = chart.layers.draw;
+        var g = chart.geometry();
+        var r = layer.getBoundingClientRect();
+        function P(type, x, y) {
+          layer.dispatchEvent(new PointerEvent(type, {
+            clientX: r.left + x, clientY: r.top + y, bubbles: true, cancelable: true,
+            pointerId: 1, isPrimary: true, pointerType: 'mouse', button: 0,
+            buttons: type === 'pointerup' ? 0 : 1
+          }));
+        }
+        function draw(tool, pts) {
+          IV.Drawings.setTool(tool);
+          for (var i = 0; i < pts.length; i++) {
+            var x = pts[i][0], y = pts[i][1];
+            if (i === 0) P('pointerdown', x, y);
+            P('pointermove', x, y);
+            if (i === pts.length - 1) P('pointerup', x, y);
+          }
+        }
+        var W = g.plot.w, H = g.plot.h;
+        draw('trendline', [[W * 0.18, H * 0.78], [W * 0.62, H * 0.34]]);
+        draw('hline', [[W * 0.5, H * 0.52]]);
+        draw('rect', [[W * 0.66, H * 0.28], [W * 0.9, H * 0.5]]);
+        draw('fib', [[W * 0.1, H * 0.85], [W * 0.26, H * 0.42]]);
+        draw('position', [[W * 0.72, H * 0.64], [W * 0.72, H * 0.78], [W * 0.72, H * 0.44]]);
+        await sleep(250);
+        IV.Drawings.setTool('cursor');
+        await sleep(150);
+        P('pointerdown', W * 0.4, H * 0.62);
+        P('pointerup', W * 0.4, H * 0.62);
+        await sleep(400);
+      } else if (sc === 'portfolio') {
+        IV.App.openTab('portfolio');
+        await waitFor(function () {
+          return document.querySelectorAll('#tab-portfolio .pf-row, #tab-portfolio tbody tr').length >= 3;
+        }, 12000);
+        await sleep(700);
+      } else if (sc === 'alerts') {
+        IV.App.openTab('alerts');
+        await waitFor(function () {
+          return document.querySelectorAll('#tab-alerts .al-item, #tab-alerts .al-row').length >= 2;
+        }, 10000);
+        await sleep(600);
+      } else if (sc === 'notes') {
+        IV.App.openTab('notes');
+        await waitFor(function () {
+          return document.querySelectorAll('#tab-notes .nt-item').length >= 2;
+        }, 12000);
+        await sleep(500);
+        /* seleccionar un comentario en el grafico para mostrar la barra de estilo */
+        try {
+          var c0 = document.querySelector('#chartHost');
+          if (c0) {
+            var g0 = chart.geometry();
+            var lay = chart.layers.draw;
+            var r0 = lay.getBoundingClientRect();
+            var x0 = r0.left + chart.xForTime((JSON.parse(localStorage.getItem(Object.keys(localStorage).filter(function (k) { return /drawings\.BTCUSDT$/.test(k); })[0]) || '[]')[2] || {}).points[0].t);
+            var y0 = r0.top + chart.yForPrice(54800);
+            lay.dispatchEvent(new PointerEvent('pointerdown', { clientX: x0, clientY: y0, bubbles: true, pointerId: 1, isPrimary: true }));
+            lay.dispatchEvent(new PointerEvent('pointerup', { clientX: x0, clientY: y0, bubbles: true, pointerId: 1, isPrimary: true }));
+          }
+        } catch (e) { /* ignore */ }
+        await sleep(400);
+      } else if (sc === 'profiles') {
+        IV.App.openProfiles();
+        await sleep(700);
+      } else if (sc === 'import-preview') {
+        IV.App.showImportPreview(IV.util.profiles.exportData(), 'invertrack_raymond_2026-12-03.json');
+        await sleep(700);
+      } else if (sc === 'settings') {
+        IV.App.openTab('settings');
+        await sleep(700);
+      } else if (sc === 'picker') {
+        IV.App.openSymbolPicker();
+        await sleep(600);
+        var inp = document.querySelector('.modal input');
+        if (inp) {
+          inp.value = 'ETH';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        await sleep(900);
+      } else if (sc === 'interval') {
+        var dayBtn = document.querySelector('#intervalBar .tf-btn[data-tf="1d"]');
+        if (dayBtn) dayBtn.click();
+        await sleep(2500);
+        forcePaint();
+      } else if (sc === 'stock') {
+        IV.App.openSymbolPicker();
+        await sleep(500);
+        var stockInput = document.querySelector('.modal input');
+        if (stockInput) {
+          stockInput.value = 'AAPL';
+          stockInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        await sleep(900);
+        var stockItem = document.querySelector('.modal .sym-item[data-id="AAPL"]') || document.querySelector('.modal .sym-item');
+        if (stockItem) stockItem.click();
+        await waitFor(function () { return chart && chart.geometry().candles > 50; }, 20000);
+        await sleep(1800);
+        forcePaint();
+      } else {
+        await sleep(1200);
+      }
+      forcePaint();
+      document.documentElement.setAttribute('data-shot', sc);
+    } catch (e) {
+      document.title = 'SHOT ERROR: ' + (e && e.message ? e.message : e);
+    }
+  }
+
+  window.addEventListener('load', function () { setTimeout(run, 300); });
+})();
+</script>
+</body>
+</html>
