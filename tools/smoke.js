@@ -1277,6 +1277,208 @@ async function runTests() {
     return 'perfil original "' + P.currentName() + '" restaurado · ' + P.list().length + ' perfil';
   });
 
+  /* ============================================================
+   * 5.15 Coordenadas editables y notas asociadas (SPEC §21)
+   * ============================================================ */
+  const editsState = {};
+
+  function plotPoint(fx, fy) {
+    const g = chart.geometry();
+    return { x: g.plot.x + g.plot.w * fx, y: g.plot.y + g.plot.h * fy };
+  }
+
+  function firePointerOn(layer, type, p, buttons) {
+    const Ctor = globalThis.PointerEvent;
+    layer.dispatchEvent(new Ctor(type, {
+      bubbles: true, cancelable: true,
+      clientX: p.x, clientY: p.y, offsetX: p.x, offsetY: p.y,
+      button: 0, buttons: buttons, pointerId: 1, pointerType: 'mouse', isPrimary: true
+    }));
+  }
+
+  function createDrawingByPointer(toolId, fractions) {
+    const D = IV('Drawings');
+    const layer = chart && chart.layers ? chart.layers.draw : null;
+    assert(layer && typeof layer.dispatchEvent === 'function', 'chart.layers.draw no disponible');
+    const idsBefore = D.getDrawings().map(function (d) { return d && d.id; });
+    D.setTool(toolId);
+    const pts = fractions.map(function (f) { return plotPoint(f[0], f[1]); });
+    firePointerOn(layer, 'pointerdown', pts[0], 1);
+    if (pts.length > 1) firePointerOn(layer, 'pointermove', pts[1], 1);
+    else firePointerOn(layer, 'pointermove', pts[0], 1);
+    firePointerOn(layer, 'pointerup', pts[pts.length - 1], 0);
+    const created = D.getDrawings().filter(function (d) {
+      return d && d.type === toolId && idsBefore.indexOf(d.id) < 0;
+    });
+    assert(created.length === 1, 'no se pudo crear un dibujo "' + toolId + '" con eventos pointer (creados=' + created.length + ')');
+    return created[0];
+  }
+
+  await test('drawings: crear rayo y updatePoints(id, puntos) actualiza las coordenadas', function () {
+    const D = IV('Drawings');
+    assert(typeof D.updatePoints === 'function', 'IV.Drawings.updatePoints no existe (SPEC §21.1)');
+    const ray = createDrawingByPointer('ray', [[0.30, 0.35], [0.62, 0.55]]);
+    assert(ray && ray.type === 'ray', 'el dibujo creado no es un rayo (' + describe(ray && ray.type) + ')');
+    assertArray(ray.points, 'ray.points');
+    assert(ray.points.length === 2, 'ray.points debería tener 2 puntos (' + ray.points.length + ')');
+    editsState.rayId = ray.id;
+
+    const candles = win.IV.App.getContext().getCandles();
+    assertArray(candles, 'ctx.getCandles()');
+    assert(candles.length > 400, 'pocas velas para elegir coordenadas: ' + candles.length);
+    const t1 = candles[100].t;
+    const t2 = candles[300].t;
+    const p1 = round(candles[100].c);
+    const p2 = round(candles[300].c);
+    editsState.expected = { t1: t1, t2: t2, p1: p1, p2: p2 };
+
+    const ok = D.updatePoints(ray.id, [{ t: t1, price: p1 }, { t: t2, price: p2 }]);
+    assert(ok === true, 'updatePoints(rayo) devolvió ' + describe(ok));
+    const updated = D.getDrawings().filter(function (d) { return d && d.id === ray.id; })[0];
+    assert(updated, 'el rayo desapareció tras updatePoints');
+    assertArray(updated.points, 'ray.points tras updatePoints');
+    assert(updated.points.length === 2, 'el rayo perdió puntos');
+    assert(Math.abs(updated.points[0].t - t1) <= 1,
+      'punto[0].t no actualizado (' + describe(updated.points[0].t) + ' != ' + t1 + ')');
+    assert(Math.abs(updated.points[1].t - t2) <= 1,
+      'punto[1].t no actualizado (' + describe(updated.points[1].t) + ' != ' + t2 + ')');
+    assert(Math.abs(updated.points[0].price - p1) <= Math.max(0.01, Math.abs(p1) * 1e-4),
+      'punto[0].price no actualizado (' + describe(updated.points[0].price) + ' != ' + p1 + ')');
+    assert(Math.abs(updated.points[1].price - p2) <= Math.max(0.01, Math.abs(p2) * 1e-4),
+      'punto[1].price no actualizado (' + describe(updated.points[1].price) + ' != ' + p2 + ')');
+    const dump = JSON.stringify(D.exportData());
+    assert(dump.indexOf('"t":' + t1) >= 0, 'exportData() no refleja la nueva t del punto 1');
+    assert(dump.indexOf('"t":' + t2) >= 0, 'exportData() no refleja la nueva t del punto 2');
+    return 'rayo ' + ray.id + ' → t1=' + t1 + ' t2=' + t2;
+  });
+
+  await test('drawings: updatePoints en hline (solo price) y validaciones → false', function () {
+    const D = IV('Drawings');
+    const hline = createDrawingByPointer('hline', [[0.50, 0.50]]);
+    assert(hline && hline.type === 'hline', 'el dibujo creado no es una hline');
+    editsState.hlineId = hline.id;
+    const candles = win.IV.App.getContext().getCandles();
+    const price = round(candles[Math.floor(candles.length * 0.5)].c);
+    assert(D.updatePoints(hline.id, [{ price: price }]) === true, 'updatePoints(hline) no devolvió true');
+    const updated = D.getDrawings().filter(function (d) { return d && d.id === hline.id; })[0];
+    assert(updated && updated.points && updated.points.length === 1, 'la hline perdió su punto');
+    assert(Math.abs(updated.points[0].price - price) <= 0.01,
+      'hline price no actualizado (' + describe(updated.points[0].price) + ' != ' + price + ')');
+
+    const invalid = [
+      ['tamaño incorrecto (2 puntos)', function () { return D.updatePoints(hline.id, [{ price: price }, { price: price + 1 }]); }],
+      ['precio NaN', function () { return D.updatePoints(hline.id, [{ price: NaN }]); }],
+      ['precio Infinity', function () { return D.updatePoints(hline.id, [{ price: Infinity }]); }],
+      ['id inexistente', function () { return D.updatePoints('no-existe-smoke', [{ price: price }]); }],
+      ['points null', function () { return D.updatePoints(hline.id, null); }],
+      ['points []', function () { return D.updatePoints(hline.id, []); }]
+    ];
+    invalid.forEach(function (pair) {
+      let res;
+      try { res = pair[1](); } catch (e) { throw new Error('updatePoints lanzó con ' + pair[0] + ': ' + e.message); }
+      assert(res === false, 'updatePoints(' + pair[0] + ') debería devolver false, devolvió ' + describe(res));
+    });
+    return 'hline precio=' + price + ' · 6 validaciones inválidas → false';
+  });
+
+  await test('ui: #drawStylebar muestra «Coordenadas» y «Comentar» al seleccionar el rayo', function () {
+    const D = IV('Drawings');
+    assert(typeof D.select === 'function', 'IV.Drawings.select no existe');
+    assert(editsState.rayId, 'sin id de rayo para seleccionar');
+    D.select(editsState.rayId);
+    const bar = doc.getElementById('drawStylebar');
+    assert(bar, '#drawStylebar no existe');
+    assert(!bar.classList.contains('hidden'), '#drawStylebar está oculto tras seleccionar el rayo');
+    const text = (bar.textContent || '').replace(/\s+/g, ' ');
+    assert(/coordenadas/i.test(text), '#drawStylebar no contiene «Coordenadas» (texto: ' + text.slice(0, 240) + ')');
+    assert(/comentar/i.test(text), '#drawStylebar no contiene «Comentar» (texto: ' + text.slice(0, 240) + ')');
+    D.select(null);
+    return 'barra: ' + text.trim().slice(0, 120);
+  });
+
+  await test('drawings: setNote/getNotes con autor del perfil y evento drawings:changed', function () {
+    const D = IV('Drawings');
+    assert(typeof D.setNote === 'function', 'IV.Drawings.setNote no existe (SPEC §21.2)');
+    assert(typeof D.getNotes === 'function', 'IV.Drawings.getNotes no existe (SPEC §21.2)');
+    const profileName = win.IV.util.profiles.currentName();
+    const bus = win.IV.util.bus;
+    let events = 0;
+    const off = bus.on('drawings:changed', function () { events++; });
+    try {
+      const noteText = 'Nota asociada de prueba';
+      assert(D.setNote(editsState.rayId, noteText) === true, 'setNote(rayo, texto) no devolvió true');
+      assert(events >= 1, 'drawings:changed no se emitió tras setNote');
+      const notes = D.getNotes();
+      assertArray(notes, 'getNotes()');
+      const note = notes.filter(function (n) { return n && n.drawingId === editsState.rayId; })[0];
+      assert(note, 'getNotes() no incluye la nota asociada al rayo');
+      assert(note.drawingType === 'ray', 'drawingType=' + describe(note.drawingType) + ' (esperado "ray")');
+      assert(note.text === noteText, 'text de la nota no coincide (' + describe(note.text) + ')');
+      assert(note.author === profileName,
+        'author de la nota (' + describe(note.author) + ') != perfil activo (' + profileName + ')');
+      assertFinite(note.t, 'nota.t');
+      assertFinite(note.price, 'nota.price');
+      assertFinite(note.createdAt, 'nota.createdAt');
+      assertFinite(note.updatedAt, 'nota.updatedAt');
+      const symbolId = win.IV.App.state().symbolId;
+      const notesBySymbol = D.getNotes(symbolId);
+      assertArray(notesBySymbol, 'getNotes(' + symbolId + ')');
+      assert(notesBySymbol.some(function (n) { return n && n.drawingId === editsState.rayId; }),
+        'getNotes(símbolo) no incluye la nota');
+      assert(D.setNote(editsState.rayId, 'Nota editada') === true, 'setNote(edición) no devolvió true');
+      const edited = D.getNotes().filter(function (n) { return n && n.drawingId === editsState.rayId; })[0];
+      assert(edited && edited.text === 'Nota editada', 'la nota no se editó');
+      assert(events >= 2, 'drawings:changed no se emitió tras editar la nota');
+      assert(D.setNote('no-existe-smoke', 'x') === false, 'setNote(id inexistente) debería devolver false');
+      assert(D.setNote(editsState.rayId, '') === true, 'setNote(id, "") debería devolver true');
+      assert(D.getNotes().filter(function (n) { return n && n.drawingId === editsState.rayId; }).length === 0,
+        'la nota no se eliminó con texto vacío');
+      assert(events >= 3, 'drawings:changed insuficientes tras alta/edición/baja (' + events + ')');
+    } finally {
+      off();
+    }
+    // Nota asociada que debe aparecer en la pestaña Notas.
+    assert(D.setNote(editsState.rayId, 'Nota visible en la pestaña Notas') === true,
+      'no se pudo sembrar la nota para la pestaña Notas');
+    return 'setNote/getNotes OK · autor="' + profileName + '"';
+  });
+
+  await test('ui: #tab-notes muestra la nota asociada con su tipo y #notesBadge cuenta', async function () {
+    const Notes = IV('Notes');
+    assert(Notes && typeof Notes.refresh === 'function', 'IV.Notes.refresh no disponible');
+    Notes.refresh();
+    await delay(80);
+    const pane = doc.querySelector('#tab-notes');
+    assert(pane, '#tab-notes no existe');
+    const text = pane.textContent || '';
+    assert(text.indexOf('Nota visible en la pestaña Notas') >= 0,
+      'la pestaña Notas no muestra el texto de la nota asociada');
+    assert(/rayo/i.test(text), 'la etiqueta de la nota no incluye el tipo (rayo): ' + text.slice(0, 300));
+    const badge = doc.getElementById('notesBadge');
+    assert(badge, '#notesBadge no existe');
+    const badgeText = (badge.textContent || '').trim();
+    const count = parseInt(badgeText, 10);
+    assert(!isNaN(count) ? count >= 1 : !badge.classList.contains('hidden'),
+      '#notesBadge no cuenta la nota asociada (texto "' + badgeText + '", hidden=' + badge.classList.contains('hidden') + ')');
+    win.IV.App.openTab('ai');
+    return 'nota visible en Notas · badge="' + badgeText + '"';
+  });
+
+  await test('drawings: limpieza de rayo e hline de prueba', function () {
+    const D = IV('Drawings');
+    if (typeof D.select === 'function') D.select(null);
+    [editsState.rayId, editsState.hlineId].forEach(function (id) {
+      if (id && typeof D.deleteById === 'function') {
+        try { D.deleteById(id); } catch (_) { /* limpieza best-effort */ }
+      }
+    });
+    const leftovers = D.getDrawings().filter(function (d) {
+      return d && (d.id === editsState.rayId || d.id === editsState.hlineId);
+    });
+    assert(leftovers.length === 0, 'quedaron dibujos de prueba en el lienzo');
+    return 'rayo e hline de prueba eliminados';
+  });
+
   /* ---------- 5.14 Estado final ---------- */
   await delay(100);
   await test('final: sin excepciones/rechazos no capturados durante el smoke', function () {

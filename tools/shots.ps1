@@ -75,6 +75,27 @@ $seed = @'
         { id: 'al_3', symbolId: 'ETHUSDT', kind: 'change', op: 'crossDown', value: -5, note: 'Caida fuerte del dia', enabled: true, once: false, createdAt: Date.now() - 1800000, lastTriggered: null, triggerCount: 0 },
         { id: 'al_4', symbolId: 'BTCUSDT', kind: 'rsi', op: 'above', value: 70, note: 'Sobrecompra RSI', enabled: false, once: false, createdAt: Date.now() - 900000, lastTriggered: null, triggerCount: 0 }
       ]);
+    } else if (sc === 'ray-note' || sc === 'coords') {
+      st.settings.viewMode = 'desktop';
+      U.storage.set(KEY, st);
+      var nowR = Date.now();
+      var tR = Math.floor(nowR / 3600000) * 3600;
+      U.storage.set('drawings.BTCUSDT', [
+        {
+          id: 'ray1', type: 'ray',
+          points: [{ t: tR - 3600 * 30, price: 56200 }, { t: tR - 3600 * 10, price: 53100 }],
+          color: '#2962ff', width: 2, style: 'solid', created: nowR - 86400000, updated: nowR - 86400000,
+          note: {
+            text: 'Rayo de referencia: si rompe 55.200 con volumen, busco continuacion hacia 57.000. Vigilar cierre de vela.',
+            author: 'Raymond', createdAt: nowR - 86400000, updatedAt: nowR - 86400000
+          }
+        },
+        {
+          id: 'rect1', type: 'rect',
+          points: [{ t: tR - 3600 * 18, price: 54500 }, { t: tR - 3600 * 8, price: 53800 }],
+          color: '#26a69a', width: 2, style: 'solid', created: nowR - 3600000, updated: nowR - 3600000
+        }
+      ]);
     } else if (sc === 'notes') {
       st.tab = 'notes';
       U.storage.set(KEY, st);
@@ -236,6 +257,24 @@ $scenario = @'
           }
         } catch (e) { /* ignore */ }
         await sleep(400);
+      } else if (sc === 'ray-note' || sc === 'coords') {
+        await sleep(1200);
+        try {
+          var D0 = IV.Drawings;
+          var list0 = (D0 && D0.getDrawings) ? D0.getDrawings() : [];
+          var ray0 = (list0 || []).filter(function (d) { return d.type === 'ray'; })[0];
+          if (ray0) {
+            D0.setTool('cursor');
+            D0.select(ray0.id);
+            await sleep(500);
+            if (sc === 'coords') {
+              var sel0 = D0.getSelected ? D0.getSelected() : null;
+              if (sel0 && IV.App.openCoordinatesEditor) IV.App.openCoordinatesEditor(sel0);
+              await sleep(700);
+            }
+          }
+        } catch (e) { /* ignore */ }
+        await sleep(400);
       } else if (sc === 'profiles') {
         IV.App.openProfiles();
         await sleep(700);
@@ -328,7 +367,9 @@ $all = @(
   @{ name = 'tablet';    hash = 'tablet';    w = 1280; h = 800; budget = 16000 },
   @{ name = 'mobile';    hash = 'mobile';    w = 500; h = 900; budget = 16000 },
   @{ name = 'collapsed'; hash = 'collapsed'; w = 1600; h = 900; budget = 16000 },
-  @{ name = 'ai-settings'; hash = 'ai-settings'; w = 1600; h = 900; budget = 18000 }
+  @{ name = 'ai-settings'; hash = 'ai-settings'; w = 1600; h = 900; budget = 18000 },
+  @{ name = 'ray-note';  hash = 'ray-note';  w = 1600; h = 900; budget = 22000 },
+  @{ name = 'coords';    hash = 'coords';    w = 1600; h = 900; budget = 22000 }
 )
 
 if ($Only) {
