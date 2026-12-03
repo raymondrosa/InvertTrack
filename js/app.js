@@ -1,0 +1,1804 @@
+/*!
+ * InverTrack · js/app.js
+ * Integración general: estado, layout, watchlist, búsqueda de símbolos,
+ * marcos temporales, indicadores, herramientas, ajustes y atajos.
+ * Depende de todos los módulos anteriores (ver SPEC.md §2).
+ */
+(function (global) {
+  'use strict';
+
+  const IV = global.IV;
+  const U = IV.util;
+  const el = U.el;
+
+  const STATE_KEY = 'state.v1';
+  const DEFAULT_WATCHLIST = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'DOTUSDT'];
+
+  const TF_LABEL = { '1m': '1 min', '5m': '5 min', '15m': '15 min', '30m': '30 min', '1h': '1 h', '4h': '4 h', '1d': '1 día', '1w': '1 sem' };
+  const TYPE_LABEL = { crypto: 'Cripto', stock: 'Acción', index: 'Índice', fx: 'Divisa', commodity: 'Materia prima', etf: 'ETF' };
+  const TYPE_ORDER = ['crypto', 'stock', 'index', 'fx', 'commodity', 'etf'];
+
+  const IND_DEFS = [
+    { id: 'ema20', type: 'ema', period: 20, color: '#f5a623', label: 'EMA 20' },
+    { id: 'ema50', type: 'ema', period: 50, color: '#4caf50', label: 'EMA 50' },
+    { id: 'ema200', type: 'ema', period: 200, color: '#e91e63', label: 'EMA 200' },
+    { id: 'sma20', type: 'sma', period: 20, color: '#42a5f5', label: 'SMA 20' },
+    { id: 'sma50', type: 'sma', period: 50, color: '#ab47bc', label: 'SMA 50' },
+    { id: 'sma200', type: 'sma', period: 200, color: '#ff7043', label: 'SMA 200' },
+    { id: 'bb20', type: 'bb', period: 20, mult: 2, color: '#7e57c2', label: 'Bollinger 20' },
+    { id: 'vwap', type: 'vwap', color: '#00acc1', label: 'VWAP' }
+  ];
+
+  const PANES = [
+    { id: '', label: 'Ninguno' },
+    { id: 'rsi', label: 'RSI (14)' },
+    { id: 'macd', label: 'MACD (12, 26, 9)' },
+    { id: 'stoch', label: 'Estocástico (14, 3)' }
+  ];
+
+  const AI_PROVIDERS = [
+    { id: 'none', label: 'Motor local (sin clave)', baseUrl: '', model: '' },
+    { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+    { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat-v3-0324:free' },
+    { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash' },
+    { id: 'custom', label: 'Otro (compatible OpenAI)', baseUrl: 'https://mi-proxy.example.com/v1', model: '' }
+  ];
+
+  /* ============================================================
+   * Estado
+   * ============================================================ */
+  let state = null;
+  let chart = null;
+  let ctx = null;
+  let ivBooted = false;
+
+  let quotes = Object.create(null);
+  let quotesUnsub = null;
+  let candlesUnsub = null;
+  let loadToken = 0;
+  let clockTimer = null;
+  let saveTimer = null;
+  let lastDataInfo = { source: '—', demo: false, updatedAt: 0, count: 0, error: '' };
+  let settingsRendered = false;
+  let pickerOpen = false;
+  let lastErrToast = 0;
+
+  function defaults() {
+    return {
+      symbolId: 'BTCUSDT',
+      interval: '1h',
+      watchlist: DEFAULT_WATCHLIST.slice(),
+      indicators: ['ema20', 'ema50'],
+      pane: 'rsi',
+      tab: 'ai',
+      collapsed: { left: false, right: false },
+      settings: {
+        theme: 'dark',
+        market: {
+          cryptoHost: 'api.binance.com',
+          stockProvider: 'auto',
+          twelveKey: '',
+          coingeckoKey: '',
+          corsProxies: ['https://api.allorigins.win/raw?url={url}'],
+          demo: true,
+          pollSec: 20
+        },
+        ai: {
+          provider: 'none',
+          baseUrl: '',
+          apiKey: '',
+          model: '',
+          temperature: 0.4,
+          maxTokens: 900
+        },
+        alerts: { sound: true, notify: true }
+      }
+    };
+  }
+
+  function loadState() {
+    const saved = U.storage.get(STATE_KEY, null);
+    state = defaults();
+    if (saved && typeof saved === 'object') {
+      state = deepMerge(state, saved);
+    }
+    if (!Array.isArray(state.watchlist) || !state.watchlist.length) state.watchlist = DEFAULT_WATCHLIST.slice();
+    state.watchlist = U.uniq(state.watchlist.map(String));
+    if (state.watchlist.indexOf(state.symbolId) < 0) state.watchlist.unshift(state.symbolId);
+    if (!U.TF[state.interval]) state.interval = '1h';
+    if (!Array.isArray(state.indicators)) state.indicators = ['ema20', 'ema50'];
+    if (!state.settings || typeof state.settings !== 'object') state.settings = defaults().settings;
+    state.settings = deepMerge(defaults().settings, state.settings);
+  }
+
+  function saveState() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () {
+      try { U.storage.set(STATE_KEY, state); } catch (_) { /* ignore */ }
+    }, 250);
+  }
+
+  function deepMerge(base, extra) {
+    const out = Array.isArray(base) ? base.slice() : Object.assign({}, base);
+    if (!extra || typeof extra !== 'object') return out;
+    Object.keys(extra).forEach(function (k) {
+      const v = extra[k];
+      if (v && typeof v === 'object' && !Array.isArray(v) && base && typeof base[k] === 'object' && !Array.isArray(base[k])) {
+        out[k] = deepMerge(base[k], v);
+      } else if (v !== undefined) {
+        out[k] = v;
+      }
+    });
+    return out;
+  }
+
+  function settings() { return state.settings; }
+
+  function updateSettings(patch) {
+    state.settings = deepMerge(state.settings, patch || {});
+    saveState();
+    U.bus.emit('app:settings', { settings: state.settings });
+    return state.settings;
+  }
+
+  /* ============================================================
+   * Tema
+   * ============================================================ */
+  function applyTheme() {
+    const theme = state.settings.theme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', theme);
+    const btn = U.$('#btnTheme');
+    if (btn) {
+      btn.textContent = theme === 'dark' ? '◐' : '☀';
+      btn.setAttribute('title', theme === 'dark' ? 'Tema claro' : 'Tema oscuro');
+    }
+    if (chart && chart.setTheme) {
+      try { chart.setTheme(theme); } catch (_) { /* ignore */ }
+    }
+  }
+
+  function toggleTheme() {
+    state.settings.theme = state.settings.theme === 'dark' ? 'light' : 'dark';
+    saveState();
+    applyTheme();
+  }
+
+  /* ============================================================
+   * Arranque
+   * ============================================================ */
+  function init() {
+    try {
+      loadState();
+      applyTheme();
+
+      if (!IV.Market) throw new Error('No se cargó IV.Market (js/market.js).');
+      if (!IV.Chart) throw new Error('No se cargó IV.Chart (js/chart.js).');
+
+      IV.Market.init(state.settings.market);
+
+      buildIntervals();
+      buildDrawToolbar();
+      buildIndicatorsMenu();
+      buildPaneMenu();
+
+      const host = U.$('#chartHost');
+      chart = new IV.Chart(host, { theme: state.settings.theme, showVolume: true });
+
+      if (IV.Drawings && IV.Drawings.init) {
+        try { IV.Drawings.init({ chart: chart, container: host }); } catch (e) { console.error('[Drawings]', e); }
+      }
+
+      ctx = makeContext();
+      mountPanels();
+      bindUI();
+      renderWatchlist();
+      bindChartEvents();
+      applyCollapsed();
+
+      loadSymbol({ initial: true, force: true });
+      startClock();
+      setChartMessage('Cargando velas…');
+
+      U.bus.on('market:status', updateConnection);
+      U.bus.on('alerts:changed', refreshAlertLines);
+      U.bus.on('or:refresh-watchlist', renderWatchlist);
+
+      ivBooted = true;
+      U.bus.emit('app:ready', {});
+    } catch (e) {
+      showBootError(e);
+    }
+  }
+
+  function showBootError(e) {
+    console.error('[InverTrack] Error de arranque', e);
+    const box = U.$('#bootError');
+    if (box) {
+      box.classList.remove('hidden');
+      box.textContent = 'InverTrack no pudo iniciarse: ' + (e && e.message ? e.message : String(e)) + ' — Revisa la consola del navegador.';
+    }
+  }
+
+  function startClock() {
+    clockTimer = setInterval(function () {
+      const now = new Date();
+      const clock = U.$('#sbClock');
+      if (clock) clock.textContent = now.toLocaleTimeString(U.LOCALE, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const lu = U.$('#leftUpdated');
+      if (lu) lu.textContent = lastDataInfo.updatedAt ? U.fmt.ago(lastDataInfo.updatedAt) : '—';
+      const st = U.$('#stUpdated');
+      if (st && lastDataInfo.updatedAt) st.textContent = 'actualizado ' + U.fmt.ago(lastDataInfo.updatedAt);
+    }, 1000);
+  }
+
+  /* ============================================================
+   * Context para los paneles
+   * ============================================================ */
+  function makeContext() {
+    return {
+      getSymbol: function () { return specFor(state.symbolId); },
+      getSymbolId: function () { return state.symbolId; },
+      getInterval: function () { return state.interval; },
+      getCandles: function () {
+        try {
+          if (!chart) return [];
+          if (typeof chart.candles === 'function') return chart.candles();
+          return chart._candles || [];
+        } catch (_) { return []; }
+      },
+      getChart: function () { return chart; },
+      chart: chart,
+      getSettings: function () { return state.settings; },
+      updateSettings: updateSettings,
+      searchSymbols: function (q, n) { return searchSymbols(q, n); },
+      requestSymbol: function (id) { return setSymbol(id); },
+      requestInterval: function (tf) { return setInterval_(tf); },
+      openTab: openTab,
+      toast: U.toast,
+      modal: U.modal,
+      confirm: U.confirm,
+      util: U,
+      bus: U.bus,
+      market: IV.Market
+    };
+  }
+
+  function specFor(id) {
+    try {
+      if (IV.Market && IV.Market.byId) return IV.Market.byId(id);
+    } catch (_) { /* ignore */ }
+    return {
+      id: id, label: id, name: id, type: 'crypto', currency: 'USD', exchange: 'Personalizado', basePrice: 100,
+      sources: {}
+    };
+  }
+
+  function searchSymbols(q, n) {
+    try {
+      if (IV.Market && IV.Market.search) return IV.Market.search(q, n || 12);
+    } catch (_) { /* ignore */ }
+    return [];
+  }
+
+  function mountPanels() {
+    mountPanel('ai', 'IV.AI', '#tab-ai');
+    mountPanel('portfolio', 'IV.Portfolio', '#tab-portfolio');
+    mountPanel('alerts', 'IV.Alerts', '#tab-alerts');
+    mountPanel('notes', 'IV.Notes', '#tab-notes');
+    renderSettings();
+  }
+
+  function mountPanel(name, apiName, sel) {
+    const host = U.$(sel);
+    if (!host) return;
+    const mod = IV[apiName.replace('IV.', '')];
+    if (!mod || typeof mod.mount !== 'function') {
+      U.clear(host).appendChild(el('div', { class: 'empty' },
+        el('div', { class: 'empty-icon', text: '⚠' }),
+        el('b', { text: 'Módulo no disponible' }),
+        el('div', { text: 'No se pudo cargar ' + apiName + '. Revisa que el archivo js/' + name + '.js exista.' })
+      ));
+      return;
+    }
+    try {
+      mod.mount(host, ctx);
+    } catch (e) {
+      console.error('[InverTrack] mount ' + name, e);
+      U.clear(host).appendChild(el('div', { class: 'empty' },
+        el('div', { class: 'empty-icon', text: '⚠' }),
+        el('b', { text: 'Error al cargar la pestaña' }),
+        el('div', { text: String(e && e.message ? e.message : e) })
+      ));
+    }
+  }
+
+  /* ============================================================
+   * Marcos temporales / indicadores / oscilador
+   * ============================================================ */
+  function buildIntervals() {
+    const bar = U.$('#intervalBar');
+    if (!bar) return;
+    U.clear(bar);
+    U.TF_LIST.forEach(function (tf) {
+      bar.appendChild(el('button', {
+        class: 'tf-btn' + (tf === state.interval ? ' active' : ''),
+        dataset: { tf: tf },
+        title: TF_LABEL[tf] || tf,
+        onclick: function () { setInterval_(tf); }
+      }, tf));
+    });
+  }
+
+  function updateIntervalButtons() {
+    U.$$('#intervalBar .tf-btn').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.tf === state.interval);
+    });
+    const sbTf = U.$('#sbTf');
+    if (sbTf) sbTf.textContent = TF_LABEL[state.interval] || state.interval;
+  }
+
+  function buildIndicatorsMenu() {
+    const menu = U.$('#indMenu');
+    if (!menu) return;
+    U.clear(menu);
+    menu.appendChild(el('div', { class: 'dd-title', text: 'Indicadores superpuestos' }));
+    IND_DEFS.forEach(function (def) {
+      const on = state.indicators.indexOf(def.id) >= 0;
+      menu.appendChild(makeCheckItem(def.label, on, def.color, function () {
+        toggleIndicator(def.id);
+      }));
+    });
+    menu.appendChild(el('div', { class: 'dd-sep' }));
+    menu.appendChild(el('button', {
+      class: 'dd-item',
+      onclick: function () { closeDropdowns(); state.indicators = []; saveState(); applyIndicators(); buildIndicatorsMenu(); }
+    }, el('span', { class: 'dd-check' }, ''), 'Quitar todos'));
+  }
+
+  function makeCheckItem(label, on, color, onClick) {
+    return el('button', {
+      class: 'dd-item' + (on ? ' on' : ''),
+      onclick: function () { onClick(); }
+    },
+      el('span', { class: 'dd-check', text: on ? '✓' : '' }),
+      color ? el('span', { class: 'dd-swatch', style: { background: color } }) : null,
+      el('span', { text: label })
+    );
+  }
+
+  function toggleIndicator(id) {
+    const i = state.indicators.indexOf(id);
+    if (i >= 0) state.indicators.splice(i, 1);
+    else state.indicators.push(id);
+    saveState();
+    applyIndicators();
+    buildIndicatorsMenu();
+  }
+
+  function applyIndicators() {
+    if (!chart || !chart.setIndicators) return;
+    const list = [];
+    state.indicators.forEach(function (id) {
+      const def = IND_DEFS.filter(function (d) { return d.id === id; })[0];
+      if (def) list.push({ type: def.type, period: def.period, mult: def.mult, color: def.color, label: def.label });
+    });
+    try { chart.setIndicators(list); } catch (e) { console.error('[indicators]', e); }
+  }
+
+  function buildPaneMenu() {
+    const menu = U.$('#paneMenu');
+    if (!menu) return;
+    U.clear(menu);
+    menu.appendChild(el('div', { class: 'dd-title', text: 'Oscilador inferior' }));
+    PANES.forEach(function (p) {
+      menu.appendChild(makeCheckItem(p.label, state.pane === p.id, null, function () {
+        state.pane = p.id;
+        saveState();
+        applyPane();
+        buildPaneMenu();
+        closeDropdowns();
+      }));
+    });
+  }
+
+  function applyPane() {
+    if (!chart || !chart.setPane) return;
+    let pane = null;
+    if (state.pane === 'rsi') pane = { type: 'rsi', period: 14 };
+    else if (state.pane === 'macd') pane = { type: 'macd', fast: 12, slow: 26, signal: 9 };
+    else if (state.pane === 'stoch') pane = { type: 'stoch', k: 14, d: 3 };
+    try { chart.setPane(pane); } catch (e) { console.error('[pane]', e); }
+  }
+
+  /* ============================================================
+   * Carga de datos
+   * ============================================================ */
+  function setSymbol(id) {
+    return loadSymbol({ id: id });
+  }
+
+  function setInterval_(tf) {
+    if (!U.TF[tf] || tf === state.interval) return Promise.resolve();
+    state.interval = tf;
+    saveState();
+    updateIntervalButtons();
+    return loadSymbol({ force: true });
+  }
+
+  function loadSymbol(opts) {
+    opts = opts || {};
+    const id = opts.id || state.symbolId;
+    const tf = state.interval;
+    const token = ++loadToken;
+
+    state.symbolId = id;
+    if (state.watchlist.indexOf(id) < 0) {
+      state.watchlist.push(id);
+      renderWatchlist();
+    }
+    saveState();
+    updateIntervalButtons();
+    updateActiveWatchRow(id);
+    setChartMessage('Cargando velas…');
+    updateSymbolHeader(specFor(id));
+
+    const spec = specFor(id);
+    const req = IV.Market.candles(spec, tf, { limit: 900, force: !!opts.force });
+
+    return Promise.resolve(req).then(function (res) {
+      if (token !== loadToken) return;
+      res = res || { candles: [], source: '—', demo: false, error: 'Sin datos' };
+      lastDataInfo = {
+        source: res.source || '—',
+        demo: !!res.demo,
+        updatedAt: Date.now(),
+        count: (res.candles || []).length,
+        error: res.error || ''
+      };
+
+      try { chart.setTimeframe(tf); } catch (_) { /* ignore */ }
+      try { chart.setData(res.candles || [], { resetView: !opts.keepView }); } catch (e) { console.error('[chart.setData]', e); }
+      applyIndicators();
+      applyPane();
+
+      if (IV.Drawings && IV.Drawings.setSymbol) {
+        try { IV.Drawings.setSymbol(id); } catch (e) { console.error('[drawings.setSymbol]', e); }
+      }
+      refreshAlertLines();
+
+      if (!res.candles || !res.candles.length) {
+        setChartMessage(res.error ? 'Sin datos: ' + res.error : 'Sin datos para este símbolo y marco temporal.');
+      } else if (res.demo) {
+        setChartMessage('Datos demo — configura un proveedor real en Ajustes', 'demo');
+      } else {
+        setChartMessage('');
+      }
+
+      updateStatusBar();
+      updateConnection();
+      subscribeQuotes();
+      subscribeCandles(spec, tf);
+      updateSymbolHeader(spec);
+      refreshAlertLines();
+      U.bus.emit('app:symbol', { spec: spec, interval: tf });
+    }).catch(function (e) {
+      if (token !== loadToken) return;
+      console.error('[InverTrack] loadSymbol', e);
+      lastDataInfo.error = String(e && e.message ? e.message : e);
+      setChartMessage('Error al cargar datos: ' + lastDataInfo.error);
+      try { chart.setData([], { resetView: true }); } catch (_) { /* ignore */ }
+      updateStatusBar();
+      U.toast('No se pudieron cargar las velas de ' + specFor(id).label, 'error');
+    });
+  }
+
+  function subscribeCandles(spec, tf) {
+    if (candlesUnsub) { try { candlesUnsub(); } catch (_) { /* ignore */ } candlesUnsub = null; }
+    if (!IV.Market.watchCandles) return;
+    try {
+      candlesUnsub = IV.Market.watchCandles(spec, tf, function (candle) {
+        if (!candle || state.symbolId !== spec.id || state.interval !== tf) return;
+        try { chart.updateLast(candle); } catch (_) { /* ignore */ }
+      });
+    } catch (e) {
+      U.log('watchCandles error', e);
+    }
+  }
+
+  function subscribeQuotes() {
+    if (quotesUnsub) { try { quotesUnsub(); } catch (_) { /* ignore */ } quotesUnsub = null; }
+    if (!IV.Market.subscribeQuotes) return;
+    const ids = U.uniq(state.watchlist.concat([state.symbolId]));
+    const specs = ids.map(specFor).filter(Boolean);
+    try {
+      quotesUnsub = IV.Market.subscribeQuotes(specs, function (map) {
+        if (!map) return;
+        Object.keys(map).forEach(function (k) { quotes[k] = map[k]; });
+        updateQuoteUI(map);
+      });
+    } catch (e) {
+      U.log('subscribeQuotes error', e);
+    }
+  }
+
+  function updateQuoteUI(map) {
+    Object.keys(map).forEach(function (id) {
+      const q = map[id];
+      if (!q) return;
+      const row = document.getElementById('wrow-' + cssId(id));
+      if (row) {
+        const p = row.querySelector('.watch-price');
+        const c = row.querySelector('.watch-chg');
+        if (p) p.textContent = U.fmt.price(q.price);
+        if (c) {
+          const up = (q.changePct || 0) > 0;
+          const down = (q.changePct || 0) < 0;
+          c.textContent = U.isNum(q.changePct) ? U.fmt.pct(q.changePct) : '—';
+          c.className = 'watch-chg ' + (up ? 'up' : down ? 'down' : 'flat');
+        }
+      }
+      if (id === state.symbolId) {
+        paintTopPrice(q);
+      }
+    });
+    const lu = U.$('#leftUpdated');
+    if (lu) lu.textContent = 'ahora';
+    const ls = U.$('#leftSource');
+    if (ls) {
+      const any = Object.keys(map)[0];
+      if (any) ls.textContent = (map[any].source || '—') + (map[any].demo ? ' · demo' : '');
+    }
+  }
+
+  function cssId(id) {
+    return String(id).replace(/[^a-zA-Z0-9_-]/g, '_');
+  }
+
+  function paintTopPrice(q) {
+    const priceEl = U.$('#topPrice');
+    const chgEl = U.$('#topChange');
+    if (!priceEl || !q) return;
+    priceEl.textContent = U.fmt.price(q.price);
+    if (chgEl) {
+      const up = (q.changePct || 0) > 0;
+      const down = (q.changePct || 0) < 0;
+      chgEl.textContent = U.isNum(q.changePct) ? U.fmt.pct(q.changePct) : '—';
+      chgEl.className = 'sym-chg ' + (up ? 'up' : down ? 'down' : '');
+    }
+  }
+
+  function updateSymbolHeader(spec) {
+    const lbl = U.$('#topSymLabel');
+    const nm = U.$('#topSymName');
+    if (lbl) lbl.textContent = spec.label || spec.id;
+    if (nm) nm.textContent = spec.name || spec.id;
+    document.title = (spec.label || spec.id) + ' · InverTrack';
+    const sb = U.$('#sbSymbol');
+    if (sb) sb.textContent = (spec.label || spec.id) + ' · ' + (TYPE_LABEL[spec.type] || '');
+    const st = U.$('#stSym');
+    if (st) st.textContent = (spec.label || spec.id) + ' · ' + (TF_LABEL[state.interval] || state.interval);
+  }
+
+  function updateStatusBar() {
+    const spec = specFor(state.symbolId);
+    const bars = lastDataInfo.count || 0;
+    const range = U.$('#stRange');
+    if (range) range.textContent = '—';
+    const c = U.$('#stCandles');
+    if (c) c.textContent = bars + ' velas';
+    const st = U.$('#stUpdated');
+    if (st) st.textContent = lastDataInfo.updatedAt ? 'actualizado ' + U.fmt.ago(lastDataInfo.updatedAt) : '—';
+    const lat = U.$('#stLatency');
+    if (lat) lat.textContent = 'fuente: ' + lastDataInfo.source;
+    const demo = U.$('#stDemo');
+    if (demo) demo.classList.toggle('hidden', !lastDataInfo.demo);
+
+    const sbSource = U.$('#sbSource');
+    if (sbSource) sbSource.textContent = 'Fuente: ' + lastDataInfo.source;
+    const sbDemo = U.$('#sbDemoNotice');
+    if (sbDemo) sbDemo.textContent = lastDataInfo.demo ? 'Datos demo · configura un proveedor real en Ajustes' : '';
+    updateSymbolHeader(spec);
+
+    const src = U.$('#leftSource');
+    if (src) src.textContent = lastDataInfo.source;
+  }
+
+  function setChartMessage(text, kind) {
+    const box = U.$('#chartMsg');
+    if (!box) return;
+    box.classList.remove('msg-demo');
+    if (!text) {
+      box.classList.add('hidden');
+      box.textContent = '';
+    } else {
+      box.classList.remove('hidden');
+      box.textContent = text;
+      if (kind === 'demo') box.classList.add('msg-demo');
+    }
+  }
+
+  function updateConnection() {
+    const box = U.$('#connStatus');
+    const label = U.$('#connLabel');
+    if (!box || !IV.Market || !IV.Market.getStatus) return;
+    let st;
+    try { st = IV.Market.getStatus() || {}; } catch (_) { st = {}; }
+    const demo = !!(st.demo || lastDataInfo.demo);
+    box.classList.remove('online', 'offline', 'demo');
+    if (demo) {
+      box.classList.add('demo');
+      if (label) label.textContent = 'demo';
+      box.setAttribute('title', 'Datos de demostración. Configura un proveedor real en Ajustes.');
+    } else if (st.online) {
+      box.classList.add('online');
+      if (label) label.textContent = 'en vivo';
+      box.setAttribute('title', 'Datos en tiempo real · ' + (st.provider || lastDataInfo.source));
+    } else {
+      box.classList.add('offline');
+      if (label) label.textContent = 'sin conexión';
+      box.setAttribute('title', st.lastError || 'Sin conexión con el proveedor de datos');
+    }
+  }
+
+  /* ============================================================
+   * Watchlist
+   * ============================================================ */
+  function renderWatchlist() {
+    const box = U.$('#watchlist');
+    if (!box) return;
+    U.clear(box);
+    if (!state.watchlist.length) {
+      box.appendChild(el('div', { class: 'empty' },
+        el('div', { class: 'empty-icon', text: '☆' }),
+        el('b', { text: 'Lista vacía' }),
+        el('div', { text: 'Añade un símbolo con el botón ＋.' })
+      ));
+      return;
+    }
+    state.watchlist.forEach(function (id) {
+      const spec = specFor(id);
+      const q = quotes[id];
+      const up = q && q.changePct > 0;
+      const down = q && q.changePct < 0;
+      const row = el('div', {
+        class: 'watch-row' + (id === state.symbolId ? ' active' : ''),
+        id: 'wrow-' + cssId(id),
+        role: 'listitem',
+        dataset: { id: id },
+        title: (spec.name || id) + ' · ' + (TYPE_LABEL[spec.type] || ''),
+        onclick: function () { setSymbol(id); }
+      },
+        el('div', { class: 'watch-id' },
+          el('div', { class: 'watch-sym', text: spec.label || id }),
+          el('div', { class: 'watch-name', text: spec.name || id })
+        ),
+        el('span', { class: 'watch-price', text: q ? U.fmt.price(q.price) : '—' }),
+        el('span', {
+          class: 'watch-chg ' + (up ? 'up' : down ? 'down' : 'flat'),
+          text: q && U.isNum(q.changePct) ? U.fmt.pct(q.changePct) : '—'
+        })
+      );
+      row.appendChild(el('button', {
+        class: 'watch-del', title: 'Quitar de la lista', attrs: { 'aria-label': 'Quitar ' + (spec.label || id) },
+        onclick: function (e) { e.stopPropagation(); removeWatch(id); }
+      }, '✕'));
+      box.appendChild(row);
+    });
+  }
+
+  function updateActiveWatchRow(id) {
+    U.$$('#watchlist .watch-row').forEach(function (row) {
+      row.classList.toggle('active', row.dataset.id === id);
+    });
+  }
+
+  function addWatch(id) {
+    if (state.watchlist.indexOf(id) >= 0) return false;
+    state.watchlist.push(id);
+    saveState();
+    renderWatchlist();
+    subscribeQuotes();
+    return true;
+  }
+
+  function removeWatch(id) {
+    if (state.watchlist.length <= 1) {
+      U.toast('Debes mantener al menos un símbolo en la lista.', 'warn');
+      return;
+    }
+    const i = state.watchlist.indexOf(id);
+    if (i < 0) return;
+    state.watchlist.splice(i, 1);
+    saveState();
+    renderWatchlist();
+    subscribeQuotes();
+  }
+
+  /* ============================================================
+   * Chart events / herramientas
+   * ============================================================ */
+  function bindChartEvents() {
+    U.bus.on('chart:visible', function () { updateChartStatus(); });
+  }
+
+  function updateChartStatus() {
+    const bars = lastDataInfo.count || 0;
+    const c = U.$('#stCandles');
+    if (c) c.textContent = bars + ' velas';
+    const rng = U.$('#stRange');
+    if (rng) {
+      let vis = null;
+      try { vis = chart && chart.getVisible ? chart.getVisible() : null; } catch (_) { vis = null; }
+      if (vis && bars) rng.textContent = 'vista: ' + vis.from + '–' + vis.to;
+      else rng.textContent = '—';
+    }
+  }
+
+  function buildDrawToolbar() {
+    const bar = U.$('#drawToolbar');
+    if (!bar) return;
+    U.clear(bar);
+    const tools = (IV.Drawings && Array.isArray(IV.Drawings.tools)) ? IV.Drawings.tools : [];
+    if (!tools.length) {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    tools.forEach(function (t) {
+      const btn = el('button', {
+        class: 'draw-btn' + (t.id === 'cursor' ? ' active' : ''),
+        dataset: { tool: t.id },
+        title: t.name + (t.key ? '  (' + t.key + ')' : ''),
+        attrs: { 'aria-label': t.name },
+        onclick: function () { selectTool(t.id); }
+      });
+      btn.innerHTML = t.icon || U.esc(t.name.slice(0, 2));
+      bar.appendChild(btn);
+      if (t.id === 'cursor') bar.appendChild(el('div', { class: 'draw-sep' }));
+    });
+    if (IV.Drawings && IV.Drawings.onToolChange) {
+      IV.Drawings.onToolChange(function (tool) { markTool(tool && tool.id ? tool.id : tool); });
+    }
+    if (IV.Drawings && IV.Drawings.onSelectionChange) {
+      IV.Drawings.onSelectionChange(function (sel) { renderStylebar(sel); });
+    }
+    if (IV.Drawings && IV.Drawings.onChange) {
+      IV.Drawings.onChange(function () { renderStylebar(IV.Drawings.getSelected ? IV.Drawings.getSelected() : null); });
+    }
+    renderStylebar(IV.Drawings && IV.Drawings.getSelected ? IV.Drawings.getSelected() : null);
+  }
+
+  function selectTool(id) {
+    if (!IV.Drawings || !IV.Drawings.setTool) return;
+    try { IV.Drawings.setTool(id); } catch (e) { console.error('[drawings]', e); }
+    markTool(id);
+  }
+
+  function markTool(id) {
+    U.$$('#drawToolbar .draw-btn').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.tool === id);
+    });
+    const hint = U.$('#stHint');
+    if (hint) {
+      const tools = (IV.Drawings && IV.Drawings.tools) || [];
+      const t = tools.filter(function (x) { return x.id === id; })[0];
+      hint.textContent = t && t.hint ? t.hint : 'Rueda: zoom · Arrastrar: desplazar · Doble clic: reiniciar';
+    }
+  }
+
+  function renderStylebar(sel) {
+    const bar = U.$('#drawStylebar');
+    if (!bar) return;
+    if (!sel) {
+      bar.classList.add('hidden');
+      U.clear(bar);
+      return;
+    }
+    bar.classList.remove('hidden');
+    U.clear(bar);
+    const isComment = sel.type === 'comment';
+
+    const colors = ['#2962ff', '#26a69a', '#ef5350', '#f5a623', '#e040fb', '#ffffff'];
+    const cGroup = el('div', { class: 'ds-group' }, el('span', { class: 'ds-label', text: 'Color' }));
+    colors.forEach(function (c) {
+      cGroup.appendChild(el('button', {
+        class: 'ds-color' + (sel.color === c ? ' active' : ''),
+        style: { background: c },
+        title: c,
+        onclick: function () { setDrawStyle({ color: c }); }
+      }));
+    });
+    bar.appendChild(cGroup);
+
+    if (isComment) {
+      bar.appendChild(el('div', { class: 'ds-group' },
+        el('span', { class: 'ds-label', text: 'Comentario' }),
+        el('button', {
+          class: 'btn ghost sm', title: 'Editar el texto del comentario',
+          onclick: function () {
+            if (!IV.Drawings || !IV.Drawings.getSelected) return;
+            const cur = IV.Drawings.getSelected();
+            if (!cur) return;
+            U.prompt('Editar comentario', cur.text || '', { multiline: true, hint: 'Se conserva el autor y la fecha originales.' }).then(function (txt) {
+              if (txt == null) return;
+              try { IV.Drawings.updateComment(cur.id, { text: txt }); U.toast('Comentario actualizado.', 'success', 2000); } catch (e) { console.error(e); }
+            });
+          }
+        }, '✎ Editar texto')
+      ));
+    } else {
+      const wGroup = el('div', { class: 'ds-group' }, el('span', { class: 'ds-label', text: 'Grosor' }));
+      [1, 2, 3].forEach(function (w) {
+        const b = el('button', {
+          class: 'ds-w' + (sel.width === w ? ' active' : ''),
+          title: 'Grosor ' + w,
+          onclick: function () { setDrawStyle({ width: w }); }
+        }, el('i', { style: { height: w + 'px', width: (10 + w * 2) + 'px' } }));
+        wGroup.appendChild(b);
+      });
+
+      const sGroup = el('div', { class: 'ds-group' }, el('span', { class: 'ds-label', text: 'Estilo' }));
+      [['solid', '━━'], ['dashed', '┅┅'], ['dotted', '┈┈']].forEach(function (s) {
+        sGroup.appendChild(el('button', {
+          class: 'ds-style' + (sel.style === s[0] ? ' active' : ''),
+          title: s[0],
+          onclick: function () { setDrawStyle({ style: s[0] }); }
+        }, s[1]));
+      });
+
+      bar.appendChild(wGroup);
+      bar.appendChild(sGroup);
+    }
+
+    const actions = el('div', { class: 'ds-group' },
+      el('button', { class: 'btn ghost sm', title: 'Eliminar (Supr)', onclick: function () { if (IV.Drawings) IV.Drawings.deleteSelected(); } }, 'Eliminar'),
+      el('button', { class: 'btn ghost sm', title: 'Deseleccionar (Esc)', onclick: function () { if (IV.Drawings && IV.Drawings.select) IV.Drawings.select(null); } }, 'Cerrar')
+    );
+    bar.appendChild(actions);
+  }
+
+  function setDrawStyle(patch) {
+    if (!IV.Drawings || !IV.Drawings.setStyle) return;
+    try {
+      IV.Drawings.setStyle(patch);
+      renderStylebar(IV.Drawings.getSelected ? IV.Drawings.getSelected() : null);
+    } catch (e) { console.error('[drawings.setStyle]', e); }
+  }
+
+  function refreshAlertLines() {
+    if (!chart || !chart.setPriceLines) return;
+    let lines = [];
+    try {
+      if (IV.Alerts && IV.Alerts.linesFor) lines = IV.Alerts.linesFor(state.symbolId) || [];
+    } catch (_) { lines = []; }
+    try { chart.setPriceLines(lines); } catch (_) { /* ignore */ }
+  }
+
+  /* ============================================================
+   * Selector de símbolos
+   * ============================================================ */
+  function openSymbolPicker() {
+    if (pickerOpen) return;
+    pickerOpen = true;
+
+    const input = el('input', {
+      class: 'input',
+      type: 'search',
+      placeholder: 'Busca por símbolo o nombre: BTC, Apple, S&P 500, EUR/USD…',
+      attrs: { autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Buscar símbolo' }
+    });
+    const cats = el('div', { class: 'sym-cats' });
+    const results = el('div', { class: 'sym-results', attrs: { role: 'listbox' } });
+    const footer = el('div', { class: 'hint', style: { marginTop: '10px' } },
+      'Enter para abrir · ↑↓ para moverse · Esc para cerrar. Los símbolos cripto se obtienen de Binance; acciones e índices requieren proveedor configurado (o datos demo).'
+    );
+    const body = el('div', {}, el('div', { class: 'sym-search-box' }, input, cats), results, footer);
+
+    const api = U.modal({
+      title: 'Buscar símbolo',
+      body: body,
+      width: '640px',
+      onClose: function () { pickerOpen = false; }
+    });
+    const catsList = [{ id: 'all', label: 'Todo' }].concat(TYPE_ORDER.map(function (t) { return { id: t, label: TYPE_LABEL[t] }; }));
+    let activeCat = 'all';
+    let items = [];
+    let focusIdx = -1;
+
+    function renderCats() {
+      U.clear(cats);
+      catsList.forEach(function (c) {
+        cats.appendChild(el('button', {
+          class: 'sym-cat' + (activeCat === c.id ? ' active' : ''),
+          onclick: function () { activeCat = c.id; renderCats(); update(); input.focus(); }
+        }, c.label));
+      });
+    }
+
+    function update() {
+      const q = input.value.trim();
+      let list = [];
+      try {
+        list = searchSymbols(q, 60) || [];
+      } catch (_) { list = []; }
+      if (activeCat !== 'all') list = list.filter(function (s) { return s.type === activeCat; });
+      list = list.slice(0, 40);
+
+      U.clear(results);
+      items = [];
+
+      if (q && !list.length) {
+        const customId = q.toUpperCase().replace(/\s+/g, '');
+        const custom = el('div', { class: 'sym-item', role: 'option', tabindex: 0 },
+          el('div', {},
+            el('div', { class: 'si-id', text: 'Usar «' + customId + '»' }),
+            el('div', { class: 'si-name', text: 'Símbolo personalizado (se buscará como par de Binance)' })
+          ),
+          el('div', { class: 'si-meta' }, el('span', { class: 'badge info', text: 'Crear' }))
+        );
+        custom.addEventListener('click', function () { choose(customId); });
+        results.appendChild(custom);
+        items.push(custom);
+      }
+
+      list.forEach(function (spec) {
+        const item = el('div', { class: 'sym-item', role: 'option', tabindex: 0, dataset: { id: spec.id } },
+          el('div', { style: { minWidth: 0 } },
+            el('div', { class: 'si-id', html: highlight(spec.label || spec.id, q) }),
+            el('div', { class: 'si-name', html: highlight((spec.name || '') + ' · ' + (spec.exchange || ''), q) })
+          ),
+          el('div', { class: 'si-meta' },
+            el('span', { class: 'badge muted', text: TYPE_LABEL[spec.type] || spec.type || '' }),
+            el('span', { class: 'si-price', text: quotes[spec.id] ? U.fmt.price(quotes[spec.id].price) : '' })
+          )
+        );
+        item.addEventListener('click', function () { choose(spec.id); });
+        results.appendChild(item);
+        items.push(item);
+      });
+
+      if (!items.length) {
+        results.appendChild(el('div', { class: 'sym-empty' },
+          el('b', { text: 'Sin resultados' }),
+          el('div', { text: 'Prueba con otro nombre o escribe un par de Binance, por ejemplo PEPEUSDT.' })
+        ));
+      }
+      focusIdx = -1;
+    }
+
+    function moveFocus(delta) {
+      if (!items.length) return;
+      focusIdx = (focusIdx + delta + items.length) % items.length;
+      items.forEach(function (it, i) { it.classList.toggle('focused', i === focusIdx); });
+      const target = items[focusIdx];
+      if (target && target.scrollIntoView) target.scrollIntoView({ block: 'nearest' });
+    }
+
+    function choose(id) {
+      if (!id) return;
+      addWatch(id);
+      setSymbol(id);
+      pickerOpen = false;
+      api.close();
+      U.toast('Símbolo cambiado a ' + (specFor(id).label || id), 'success', 2200);
+    }
+
+    input.addEventListener('input', U.debounce(update, 120));
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); moveFocus(1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); moveFocus(-1); }
+      else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (focusIdx >= 0 && items[focusIdx]) {
+          const id = items[focusIdx].dataset.id;
+          if (id) choose(id);
+          else items[focusIdx].click();
+        } else if (items.length) {
+          const first = items[0];
+          const id = first.dataset.id;
+          if (id) choose(id); else first.click();
+        }
+      }
+    });
+
+    renderCats();
+    update();
+    setTimeout(function () { input.focus(); }, 60);
+  }
+
+  function highlight(text, q) {
+    const safe = U.esc(text || '');
+    if (!q) return safe;
+    try {
+      return safe.replace(new RegExp('(' + U.escapeRegex(U.esc(q)) + ')', 'ig'), '<mark>$1</mark>');
+    } catch (_) { return safe; }
+  }
+
+  /* ============================================================
+   * Pestañas / paneles
+   * ============================================================ */
+  function openTab(tabId) {
+    state.tab = tabId;
+    saveState();
+    U.$$('#rightTabs .tab').forEach(function (t) {
+      const on = t.dataset.tab === tabId;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    U.$$('#tabBody .tab-pane').forEach(function (p) {
+      p.classList.toggle('active', p.dataset.pane === tabId);
+    });
+    if (tabId === 'settings' && !settingsRendered) {
+      renderSettings();
+      settingsRendered = true;
+    }
+    if (tabId === 'ai' && IV.AI && IV.AI.refresh) {
+      try { IV.AI.refresh(); } catch (_) { /* ignore */ }
+    }
+    if (tabId === 'alerts' && IV.Alerts && IV.Alerts.refresh) {
+      try { IV.Alerts.refresh(); } catch (_) { /* ignore */ }
+    }
+    if (tabId === 'portfolio' && IV.Portfolio && IV.Portfolio.refresh) {
+      try { IV.Portfolio.refresh(); } catch (_) { /* ignore */ }
+    }
+    if (tabId === 'notes' && IV.Notes && IV.Notes.refresh) {
+      try { IV.Notes.refresh(); } catch (_) { /* ignore */ }
+    }
+  }
+
+  function applyCollapsed() {
+    const app = U.$('#app');
+    if (!app) return;
+    app.classList.toggle('left-collapsed', !!state.collapsed.left);
+    app.classList.toggle('right-collapsed', !!state.collapsed.right);
+    setTimeout(function () { if (chart && chart.resize) chart.resize(); }, 30);
+  }
+
+  function toggleCollapse(side) {
+    state.collapsed[side] = !state.collapsed[side];
+    saveState();
+    applyCollapsed();
+  }
+
+  /* ============================================================
+   * Perfiles de usuario y archivos .json
+   * ============================================================ */
+  function updateProfileChip() {
+    const prof = U.profiles.active();
+    const initials = U.$('#profileInitials');
+    const name = U.$('#profileName');
+    const chip = U.$('#btnProfile');
+    if (initials) {
+      initials.textContent = U.profiles.initials(prof.name);
+      initials.style.background = prof.color || 'var(--accent)';
+    }
+    if (name) name.textContent = prof.name;
+    if (chip) {
+      chip.title = 'Perfil: ' + prof.name + ' · cambiar, guardar o abrir .json';
+      chip.dataset.profile = prof.id;
+    }
+  }
+
+  function activateProfile(prof) {
+    if (!prof || prof.id === U.profiles.activeId()) return;
+    if (U.profiles.switchTo(prof.id)) {
+      U.toast('Cargando perfil «' + prof.name + '»…', 'info', 1500);
+      setTimeout(function () { location.reload(); }, 300);
+    }
+  }
+
+  function openProfiles() {
+    const body = el('div', {});
+    let includeSecrets = false;
+
+    function build() {
+      U.clear(body);
+      body.appendChild(el('p', {
+        class: 'hint',
+        style: { margin: '0 0 10px' },
+        text: 'Cada perfil guarda sus propios dibujos, comentarios, cartera, alertas y ajustes en este navegador. Ningún dato se sube a internet ni se comparte entre usuarios.'
+      }));
+
+      const activeId = U.profiles.activeId();
+      const list = el('div', { class: 'prof-list' });
+      U.profiles.list().forEach(function (p) {
+        const isActive = p.id === activeId;
+        list.appendChild(el('div', { class: 'prof-row' + (isActive ? ' active' : '') },
+          el('span', {
+            class: 'prof-avatar',
+            style: { background: p.color || 'var(--accent)' },
+            text: U.profiles.initials(p.name)
+          }),
+          el('div', { class: 'prof-main' },
+            el('div', { class: 'prof-name', text: p.name }),
+            el('div', { class: 'prof-sub', text: isActive ? 'Perfil activo' : 'Guardado en este navegador' })
+          ),
+          el('div', { class: 'prof-actions' },
+            isActive ? el('span', { class: 'badge up', text: 'Activo' }) : el('button', {
+              class: 'btn ghost sm',
+              onclick: function () { activateProfile(p); }
+            }, 'Usar'),
+            el('button', {
+              class: 'btn ghost sm', title: 'Renombrar perfil',
+              onclick: function () {
+                U.prompt('Nombre del perfil', p.name, { hint: 'Se usa para firmar tus comentarios en el gráfico.' }).then(function (v) {
+                  if (v == null) return;
+                  if (U.profiles.rename(p.id, v)) {
+                    updateProfileChip();
+                    build();
+                    U.toast('Perfil renombrado.', 'success');
+                  }
+                });
+              }
+            }, 'Renombrar'),
+            U.profiles.list().length > 1 ? el('button', {
+              class: 'btn ghost sm', title: 'Eliminar perfil',
+              onclick: function () {
+                const wasActive = p.id === U.profiles.activeId();
+                U.confirm('Se borrarán los dibujos, comentarios, cartera y alertas del perfil «' + p.name + '». Esta acción no se puede deshacer.', {
+                  title: 'Eliminar perfil', okLabel: 'Eliminar', danger: true
+                }).then(function (ok) {
+                  if (!ok) return;
+                  if (!U.profiles.remove(p.id)) return;
+                  if (wasActive) { location.reload(); return; }
+                  updateProfileChip();
+                  build();
+                  U.toast('Perfil eliminado.', 'success');
+                });
+              }
+            }, 'Eliminar') : null
+          )
+        ));
+      });
+      body.appendChild(list);
+
+      const nameInput = el('input', {
+        class: 'input', type: 'text', placeholder: 'Nombre del nuevo perfil (p. ej. Ana)',
+        onkeydown: function (e) { if (e.key === 'Enter') createProfile(); }
+      });
+      function createProfile() {
+        const v = nameInput.value.trim();
+        if (!v) { U.toast('Escribe un nombre para el perfil.', 'warn'); return; }
+        const created = U.profiles.create(v);
+        if (!created) { U.toast('No se pudo crear el perfil.', 'error'); return; }
+        U.profiles.switchTo(created.id);
+        U.toast('Perfil «' + created.name + '» creado.', 'success', 1500);
+        setTimeout(function () { location.reload(); }, 350);
+      }
+      body.appendChild(el('div', { class: 'prof-new' },
+        nameInput,
+        el('button', { class: 'btn primary sm', onclick: createProfile }, 'Crear perfil')
+      ));
+
+      body.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Copia de seguridad en .json'));
+      body.appendChild(el('p', {
+        class: 'hint',
+        style: { margin: '0 0 8px' },
+        text: 'Guarda tu perfil en un archivo para cambiar de navegador/equipo, o ábrelo para restaurar tus marcas y comentarios.'
+      }));
+      const secretSwitch = el('label', { class: 'switch', style: { marginBottom: '10px' } },
+        el('input', {
+          type: 'checkbox',
+          onchange: function (e) { includeSecrets = e.target.checked; }
+        }),
+        el('span', { class: 'track' }),
+        el('span', { text: 'Incluir claves de API en el archivo (no recomendado)' })
+      );
+      body.appendChild(secretSwitch);
+      body.appendChild(el('div', { class: 'row wrap' },
+        el('button', { class: 'btn ghost sm', onclick: function () { saveProfileJson(includeSecrets); } }, 'Guardar mi perfil (.json)'),
+        el('button', { class: 'btn ghost sm', onclick: openImportJson }, 'Abrir un .json…')
+      ));
+      body.appendChild(el('p', {
+        class: 'hint',
+        style: { marginTop: '10px' },
+        text: 'Consejo: en otro navegador, crea un perfil y usa «Abrir un .json…» para traer tus datos. Los dibujos se firman con el nombre del perfil.'
+      }));
+    }
+
+    build();
+    return U.modal({ title: 'Perfiles de usuario', body: body, width: '580px' });
+  }
+
+  function saveProfileJson(includeSecrets) {
+    let payload;
+    try {
+      payload = U.profiles.exportData({ includeSecrets: !!includeSecrets });
+    } catch (e) {
+      U.toast('No se pudo preparar el archivo.', 'error');
+      return false;
+    }
+    const info = U.profiles.summarize(payload);
+    const slug = (payload.profile.name || 'perfil').toLowerCase()
+      .normalize ? (payload.profile.name || 'perfil').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') : 'perfil';
+    const stamp = new Date().toISOString().slice(0, 10);
+    U.download('invertrack_' + (slug || 'perfil') + '_' + stamp + '.json', JSON.stringify(payload, null, 2));
+    if (info) {
+      U.toast('Guardado: ' + info.summary.symbols + ' símbolos con dibujos · ' +
+        info.summary.comments + ' comentarios · ' + info.summary.positions + ' posiciones · ' +
+        info.summary.alerts + ' alertas.', 'success', 6000);
+    }
+    return true;
+  }
+
+  function openImportJson() {
+    U.pickFile('.json,application/json').then(function (file) {
+      if (!file) return;
+      const payload = U.safeJson(file.text, null);
+      if (!payload) { U.toast('El archivo no es un JSON válido.', 'error'); return; }
+      showImportPreview(payload, file.name);
+    });
+  }
+
+  function showImportPreview(payload, filename) {
+    const info = U.profiles.summarize(payload);
+    if (!info) { U.toast('El archivo no es un perfil de InverTrack válido.', 'error'); return null; }
+    const active = U.profiles.active();
+    let mode = 'new';
+    const nameInput = el('input', { class: 'input', type: 'text', value: info.name });
+
+    function choice(value, title, desc) {
+      const radio = el('input', {
+        type: 'radio', name: 'importMode', checked: value === mode,
+        onchange: function () { mode = value; }
+      });
+      return el('label', { class: 'choice' }, radio,
+        el('span', { class: 'choice-text' },
+          el('b', { text: title }),
+          el('small', { text: desc })
+        )
+      );
+    }
+
+    const body = el('div', {},
+      el('div', { class: 'kv' }, el('span', { text: 'Archivo' }), el('b', { text: filename || '—' })),
+      el('div', { class: 'kv' }, el('span', { text: 'Perfil del archivo' }), el('b', { text: info.name })),
+      el('div', { class: 'kv' }, el('span', { text: 'Contenido' }),
+        el('b', {
+          text: info.summary.symbols + ' símbolos · ' + info.summary.comments + ' comentarios · ' +
+            info.summary.positions + ' posiciones · ' + info.summary.alerts + ' alertas'
+        })
+      ),
+      el('div', { class: 'divider' }),
+      el('div', { class: 'field' },
+        el('label', { text: '¿Qué hago con estos datos?' }),
+        el('div', { class: 'choice-list' },
+          choice('new', 'Crear un perfil nuevo', 'Recomendado. No toca tu perfil actual («' + active.name + '»).'),
+          choice('replace', 'Reemplazar este perfil', 'Borra los dibujos, comentarios, cartera y alertas actuales de «' + active.name + '».')
+        )
+      ),
+      el('div', { class: 'field' },
+        el('label', { text: 'Nombre del perfil' }),
+        nameInput
+      )
+    );
+
+    let importing = false;
+    U.modal({
+      title: 'Abrir perfil desde .json',
+      body: body,
+      width: '580px',
+      actions: [
+        { label: 'Cancelar', kind: 'ghost' },
+        {
+          label: 'Importar', kind: 'primary', onClick: function () {
+            if (importing) return false;
+            const name = nameInput.value.trim() || info.name;
+            if (mode === 'replace') {
+              importing = true;
+              U.confirm('Se reemplazarán los datos actuales de «' + active.name + '». ¿Continuar?', {
+                title: 'Confirmar reemplazo', okLabel: 'Reemplazar', danger: true
+              }).then(function (ok) {
+                if (!ok) { importing = false; return; }
+                const res = U.profiles.importData(payload, { mode: 'replace' });
+                if (!res.ok) { importing = false; U.toast(res.error || 'No se pudo importar.', 'error'); return; }
+                U.toast('Datos importados (' + res.count + '). Recargando…', 'success', 2500);
+                setTimeout(function () { location.reload(); }, 800);
+              });
+              return false;
+            }
+            const res = U.profiles.importData(payload, { mode: 'new', name: name });
+            if (!res.ok) { U.toast(res.error || 'No se pudo importar.', 'error'); return false; }
+            U.toast('Perfil «' + res.name + '» creado con ' + res.count + ' bloques de datos. Recargando…', 'success', 2500);
+            setTimeout(function () { location.reload(); }, 800);
+            return false;
+          }
+        }
+      ]
+    });
+    return info;
+  }
+
+  /* ============================================================
+   * Ajustes
+   * ============================================================ */
+  function renderSettings() {
+    const host = U.$('#tab-settings');
+    if (!host) return;
+    U.clear(host);
+    settingsRendered = true;
+
+    const mk = state.settings.market;
+    const ai = state.settings.ai;
+
+    /* Apariencia */
+    const themeField = field('Tema de la interfaz', el('select', {
+      class: 'select',
+      onchange: function (e) { state.settings.theme = e.target.value; saveState(); applyTheme(); }
+    },
+      el('option', { value: 'dark', selected: state.settings.theme === 'dark' }, 'Oscuro (tipo TradingView)'),
+      el('option', { value: 'light', selected: state.settings.theme === 'light' }, 'Claro')
+    ));
+
+    /* Mercado */
+    const cryptoHostField = field('Servidor de Binance', el('select', {
+      class: 'select',
+      onchange: function (e) { updateMarket({ cryptoHost: e.target.value }); }
+    },
+      opt('api.binance.com', mk.cryptoHost, 'api.binance.com (global)'),
+      opt('data-api.binance.vision', mk.cryptoHost, 'data-api.binance.vision (solo datos)'),
+      opt('api.binance.us', mk.cryptoHost, 'api.binance.us (EE. UU.)')
+    ), 'Si Binance no responde en tu país, prueba otro servidor.');
+
+    const providerField = field('Proveedor para acciones, índices y divisas', el('select', {
+      class: 'select',
+      onchange: function (e) { updateMarket({ stockProvider: e.target.value }); }
+    },
+      opt('auto', mk.stockProvider, 'Automático (clave Twelve Data, luego Yahoo, luego demo)'),
+      opt('twelvedata', mk.stockProvider, 'Twelve Data (requiere clave gratuita)'),
+      opt('yahoo', mk.stockProvider, 'Yahoo Finance (vía proxy CORS)'),
+      opt('demo', mk.stockProvider, 'Solo datos demo')
+    ), 'Las criptomonedas usan Binance y no necesitan clave.');
+
+    const twelveField = field('Clave de Twelve Data (opcional)', el('input', {
+      class: 'input', type: 'text', placeholder: 'Introduce tu API key…', value: mk.twelveKey || '',
+      onchange: function (e) { updateMarket({ twelveKey: e.target.value.trim() }); }
+    }), 'Gratis en twelvedata.com · permite acciones, índices, divisas y fundamentales.');
+
+    const cgField = field('Clave demo de CoinGecko (opcional)', el('input', {
+      class: 'input', type: 'text', placeholder: 'Opcional, evita límites de peticiones', value: mk.coingeckoKey || '',
+      onchange: function (e) { updateMarket({ coingeckoKey: e.target.value.trim() }); }
+    }));
+
+    const proxyField = field('Proxies CORS para Yahoo (uno por línea)', el('textarea', {
+      class: 'textarea', rows: 2,
+      onchange: function (e) {
+        const list = e.target.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+        updateMarket({ corsProxies: list });
+      }
+    }, (mk.corsProxies || []).join('\n')), 'Usa {url} como marcador de la URL codificada. Solo necesario para Yahoo.');
+
+    const demoField = el('label', { class: 'switch' },
+      el('input', {
+        type: 'checkbox', checked: !!mk.demo,
+        onchange: function (e) { updateMarket({ demo: e.target.checked }); }
+      }),
+      el('span', { class: 'track' }),
+      el('span', { text: 'Usar datos demo si un proveedor falla (recomendado)' })
+    );
+
+    const pollField = field('Frecuencia de actualización (segundos)', el('input', {
+      class: 'input', type: 'number', min: 5, max: 300, value: mk.pollSec || 20,
+      onchange: function (e) { updateMarket({ pollSec: Math.max(5, Math.min(300, parseInt(e.target.value, 10) || 20)) }); }
+    }), 'Aplica a acciones e índices (las cripto usan WebSocket).');
+
+    const testRow = el('div', { class: 'row' },
+      el('button', { class: 'btn ghost sm', onclick: testData }, 'Probar datos de cripto'),
+      el('button', { class: 'btn ghost sm', onclick: testStocks }, 'Probar acciones/índices')
+    );
+
+    /* IA */
+    const aiProviderField = field('Proveedor de IA', el('select', {
+      class: 'select',
+      onchange: function (e) { setAiProvider(e.target.value); }
+    }, AI_PROVIDERS.map(function (p) {
+      return el('option', { value: p.id, selected: ai.provider === p.id }, p.label);
+    })), 'Sin proveedor, la pestaña IA usa un motor local de análisis (sin internet).');
+
+    const aiBaseField = field('URL base de la API', el('input', {
+      class: 'input', type: 'text', placeholder: 'https://…', value: ai.baseUrl || '',
+      onchange: function (e) { updateSettings({ ai: { baseUrl: e.target.value.trim() } }); }
+    }));
+
+    const aiModelField = field('Modelo', el('input', {
+      class: 'input', type: 'text', placeholder: 'gpt-4o-mini, deepseek-chat, gemini-2.0-flash…', value: ai.model || '',
+      onchange: function (e) { updateSettings({ ai: { model: e.target.value.trim() } }); }
+    }));
+
+    const aiKeyField = field('Clave de API', el('input', {
+      class: 'input', type: 'password', placeholder: 'Se guarda solo en este navegador', value: ai.apiKey || '',
+      onchange: function (e) { updateSettings({ ai: { apiKey: e.target.value.trim() } }); }
+    }), 'La clave se guarda en localStorage de tu navegador. No se envía a ningún servidor de InverTrack.');
+
+    const aiTempField = field('Creatividad (temperature)', el('input', {
+      class: 'input', type: 'number', min: 0, max: 1, step: 0.1, value: ai.temperature,
+      onchange: function (e) { updateSettings({ ai: { temperature: Math.max(0, Math.min(1, parseFloat(e.target.value) || 0.4)) } }); }
+    }));
+
+    /* Notificaciones */
+    const alertCfg = state.settings.alerts || { sound: true, notify: true };
+    const soundField = el('label', { class: 'switch' },
+      el('input', {
+        type: 'checkbox', checked: !!alertCfg.sound,
+        onchange: function (e) {
+          updateSettings({ alerts: { sound: e.target.checked } });
+          if (e.target.checked) U.sound('ok');
+        }
+      }),
+      el('span', { class: 'track' }),
+      el('span', { text: 'Sonido al dispararse una alerta' })
+    );
+    const notifyField = el('label', { class: 'switch' },
+      el('input', {
+        type: 'checkbox', checked: !!alertCfg.notify,
+        onchange: function (e) {
+          updateSettings({ alerts: { notify: e.target.checked } });
+          if (e.target.checked) U.requestNotifyPermission();
+        }
+      }),
+      el('span', { class: 'track' }),
+      el('span', { text: 'Notificaciones del navegador' })
+    );
+
+    /* Datos */
+    const activeProfile = U.profiles.active();
+    const dataSection = el('div', { class: 'col' },
+      el('div', { class: 'row wrap' },
+        el('button', { class: 'btn ghost sm', onclick: function () { saveProfileJson(false); } }, 'Guardar mi perfil (.json)'),
+        el('button', { class: 'btn ghost sm', onclick: openImportJson }, 'Abrir un .json…'),
+        el('button', { class: 'btn ghost sm', onclick: openProfiles }, 'Gestionar perfiles'),
+        el('button', { class: 'btn ghost sm', onclick: clearDrawings }, 'Borrar dibujos'),
+        el('button', { class: 'btn danger sm', onclick: resetApp }, 'Borrar datos de este perfil')
+      ),
+      el('div', { class: 'hint', text: 'Perfil activo: «' + activeProfile.name + '». Cada perfil guarda sus propios dibujos, comentarios, cartera y alertas en este navegador; guarda un .json para llevarlos a otro navegador o equipo.' })
+    );
+
+    host.appendChild(el('div', { class: 'section-title' }, 'Apariencia'));
+    host.appendChild(themeField);
+
+    host.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Datos de mercado'));
+    host.appendChild(cryptoHostField);
+    host.appendChild(providerField);
+    host.appendChild(twelveField);
+    host.appendChild(cgField);
+    host.appendChild(proxyField);
+    host.appendChild(pollField);
+    host.appendChild(el('div', { class: 'field' }, demoField));
+    host.appendChild(testRow);
+
+    host.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Inteligencia artificial'));
+    host.appendChild(aiProviderField);
+    host.appendChild(aiBaseField);
+    host.appendChild(aiModelField);
+    host.appendChild(aiKeyField);
+    host.appendChild(aiTempField);
+    host.appendChild(el('div', { class: 'hint', text: 'Consejo: OpenRouter ofrece modelos gratuitos; DeepSeek y OpenAI también sirven. Si la API bloquea peticiones desde el navegador, usa un proxy propio o un proveedor con CORS habilitado.' }));
+
+    host.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Alertas y notificaciones'));
+    host.appendChild(el('div', { class: 'col' }, soundField, notifyField));
+
+    host.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Mis datos'));
+    host.appendChild(dataSection);
+
+    host.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Acerca de'));
+    host.appendChild(el('div', { class: 'card' }, el('div', { class: 'card-body' },
+      el('div', { class: 'kv' }, el('span', { text: 'Versión' }), el('b', { text: 'InverTrack ' + (IV.VERSION || '1.0.0') })),
+      el('div', { class: 'kv' }, el('span', { text: 'Cripto' }), el('b', { text: 'Binance REST + WebSocket' })),
+      el('div', { class: 'kv' }, el('span', { text: 'Acciones e índices' }), el('b', { text: 'Twelve Data / Yahoo / demo' })),
+      el('div', { class: 'kv' }, el('span', { text: 'Fundamentales cripto' }), el('b', { text: 'CoinGecko' })),
+      el('div', { class: 'kv' }, el('span', { text: 'Datos y ajustes' }), el('b', { text: 'Solo en tu navegador' })),
+      el('div', { class: 'hint', style: { marginTop: '8px' } },
+        'InverTrack es una herramienta educativa de análisis. No constituye asesoría financiera ni recomendación de inversión. '
+      )
+    )));
+  }
+
+  function opt(value, current, label) {
+    return el('option', { value: value, selected: current === value }, label);
+  }
+
+  function field(label, control, hint) {
+    const f = el('div', { class: 'field' }, el('label', { text: label }), control);
+    if (hint) f.appendChild(el('div', { class: 'hint', text: hint }));
+    return f;
+  }
+
+  function setAiProvider(provider) {
+    const preset = AI_PROVIDERS.filter(function (p) { return p.id === provider; })[0] || AI_PROVIDERS[0];
+    state.settings.ai.provider = provider;
+    if (preset.baseUrl) state.settings.ai.baseUrl = preset.baseUrl;
+    if (preset.model) state.settings.ai.model = preset.model;
+    if (provider === 'none') {
+      state.settings.ai.baseUrl = '';
+      state.settings.ai.model = '';
+    }
+    saveState();
+    U.bus.emit('app:settings', { settings: state.settings });
+    renderSettings();
+    U.toast(provider === 'none' ? 'IA local activada.' : 'Proveedor IA: ' + preset.label, 'info');
+  }
+
+  function updateMarket(patch) {
+    updateSettings({ market: patch });
+    try { IV.Market.init(state.settings.market); } catch (e) { console.error('[market.init]', e); }
+    loadSymbol({ force: true, keepView: false });
+  }
+
+  function testData() {
+    U.toast('Probando datos de cripto…', 'info');
+    IV.Market.candles('BTCUSDT', '1h', { force: true, limit: 60 }).then(function (r) {
+      if (r && r.candles && r.candles.length && !r.demo) U.toast('Binance OK: ' + r.candles.length + ' velas de BTC/USDT (' + r.source + ').', 'success', 5000);
+      else if (r && r.candles && r.candles.length) U.toast('Sin conexión real: se están usando datos demo.' + (r.error ? ' (' + r.error + ')' : ''), 'warn', 6000);
+      else U.toast('No se pudieron obtener velas. Revisa tu conexión o prueba otro servidor.', 'error', 6000);
+    });
+  }
+
+  function testStocks() {
+    U.toast('Probando acciones (AAPL)…', 'info');
+    IV.Market.candles('AAPL', '1d', { force: true, limit: 60 }).then(function (r) {
+      if (r && r.candles && r.candles.length && !r.demo) U.toast('Acciones OK: ' + r.source + ' · ' + r.candles.length + ' velas de AAPL.', 'success', 5000);
+      else if (r && r.candles && r.candles.length) U.toast('Acciones en modo demo. Configura una clave de Twelve Data para datos reales.', 'warn', 6000);
+      else U.toast('No se pudieron obtener datos de acciones.', 'error', 5000);
+    });
+  }
+
+  function exportAll() {
+    return saveProfileJson(false);
+  }
+
+  function importAll() {
+    openImportJson();
+  }
+
+  function clearDrawings() {
+    U.confirm('¿Eliminar todos los dibujos de todos los símbolos? Esta acción no se puede deshacer.', {
+      title: 'Borrar dibujos', okLabel: 'Borrar', danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      U.storage.rawKeys().forEach(function (k) {
+        if (k.indexOf('drawings.') === 0) U.storage.remove(k);
+      });
+      if (IV.Drawings && IV.Drawings.setSymbol) {
+        try { IV.Drawings.setSymbol(state.symbolId); } catch (_) { /* ignore */ }
+      }
+      U.toast('Dibujos eliminados.', 'success');
+    });
+  }
+
+  function resetApp() {
+    const prof = U.profiles.active();
+    U.confirm('Se borrarán TODOS los datos del perfil «' + prof.name + '» (dibujos, comentarios, cartera, alertas y ajustes). Los demás perfiles no se tocan. ¿Continuar?', {
+      title: 'Borrar datos del perfil', okLabel: 'Borrar datos', danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      U.storage.clearAll();
+      location.reload();
+    });
+  }
+
+  /* ============================================================
+   * Captura del gráfico / ayuda
+   * ============================================================ */
+  function snapshotChart() {
+    if (!chart) return;
+    try {
+      let url = null;
+      if (typeof chart.snapshot === 'function') url = chart.snapshot();
+      else if (chart.layers && chart.layers.price) url = chart.layers.price.toDataURL('image/png');
+      if (!url) { U.toast('No se pudo generar la captura.', 'error'); return; }
+      const blob = dataURLtoBlob(url);
+      const name = 'invertrack_' + state.symbolId.replace(/[^A-Za-z0-9]/g, '') + '_' + state.interval + '.png';
+      if (blob) U.download(name, blob, 'image/png');
+      else U.toast('No se pudo generar la captura.', 'error');
+    } catch (e) {
+      console.error('[snapshot]', e);
+      U.toast('No se pudo generar la captura.', 'error');
+    }
+  }
+
+  function dataURLtoBlob(dataurl) {
+    try {
+      const parts = String(dataurl).split(',');
+      const mime = (parts[0].match(/:(.*?);/) || [])[1] || 'image/png';
+      const bin = atob(parts[1]);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr], { type: mime });
+    } catch (_) { return null; }
+  }
+
+  function showHelp() {
+    const rows = [
+      ['Ctrl + K', 'Buscar símbolo'],
+      ['Ctrl + Alt + A', 'Crear alerta'],
+      ['Ctrl + Shift + S', 'Guardar mi perfil en .json'],
+      ['Ctrl + Shift + O', 'Abrir un perfil desde .json'],
+      ['C', 'Comentario en el gráfico'],
+      ['V / T / R / H / J', 'Cursor · Tendencia · Rayo · Horizontal · Vertical'],
+      ['B / F / X / A / M / P', 'Rectángulo · Fibonacci · Texto · Flecha · Medir · Posición'],
+      ['Supr', 'Eliminar el dibujo seleccionado'],
+      ['Esc', 'Cancelar / cerrar menús'],
+      ['Rueda', 'Zoom del gráfico'],
+      ['Arrastrar', 'Desplazar el gráfico'],
+      ['Doble clic', 'Reiniciar la vista']
+    ];
+    U.modal({
+      title: 'Atajos de teclado',
+      body: el('div', { class: 'col' }, rows.map(function (r) {
+        return el('div', { class: 'row between' },
+          el('span', { class: 'small muted', text: r[1] }),
+          el('span', { class: 'kbd', text: r[0] })
+        );
+      }).concat([
+        el('div', { class: 'divider' }),
+        el('div', { class: 'hint', text: 'Consejo: los dibujos se guardan automáticamente por símbolo. Las alertas se pueden activar mientras navegas por otras pestañas del navegador.' })
+      ])),
+      actions: [{ label: 'Cerrar', kind: 'primary' }]
+    });
+  }
+
+  /* ============================================================
+   * Bind UI
+   * ============================================================ */
+  function bindUI() {
+    const on = function (sel, evt, fn) {
+      const node = U.$(sel);
+      if (node) node.addEventListener(evt, fn);
+      return node;
+    };
+
+    on('#btnSymbolPicker', 'click', function (e) { e.stopPropagation(); openSymbolPicker(); });
+    on('#btnAddSymbol', 'click', function (e) { e.stopPropagation(); openSymbolPicker(); });
+    on('#btnProfile', 'click', function (e) { e.stopPropagation(); openProfiles(); });
+    on('#btnNewAlert', 'click', function () {
+      openTab('alerts');
+      if (IV.Alerts && IV.Alerts.openCreate) {
+        try { IV.Alerts.openCreate({ symbolId: state.symbolId }); } catch (e) { console.error(e); }
+      }
+    });
+    on('#btnAI', 'click', function () { openTab('ai'); });
+    on('#btnTheme', 'click', toggleTheme);
+    on('#btnHelp', 'click', showHelp);
+    on('#btnFit', 'click', function () { if (chart && chart.fitContent) chart.fitContent(); });
+    on('#btnSnapshot', 'click', snapshotChart);
+    on('#btnCollapseLeft', 'click', function () { toggleCollapse('left'); });
+    on('#btnCollapseRight', 'click', function () { toggleCollapse('right'); });
+    on('#btnIndicators', 'click', function (e) { e.stopPropagation(); toggleDropdown('#indDropdown'); });
+    on('#btnPane', 'click', function (e) { e.stopPropagation(); toggleDropdown('#paneDropdown'); });
+
+    U.$$('#rightTabs .tab').forEach(function (t) {
+      t.addEventListener('click', function () { openTab(t.dataset.tab); });
+    });
+
+    document.addEventListener('click', function (e) {
+      if (!e.target.closest || !e.target.closest('.dropdown')) closeDropdowns();
+    });
+
+    document.addEventListener('keydown', onGlobalKey);
+    window.addEventListener('resize', U.debounce(function () {
+      if (chart && chart.resize) chart.resize();
+    }, 120));
+
+    window.addEventListener('error', function (e) {
+      if (!ivBooted) return;
+      const msg = e && e.message ? String(e.message) : 'Error desconocido';
+      if (Date.now() - lastErrToast < 4000) return;
+      lastErrToast = Date.now();
+      U.log('window error', msg);
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      U.log('unhandled rejection', e && e.reason);
+    });
+
+    if (IV.Drawings && IV.Drawings.onChange) {
+      IV.Drawings.onChange(function () {
+        renderStylebar(IV.Drawings.getSelected ? IV.Drawings.getSelected() : null);
+      });
+    }
+
+    // sincroniza estado de pestaña inicial
+    updateProfileChip();
+    openTab(state.tab || 'ai');
+    updateIntervalButtons();
+    updateConnection();
+    U.$('#stHint') && (U.$('#stHint').textContent = 'Rueda: zoom · Arrastrar: desplazar · Doble clic: reiniciar');
+  }
+
+  function toggleDropdown(sel) {
+    const dd = U.$(sel);
+    if (!dd) return;
+    const open = dd.classList.contains('open');
+    closeDropdowns();
+    if (!open) dd.classList.add('open');
+  }
+
+  function closeDropdowns() {
+    U.$$('.dropdown.open').forEach(function (d) { d.classList.remove('open'); });
+  }
+
+  function isTypingTarget(target) {
+    if (!target) return false;
+    const tag = (target.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
+  }
+
+  function onGlobalKey(e) {
+    if (e.defaultPrevented) return;
+    const typing = isTypingTarget(e.target);
+    const key = e.key;
+
+    if ((e.ctrlKey || e.metaKey) && (key === 'k' || key === 'K')) {
+      e.preventDefault();
+      openSymbolPicker();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && (key === 's' || key === 'S')) {
+      e.preventDefault();
+      saveProfileJson(false);
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && (key === 'o' || key === 'O')) {
+      e.preventDefault();
+      openImportJson();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.altKey && (key === 'a' || key === 'A')) {
+      e.preventDefault();
+      openTab('alerts');
+      if (IV.Alerts && IV.Alerts.openCreate) {
+        try { IV.Alerts.openCreate({ symbolId: state.symbolId }); } catch (_) { /* ignore */ }
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      closeDropdowns();
+      return;
+    }
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+
+    const tools = (IV.Drawings && IV.Drawings.tools) || [];
+    const tool = tools.filter(function (t) { return t.key && String(t.key).toLowerCase() === String(key).toLowerCase(); })[0];
+    if (tool && IV.Drawings && IV.Drawings.setTool) {
+      e.preventDefault();
+      selectTool(tool.id);
+      return;
+    }
+    if (key === 'Delete' || key === 'Backspace') {
+      if (IV.Drawings && IV.Drawings.getSelected && IV.Drawings.getSelected()) {
+        e.preventDefault();
+        try { IV.Drawings.deleteSelected(); } catch (_) { /* ignore */ }
+      }
+    }
+  }
+
+  /* ============================================================
+   * API pública
+   * ============================================================ */
+  IV.App = {
+    init: function () { U.domReady(init); },
+    initNow: init,
+    state: function () { return state; },
+    setSymbol: setSymbol,
+    setInterval: setInterval_,
+    openTab: openTab,
+    openSymbolPicker: openSymbolPicker,
+    getChart: function () { return chart; },
+    getContext: function () { return ctx; },
+    reload: function () { return loadSymbol({ force: true, keepView: true }); },
+    /* Perfiles y archivos .json (también usado por el arnés de verificación) */
+    openProfiles: openProfiles,
+    updateProfileChip: updateProfileChip,
+    saveProfileJson: saveProfileJson,
+    openImportJson: openImportJson,
+    showImportPreview: showImportPreview,
+    refreshProfileChip: updateProfileChip
+  };
+
+  // Arranque automático
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+})(typeof window !== 'undefined' ? window : globalThis);
