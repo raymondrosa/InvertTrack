@@ -1,0 +1,774 @@
+# InverTrack — Especificación técnica y contratos de módulos
+
+> **Léelo completo antes de escribir código.** Este documento es el contrato entre módulos.
+> Todos trabajamos en el mismo disco y en el mismo workspace. Cada quien escribe **solo sus archivos**.
+
+---
+
+## 1. Producto
+
+**InverTrack** es una aplicación web de análisis de inversiones tipo TradingView, en **español**, que:
+
+- Muestra un gráfico de velas interactivo (zoom, desplazamiento, crosshair) con volumen, indicadores superpuestos y un oscilador.
+- Permite **dibujar** líneas, rayos, horizontales, verticales, rectángulos, retrocesos de Fibonacci, flechas, textos, mediciones y posiciones (entrada/stop/objetivo) con edición y persistencia.
+- Muestra **watchlist con cotizaciones en tiempo real** (cripto por WebSocket de Binance; acciones/índices vía proveedor configurable o demo).
+- Gestiona **alertas** de precio/% con notificación del navegador, sonido, historial y líneas sobre el gráfico.
+- Gestiona una **cartera** de posiciones con P&L en vivo y asignación de capital.
+- Incluye una **IA integrada**: motor local de análisis técnico/fundamental (siempre disponible) + chat/análisis con LLM opcional (OpenAI-compatible o Gemini).
+
+### Restricciones duras
+
+1. **Sin dependencias externas ni build tools.** Nada de React, TradingView, jQuery, npm, CDN de librerías.
+2. **Scripts clásicos** (`<script src>`), no ES modules. Debe funcionar abriendo `index.html` con doble clic (`file://`).
+3. **Sin `import`/`export` ni top-level await.** Solo IIFE que cuelgan su API de `window.IV`.
+4. **Todo el texto visible al usuario en español.**
+5. Código que corra en navegadores modernos (Chrome/Edge/Firefox/Safari recientes): ES2020 (`const/let`, arrow, async/await, optional chaining `?.`, `??`).
+6. **Nunca** romper la app por un fallo de red o de un proveedor de datos: degradar con mensajes y datos demo.
+7. Nada de `alert()`, `prompt()`, `confirm()` nativos. Usar `IV.util.modal/prompt/confirm/toast`.
+8. No escribir `console.log` en producción (usar `IV.util.log`, que solo imprime si `IV.debug === true`).
+
+---
+
+## 2. Estructura de archivos y propiedad
+
+| Archivo | Dueño | Contenido |
+|---|---|---|
+| `index.html` | **Lead** | Shell HTML, contenedores, orden de scripts |
+| `css/app.css` | **Lead** | Tema, layout, componentes globales, utilidades |
+| `js/util.js` | **Lead** | Utilidades compartidas (`IV.util`) |
+| `js/app.js` | **Lead** | Integración, estado, watchlist, ajustes, modales, atajos |
+| `js/indicators.js` | **data-dev** | `IV.Indicators` |
+| `js/market.js` | **data-dev** | `IV.Market` (catálogo, proveedores, tiempo real, fundamentales) |
+| `js/chart.js` | **chart-dev** | `IV.Chart` (motor canvas) |
+| `js/drawings.js` | **drawings-dev** | `IV.Drawings` (herramientas de dibujo) |
+| `js/portfolio.js` | **panels-dev** | `IV.Portfolio` (cartera) |
+| `js/alerts.js` | **panels-dev** | `IV.Alerts` (alertas) |
+| `js/ai.js` | **ai-dev** | `IV.AI` (análisis local + LLM) |
+| `tests/*.test.js` | cada dev | Pruebas de lógica pura ejecutables con node |
+| `tools/*` | **Lead** | Verificación, build |
+
+**Regla de oro:** solo se edita el archivo propio (y los tests propios). Si un archivo compartido necesita un cambio, se reporta al Lead; no se toca.
+
+### Orden de carga (ya definido en `index.html`)
+
+`util.js` → `indicators.js` → `market.js` → `chart.js` → `drawings.js` → `portfolio.js` → `alerts.js` → `ai.js` → `app.js`
+
+Cada módulo debe estar disponible en el momento en que se carga `app.js`, **sin** ejecutar trabajo pesado al cargar (solo definir API). Todo se inicializa desde `IV.App.init()`.
+
+### Plantilla obligatoria de archivo
+
+```js
+/*!
+ * InverTrack · js/miModulo.js
+ * Descripción breve.
+ */
+(function (global) {
+  'use strict';
+
+  const IV = global.IV;
+  const U = IV.util;
+
+  // ... implementación ...
+
+  IV.MiModulo = { /* API pública */ };
+})(typeof window !== 'undefined' ? window : globalThis);
+```
+
+- Indentación 2 espacios, punto y coma, `const`/`let`.
+- Cabecera de archivo con comentario de propósito, autor (rol) y fecha.
+- Si hay una desviación consciente de este SPEC, documentarla en un comentario `/* DESVIACIÓN: ... */` y reportarla.
+
+---
+
+## 3. Modelo de datos compartido
+
+### Vela (candle)
+
+```js
+{ t: 1733251200, o: 96850.4, h: 97210.8, l: 96402.1, c: 97011.2, v: 412.83 }
+```
+
+- `t` = **inicio de la vela en segundos Unix UTC** (no milisegundos).
+- Orden **ascendente**, sin duplicados, como máximo ~1000 elementos en el gráfico.
+- `o/h/l/c/v` numéricos y finitos (`v` puede ser 0).
+
+### Símbolo (symbol spec)
+
+```js
+{
+  id: 'BTCUSDT',              // único, estable, usado en storage y UI
+  label: 'BTC/USDT',          // etiqueta visible
+  name: 'Bitcoin',            // nombre largo
+  type: 'crypto',             // 'crypto' | 'stock' | 'index' | 'fx' | 'commodity' | 'etf'
+  currency: 'USD',
+  exchange: 'Binance',        // texto para mostrar
+  basePrice: 97000,           // precio de referencia para datos demo
+  sources: {                  // símbolos por proveedor (todos opcionales)
+    binance: 'BTCUSDT',
+    bybit: 'BTCUSDT',
+    coinbase: 'BTC-USD',
+    kraken: 'XBTUSD',
+    twelvedata: 'BTC/USD',
+    yahoo: 'BTC-USD',
+    coingecko: 'bitcoin'
+  }
+}
+```
+
+`IV.Market.byId(id)` siempre devuelve un spec para los ids del catálogo; para ids desconocidos debe devolver un spec sintético válido (para símbolos personalizados).
+
+### Cotización (quote)
+
+```js
+{ id, price, change, changePct, high, low, volume, ts, source, demo }
+```
+
+`change` y `changePct` son variación 24 h (o de sesión para acciones). `ts` = ms.
+
+---
+
+## 4. `IV.util` — API disponible
+
+Ya está implementada en `js/util.js`. **Leerla antes de usarla.** Resumen:
+
+```js
+IV.util.$ / $$ / el(tag, props, ...hijos) / esc / text / append / clear
+IV.util.fmt.num(v, dec=2) / fmt.price(v) / fmt.pct(v, dec=2, signed) / fmt.money(v, cur='USD')
+         fmt.compact(v) / fmt.qty(v) / fmt.time(tsSec, tf) / fmt.date(tsSec) / fmt.dateTime(tsMs)
+         fmt.timeOnly(tsMs) / fmt.ago(tsMs) / fmt.duration(ms) / fmt.decimalsFor(v)
+IV.util.clamp / lerp / roundTo / sum / mean / median / stdev / groupBy / uniq / uniqBy / sortBy
+         hashCode(str) / escapeRegex / deepClone / safeJson / sleep / isNum / uid(prefix)
+         debounce(fn, ms) / throttle(fn, ms)
+IV.util.storage.get(key, def) / set(key, val) / remove(key) / rawKeys() / exportAll() / importAll(data) / clearAll()
+IV.util.bus.on(evt, fn) -> off / once / off / emit(evt, payload) / count(evt)
+IV.util.toast(msg, 'info'|'success'|'error'|'warn', ms)
+IV.util.modal({title, body, actions, width, dismissible}) -> {el, body, close}
+IV.util.confirm(msg, {title, okLabel, danger}) -> Promise<boolean>
+IV.util.prompt(title, initial, {hint, placeholder, multiline, required}) -> Promise<string|null>
+IV.util.sound('alert'|'ok'|'click') / notify(title, body) / requestNotifyPermission() -> Promise
+IV.util.download(filename, content, mime) / pickFile(accept) -> Promise<{name,text}|null> / copyText(text)
+IV.util.md(text) -> HTML (markdown seguro)  // para respuestas de IA
+IV.util.domReady(fn) / log(...) / toCSV(rows, headers)
+IV.util.TF ({'1m':60000,...}) / TF_LIST / intervalMs(tf) / LOCALE
+```
+
+**`IV.util.el`**: props especiales `class`, `text`, `html`, `style` (objeto|string), `dataset`, `attrs`, `on` ({click: fn}) u `onclick: fn`. Los hijos se pasan como argumentos restantes (arrays anidados permitidos).
+
+---
+
+## 5. `IV.Indicators` (data-dev)
+
+Funciones **puras**, deterministas, sin DOM. Toda función que devuelve serie retorna `[{t, v}]` alineado por vela (solo desde que hay suficientes datos).
+
+```js
+sma(candles, period) -> [{t,v}]
+ema(candles, period) -> [{t,v}]
+wma(candles, period) -> [{t,v}]
+rsi(candles, period=14) -> [{t,v}]                 // Wilder, 0..100
+macd(candles, {fast=12, slow=26, signal=9}) -> {macd:[{t,v}], signal:[{t,v}], hist:[{t,v}]}
+bollinger(candles, {period=20, mult=2}) -> {upper, mid, lower}   // [{t,v}], {t,v}]...
+atr(candles, period=14) -> [{t,v}]
+stoch(candles, {k=14, d=3, smooth=3}) -> {k:[{t,v}], d:[{t,v}]}
+vwap(candles, {period=null}) -> [{t,v}]            // anclado al inicio de la serie si period=null
+obv(candles) -> [{t,v}]
+adx(candles, period=14) -> [{t,v}]
+swingPoints(candles, {lookback=5}) -> [{index, t, price, kind:'high'|'low'}]
+supportResistance(candles, {lookback=120, tolerancePct=0.6, maxLevels=6})
+   -> { levels:[{price, strength:1..5, touches, kind:'support'|'resistance'|'both'}],
+        support:number|null, resistance:number|null }
+fibLevels(high, low) -> [{ratio, label, price}]    // 0, .236, .382, .5, .618, .786, 1
+detectPatterns(candles) -> [{index, kind, direction:'bull'|'bear'|'neutral', name, note}]
+analyze(candles) -> snapshot   // ver abajo
+```
+
+### `analyze(candles)` — resumen técnico completo
+
+```js
+{
+  ok: true,
+  last, prevClose, change, changePct,
+  ema20, ema50, ema200, sma20, sma50, sma200, vwap,
+  trend: { direction:'up'|'down'|'side', strength:0..100, label, emaAligned, priceVsEma200, slopePct },
+  momentum: { rsi, rsiState:'sobrecompra'|'sobreventa'|'neutro', macdValue, macdSignal, macdHist, macdState, stochK, stochD },
+  volatility: { atr, atrPct, bbWidth, bbPctB, regime:'baja'|'media'|'alta' },
+  volume: { last, avg20, ratio, state:'bajo'|'normal'|'alto' },
+  levels: { support, resistance, supports:[...], resistances:[...], pivots: [...] },
+  structure: { higherHighs, higherLows, lowerHighs, lowerLows, description },
+  range: { high, low, high52w, low52w, drawdownPct, distToHighPct, distToLowPct },
+  patterns: [{name, direction, note}],
+  score: -100..100,          // positivo = sesgo alcista
+  verdict: 'Alcista fuerte'|'Alcista'|'Neutro'|'Bajista'|'Bajista fuerte',
+  risk: { atrPct, label, suggestedStop, target1, target2, rr },
+  stats: { candles, from, to, intervalSec }
+}
+```
+
+Si hay menos de 60 velas, `ok:false` con `reason` y los campos disponibles. No lanzar excepciones.
+
+**Rigor:** usa datos reales de las velas, sin números mágicos inventados. Puedes añadir funciones extra (p. ej. `ichimoku`) si son puras y están documentadas.
+
+---
+
+## 6. `IV.Market` (data-dev)
+
+### API pública
+
+```js
+init(config)                        // configura; la llama app.js al arrancar
+getConfig()                         // copia de la config activa
+catalog                             // array de specs curado (~200: cripto, acciones, índices, divisas, materias primas)
+byId(id) -> spec                    // sintético si no existe
+search(query, limit=12) -> [spec]   // busca por id, label, name, exchange
+candles(specOrId, interval, {limit=600, force=false}={})
+    -> Promise<{ candles, source, demo, error, meta }>
+quote(specOrId) -> Promise<quote|null>
+subscribeQuotes(specs, cb) -> unsubscribe
+    // cb(quotesById, {source, ts}); una sola conexión WS compartida y un solo poller
+watchCandles(specOrId, interval, cb) -> unsubscribe
+    // cb(candle, {closed, source, demo}); para la vela en curso / nuevas velas
+fundamentals(specOrId) -> Promise<{ok, source, data, error}>
+getStatus() -> { online, provider, demo, lastError, crypto:{connected, host}, stocks:{provider, ok}, ts }
+```
+
+Config (viene de `settings.market` de app.js):
+
+```js
+{
+  cryptoHost: 'api.binance.com',   // o 'data-api.binance.vision' | 'api.binance.us'
+  stockProvider: 'auto',           // 'auto' | 'twelvedata' | 'yahoo' | 'demo'
+  twelveKey: '',                   // clave gratuita de twelvedata.com
+  coingeckoKey: '',                // opcional (demo key)
+  corsProxies: ['https://api.allorigins.win/raw?url={url}'],  // {url} se reemplaza con encodeURIComponent
+  demo: true,                      // usar datos sintéticos si un proveedor falla
+  pollSec: 20
+}
+```
+
+### Requisitos de comportamiento
+
+- **Cripto (tiempo real real):** REST de Binance (`/api/v3/klines`, `/api/v3/ticker/24hr`), WebSocket combinado `wss://stream.binance.com:9443/stream?streams=...` con `@kline_<tf>` para el gráfico y `@miniTicker` para la watchlist. Si el host falla, probar alternativas (`data-api.binance.vision`, `api.binance.us`). Si falla el WS, hacer polling REST cada `pollSec`.
+- **Acciones/índices/divisas:** si `stockProvider === 'twelvedata'` o hay `twelveKey`, usar `https://api.twelvedata.com/time_series` y `/quote` (API key, CORS permitido). Si `yahoo`, usar `https://query1.finance.yahoo.com/v8/finance/chart/...` a través de los proxies CORS configurados. Si `auto`: twelvedata si hay clave, luego yahoo con proxies, luego demo.
+- **Demo:** generador determinista (semilla = `hashCode(id + interval)`) de precios realistas por GBM a partir de `basePrice`; velas completas hasta "ahora"; cotizaciones sintéticas cada ~1.5 s. Marcar siempre `demo:true`. La app debe poder funcionar 100 % en demo.
+- **Degradación:** `candles()` nunca rechaza la promesa por un fallo de proveedor: devuelve `{candles: demoCandles, demo:true, error:'motivo'}` si `config.demo`, o `{candles: [], demo:false, error}` si no. `quote()` devuelve `null` si no hay dato.
+- **Caché:** por `id|interval`, TTL 45 s (`force` la ignora); deduplicar peticiones concurrentes. Máximo 8 peticiones simultáneas al proveedor por defecto.
+- **Timeouts:** 12 s por petición con `AbortController`. Reintento con backoff exponencial (máx 3) para WS (1 s, 2 s, 4 s, máx 15 s).
+- **Intervalos:** `['1m','5m','15m','30m','1h','4h','1d','1w']`. Mapear a cada proveedor correctamente (Binance directo; twelvedata `1min…1day,1week`; yahoo `1m…1d,1wk` con rangos válidos).
+- **`subscribeQuotes`:** recibe un array de specs; internamente mantiene la unión de símbolos suscritos entre todos los llamadores y una única conexión. Emite la primera respuesta con datos en caché (si existen) y luego actualizaciones. Devuelve función para cancelar solo ese callback.
+- **`watchCandles`:** para cripto usa el stream `@kline`; para el resto actualiza la vela en curso desde los polls; en demo emite cada 1 s. Debe debouncear a ~4 Hz como máximo.
+- **`fundamentals`:**
+  - Cripto → CoinGecko `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=<ids>&price_change_percentage=7d,30d,1y` (CORS OK, sin clave; con `coingeckoKey` usar cabecera `x-cg-demo-api-key`). Cachear 5 min.
+  - Acciones/índices → si hay `twelveKey`: `/profile` + `/statistics`; si no, devolver `{ok:false, error:'Configura una clave de Twelve Data para fundamentales de acciones.'}`.
+  - Datos normalizados: `{ marketCap, volume24h, circulating, totalSupply, maxSupply, ath, athChangePct, high52, low52, avgVolume, pe, eps, dividendYield, beta, sector, industry, changes:{d1,d7,d30,d90,y1}, source, asOf }`.
+- Emitir `IV.util.bus.emit('market:status', status)` cuando cambie el estado de conexión/fallback.
+- **Catálogo mínimo:** 80 cripto (las principales y algunas medianas; `sources.binance`, `sources.coingecko`), 90 acciones US (AAPL, MSFT, NVDA, TSLA, AMZN, GOOGL, META, AMD, JPM, V, KO, ...), 15 índices (`^GSPC`, `^IXIC`, `^DJI`, `^RUT`, `^VIX`, `^GDAXI`, `^FTSE`, `^N225`, `^HSI`, `^IBEX`, `^STOXX50E`, ...), 15 pares FX, 8 materias primas (oro, plata, petróleo...), 6 ETF. Incluir `basePrice` razonable.
+- Los datos se obtienen del lado del navegador; es normal que algunos proveedores exijan clave o proxy CORS: la app debe explicarlo en Ajustes, no fallar.
+
+---
+
+## 7. `IV.Chart` (chart-dev) — motor de gráfico canvas
+
+`new IV.Chart(containerEl, opts)`. Crea su propio DOM dentro del contenedor (`chart-canvas` para precio, `draw-canvas` encima para dibujos). El contenedor `#chartHost` ya existe (`.chart-host`, `position:relative`).
+
+### Opciones
+
+```js
+{
+  theme: 'dark'|'light',
+  showVolume: true,
+  rightAxis: 64,        // px reservados
+  timeAxis: 28,
+  initialBars: 160,
+  paneRatio: 0.26       // altura del oscilador
+}
+```
+
+Los colores se leen de las variables CSS del `documentElement` en `setTheme`/`resize`:
+`--chart-bg`, `--chart-grid`, `--chart-text`, `--chart-text-2`, `--chart-up`, `--chart-down`,
+`--chart-crosshair`, `--chart-watermark`. Con fallback a constantes si no existen.
+
+### Métodos
+
+```js
+setData(candles, {resetView=true})   // reemplaza serie; resetea zoom si resetView
+updateLast(candle)                   // misma vela -> reemplaza; t mayor -> agrega; t menor -> ignora
+setTimeframe(tf)                     // formatea eje temporal y calcula duración de vela
+setIndicators(list)                  // [{type:'ema'|'sma'|'bb'|'vwap', period, mult?, color?}]
+setPane(pane)                        // null | {type:'rsi',period} | {type:'macd',fast,slow,signal} | {type:'stoch',k,d}
+setPriceLines(lines)                 // [{price, color, label, style:'solid'|'dashed'|'dotted'}]
+setTheme(theme)
+requestDraw()                        // agenda repintado (rAF, deduplicado)
+fitContent()                         // ver últimas `initialBars` y autoscale
+resize()                             // recalcula tamaño (llamado desde app al cambiar paneles)
+destroy()
+snapshot() -> dataURL PNG            // combina velas + overlay de dibujos sobre fondo
+getVisible() -> {from, to}           // índices visibles (to exclusivo)
+geometry() -> { ... }                // ver abajo
+xForIndex(i) / indexForX(x) / yForPrice(p) / priceForY(y)
+xForTime(t) / timeForX(x)
+layers = { price: canvas, draw: canvas }
+el = contenedor raíz creado
+```
+
+### `geometry()` (píxeles CSS)
+
+```js
+{
+  dpr, width, height,
+  plot:  {x, y, w, h},          // área de velas (sin ejes)
+  priceAxis: {x, y, w, h},
+  timeAxis: {x, y, w, h},
+  pane:  {x, y, w, h} | null,   // área del oscilador (sobre el eje temporal)
+  barSpacing,                   // px por vela (>= 1)
+  priceMin, priceMax,           // rango del eje de precios
+  paneMin, paneMax,             // rango del oscilador o null
+  visible: {from, to},          // índices (pueden ser fraccionarios)
+  candles: n
+}
+```
+
+**Convención de coordenadas (crítica para drawings):**
+
+- `xForIndex(i) = plot.x + (i - visible.from + 0.5) * barSpacing` (centro de la vela `i`, `i` admite fracciones).
+- `indexForX(x) = visible.from + (x - plot.x) / barSpacing - 0.5` (inversa exacta).
+- `yForPrice(p) = plot.y + (priceMax - p) / (priceMax - priceMin) * plot.h`.
+- `priceForY(y) = priceMax - (y - plot.y) / plot.h * (priceMax - priceMin)`.
+- `xForTime(t)`: buscar la vela por tiempo; interpolar entre velas vecinas; **fuera de rango** extrapolar con la duración del marco temporal (nunca devolver `null` si hay velas).
+
+### Interacción y eventos (bus)
+
+- Rueda del ratón: zoom anclado al cursor (mín. 20 velas, máx. 4000 o `candles.length`).
+- Arrastrar sobre el área de velas: desplazar (pan).
+- Doble clic: `fitContent()`.
+- Crosshair al mover; se oculta al salir.
+- Emitir: `chart:draw`, `chart:crosshair` ({x,y,index,time,price,inside,candle}), `chart:click` ({x,y,index,time,price,button,event}), `chart:dblclick`, `chart:contextmenu` ({x,y,index,price,event}), `chart:pan`, `chart:zoom`, `chart:resize`, `chart:visible` ({from,to,bars}).
+- **Importante:** los listeners de puntero van en el `container` (no en `draw-canvas`). Si `IV.Drawings` captura un evento (su canvas está encima), hará `stopPropagation()`; el chart no debe asumir que siempre recibe los eventos.
+
+### Dibujo del gráfico (calidad visual TradingView)
+
+- Velas rojo/verde con cuerpo y mechas, borde fino; `up = #26a69a`, `down = #ef5350`.
+- Volumen en el 18 % inferior del área de velas con alpha ~0.28, coloreado como su vela.
+- Rejilla horizontal/vertical sutil; etiquetas del eje de precios a la derecha (5–7 niveles, decimales adaptativos) y del eje temporal abajo.
+- Leyenda superior izquierda: `SÍMBOLO · TF` y `O H L C` del crosshair (o última vela) + variación con color.
+- Línea de último precio horizontal punteada + etiqueta en el eje.
+- Indicadores: líneas de 1–2 px con colores por defecto (EMA20 `#f5a623`, EMA50 `#4caf50`, EMA200 `#e91e63`, BB `#7e57c2`), leyenda con valor actual.
+- Oscilador: RSI con zonas 30/70, MACD con histograma, Estocástico con 20/80.
+- Crosshair con líneas discontinuas y etiquetas de precio/tiempo en los ejes.
+- Estado sin datos: mensaje centrado ("Cargando velas…", "Sin datos").
+- Marca de agua grande con el símbolo y "InverTrack" muy sutil.
+- DPR correcto (`devicePixelRatio`), nitidez de texto; rendimiento: solo dibujar velas visibles, ≤ 60 fps.
+
+---
+
+## 8. `IV.Drawings` (drawings-dev)
+
+Capa de dibujos sobre `chart.layers.draw` (canvas 2D encima del gráfico, mismo tamaño). 
+
+```js
+IV.Drawings.init({chart, container})   // una vez, tras crear el Chart
+tools = [...]                          // definición de herramientas para la toolbar
+setTool(id) / getTool()
+setStyle({color, width, style}) / getStyle()
+getSelected() / select(id) / deleteSelected() / deleteById(id) / clearAll()
+setSymbol(symbolId)                    // carga dibujos persistidos de ese símbolo
+refresh()                              // repintar (también escucha chart:draw)
+onToolChange(cb) / onChange(cb) / onSelectionChange(cb) -> off
+exportData() / importData(data)
+```
+
+### Herramientas (`tools`)
+
+Cada item: `{id, name, key, icon, hint}` donde `icon` es una cadena SVG inline (24×24, `stroke="currentColor"`).
+
+| id | Nombre | Tecla | Puntos | Comportamiento |
+|---|---|---|---|---|
+| `cursor` | Seleccionar | `V` | — | Seleccionar/arrastrar/editar |
+| `trendline` | Línea de tendencia | `T` | 2 | Segmento entre 2 puntos |
+| `ray` | Rayo | `R` | 2 | Se prolonga a la derecha |
+| `hline` | Línea horizontal | `H` | 1 | Solo precio |
+| `vline` | Línea vertical | `J` | 1 | Solo tiempo |
+| `rect` | Rectángulo | `B` | 2 | Relleno translúcido |
+| `fib` | Retroceso Fibonacci | `F` | 2 | Niveles 0 .236 .382 .5 .618 .786 1 con etiquetas |
+| `text` | Texto | `X` | 1 + texto | Pide texto con `IV.util.prompt` |
+| `arrow` | Flecha | `A` | 2 | Punto + punta |
+| `measure` | Medir | `M` | 2 | Δ precio, Δ %, barras; no se guarda (efímero) |
+| `position` | Posición | `P` | 3 | Entrada, stop, objetivo: cajas verde/roja + R:R |
+
+### Modelo y persistencia
+
+```js
+{ id, type, points:[{t, price}], color, width, style:'solid'|'dashed'|'dotted',
+  text, created, updated }
+```
+
+- Storage: `IV.util.storage.set('drawings.' + symbolId, [ ...dibujos ])`.
+- `setSymbol(id)` carga; guarda de forma diferida (debounce 250 ms) ante cada cambio.
+- Las coordenadas son `{t, price}` → convertir con `chart.xForTime/yForPrice` en cada repintado. El dibujo se mueve con el gráfico al hacer pan/zoom.
+- Al cambiar de símbolo se conservan los dibujos guardados; al recargar la app también.
+- `measure` se descarta al cambiar de herramienta/símbolo.
+
+### Interacción
+
+- Escuchar `pointerdown/move/up/dblclick/contextmenu/wheel` **en `chart.layers.draw`** (fase target), y hacer `stopPropagation()` en los eventos que maneje, para que el pan/zoom del chart no interfiera. **No** detener `pointermove` cuando solo se actualiza el crosshair.
+- Hover: resaltar extremos (handles de 7 px), cursor `move`/`nwse-resize`; `Esc` cancela; `Delete`/`Backspace` borra el seleccionado.
+- Borrar con doble clic sobre un dibujo en modo `cursor` (con confirmación implícita por undo? no: directo).
+- Estilo por defecto: color `#2962ff`, ancho 2, solid. Al seleccionar, notificar para que `app.js` muestre la barra de estilo (colores: `#2962ff #26a69a #ef5350 #f5a623 #e040fb #ffffff`; anchos 1/2/3; estilos solid/dashed/dotted).
+- Repintar en `chart:draw` (clip al `geometry().plot`), usando colores legibles en tema claro y oscuro.
+- Guardar/limpiar debe mostrar toast ("Dibujos guardados", "Dibujos eliminados") con confirmación al limpiar todo.
+- Los textos se editan con doble clic (reescribir).
+
+---
+
+## 9. `IV.Alerts` (panels-dev)
+
+```js
+IV.Alerts.mount(el, ctx)       // construye la pestaña completa "Avisos"
+IV.Alerts.items() -> alert[]
+IV.Alerts.linesFor(symbolId) -> [{price, color, label, style}]   // para chart.setPriceLines
+IV.Alerts.openCreate(prefill)  // abre el formulario (usado por el botón del topbar)
+IV.Alerts.refresh()
+```
+
+### Modelo (storage `alerts.v1`)
+
+```js
+{ id, symbolId, kind:'price'|'change'|'rsi', op:'above'|'below'|'crossUp'|'crossDown',
+  value, note, enabled:true, once:false, createdAt, lastTriggered, triggerCount }
+```
+
+- `price`: precio cruza/supera/está por debajo del valor.
+- `change`: variación 24 h % respecto al valor (cruza hacia arriba/abajo).
+- `rsi`: RSI(14) del símbolo en el marco actual; se evalúa al cierre de vela usando `ctx.getCandles()` (solo para el símbolo activo) — documentar esa limitación en la UI.
+- Evaluación: suscripción a `IV.Market.subscribeQuotes` con los símbolos de las alertas + evaluación al recibir velas; detectar el cruce comparando con el valor previo (guardar `prevPrice` en memoria). `once`: se desactiva tras disparar.
+- Al disparar: `IV.util.toast`, `IV.util.sound('alert')`, `IV.util.notify`, historial (`alerts.history.v1`, últimas 100), `bus.emit('alerts:triggered', alert)`, `bus.emit('alerts:changed')` y badge (`#alertsBadge`).
+- UI: botón de permiso de notificaciones, toggle de sonido, formulario (símbolo con `ctx.searchSymbols`, tipo, condición, valor, nota), lista con switch on/off, borrar, historial con hora y precio, estado vacío claro. Estilos con clases prefijadas `al-*` inyectadas en un `<style id="alerts-css">`.
+- `app.js` llamará `chart.setPriceLines(IV.Alerts.linesFor(symbolId))` cuando cambie el símbolo y al recibir `alerts:changed`. Implementa `linesFor` devolviendo líneas horizontales para las alertas de tipo `price` activas del símbolo.
+
+## 10. `IV.Portfolio` (panels-dev)
+
+```js
+IV.Portfolio.mount(el, ctx)     // construye la pestaña "Cartera"
+IV.Portfolio.positions() -> position[]
+IV.Portfolio.refresh()
+```
+
+### Modelo (storage `portfolio.v1`)
+
+```js
+{ cash: 0, currency:'USD', positions:[
+  { id, symbolId, qty, avgPrice, openedAt, note }
+]}
+```
+
+- Valoración en vivo con `IV.Market.subscribeQuotes` y `quote()`; recalcular totales al recibir cotizaciones y al cambiar posiciones.
+- Totales: valor de mercado, invertido, P&L absoluto y %, P&L del día, mejor/peor posición, exposición por activo.
+- Donut de asignación (canvas o `conic-gradient`) con leyenda; aviso si una posición > 40 % (concentración).
+- Tabla de posiciones: símbolo, cantidad, precio medio, precio actual, valor, P&L %, P&L, botones editar/eliminar. Formulario modal para añadir/editar (símbolo vía `ctx.searchSymbols`, cantidad, precio medio, nota). Validar números > 0.
+- Si un símbolo no tiene cotización, mostrar "—" y usar `avgPrice` para el valor (marcarlo como estimado).
+- Exportar CSV y JSON, importar JSON, y limpiar con confirmación.
+- Estilos prefijados `pf-*` en `<style id="portfolio-css">`.
+
+**`ctx` compartido** (lo pasa `app.js` a estos dos módulos y a IA):
+
+```js
+{
+  getSymbol() -> spec,            // símbolo activo
+  getSymbolId() -> string,
+  getInterval() -> '1h',
+  getCandles() -> candle[],
+  getChart() -> chart,
+  chart,                          // instancia
+  getSettings() -> settings,      // objeto vivo (solo lectura)
+  updateSettings(patch),          // merge + persistir + aplicar
+  searchSymbols(q, limit) -> [spec],
+  requestSymbol(symbolId) -> Promise,   // cambia símbolo (app recarga datos)
+  requestInterval(tf) -> Promise,       // cambia marco temporal
+  openTab(tabId),                 // 'ai' | 'portfolio' | 'alerts' | 'settings'
+  toast, modal, confirm, util: IV.util, bus: IV.util.bus, market: IV.Market
+}
+```
+
+Eventos del bus que emite `app.js`:
+
+- `app:ready` (al terminar init)
+- `app:symbol` `{spec, interval}` — al cambiar de símbolo o marco temporal
+- `app:quotes` `{quotes}` — cotizaciones de la watchlist (informativo)
+- `app:settings` `{settings}`
+
+---
+
+## 11. `IV.AI` (ai-dev)
+
+```js
+IV.AI.mount(el, ctx)                    // construye la pestaña "✦ IA"
+IV.AI.buildReport(opts) -> Promise<report>   // reutilizable/testeable
+// opts: {mode:'technical'|'fundamental'|'full', symbol, candles, fundamentals, analysis, portfolio}
+```
+
+### Contenido de la pestaña
+
+1. **Cabecera de estado**: "IA local (motor de reglas)" o "IA conectada: <modelo>" + botón Ajustes.
+2. **Acciones**: `Informe técnico`, `Fundamental`, `Informe completo`, `Analizar cartera` (si hay posiciones).
+3. **Tarjetas de resumen** (siempre, sin LLM): veredicto con score, tendencia, RSI, MACD, ATR/volatilidad, soporte/resistencia, patrón detectado.
+4. **Salida markdown** en un contenedor `.md` (usa `IV.util.md`), con streaming si hay LLM, botón detener y "copiar".
+5. **Chat**: historial en memoria (máx 12 mensajes), entrada multilínea, preguntas sugeridas ("¿Cómo está la tendencia?", "¿Dónde pongo el stop?", "Riesgos del activo").
+6. **Aviso**: "Análisis educativo; no es asesoría financiera." Siempre visible.
+
+### Motor local (siempre disponible, sin red)
+
+- Construye un informe en español a partir de `IV.Indicators.analyze(candles)` de 1–3 marcos temporales (el actual y diario si se puede obtener con `IV.Market.candles(spec,'1d')`) y de `IV.Market.fundamentals(spec)`.
+- Secciones: **Resumen ejecutivo**, **Tendencia y estructura**, **Momentum**, **Volatilidad y riesgo**, **Niveles clave** (soportes/resistencias con precios), **Plan sugerido** (entrada/stop/objetivos con R:R basados en ATR y niveles, indicando que es educativo), **Fundamental** (si hay datos), **Advertencias**.
+- El chat local responde por palabras clave (tendencia, rsi, entrada, stop, riesgo, fundamental, resumen, comprar/vender) con datos concretos del snapshot. Si no reconoce la pregunta, muestra el resumen.
+- Debe ser determinista y numérico: cita precios y valores reales del análisis.
+
+### LLM opcional (config en `ctx.getSettings().ai`)
+
+```js
+{ provider:'none'|'openai'|'gemini'|'deepseek'|'openrouter'|'custom',
+  baseUrl, apiKey, model, temperature:0.4, maxTokens:900 }
+```
+
+- `openai`/`deepseek`/`openrouter`/`custom`: `POST {baseUrl}/chat/completions` con `stream:true` y parseo SSE (`data: {...}`), `Authorization: Bearer`.
+- `gemini`: `POST {baseUrl}/models/{model}:streamGenerateContent?alt=sse&key=...`, parseo SSE.
+- Añadir a `baseUrl` `/chat/completions` solo si no lo incluye.
+- System prompt en español: analista técnico/fundamental prudente, responde en markdown con secciones, cita números del contexto, no promete rentabilidades, incluye "esto es educativo".
+- Contexto del usuario: JSON compacto con símbolo, marco, resumen de indicadores, niveles, últimos 20 cierres, fundamentales disponibles, alertas relevantes y posiciones de cartera del símbolo.
+- Manejo de errores: 401/403 → "clave inválida"; error de red/CORS → mensaje con instrucciones (usar proveedor con CORS o un proxy); timeout 60 s; botón detener con `AbortController`.
+- **Nunca** insertar la respuesta del modelo como HTML crudo: siempre `IV.util.md`.
+- Si `provider === 'none'` los botones de informe usan el motor local y el chat también (sin llamar a red).
+
+Estilos prefijados `ai-*` en `<style id="ai-css">`.
+
+---
+
+## 12. `IV.App` (Lead)
+
+`IV.App.init()`, estado en `iv.state.v1`:
+
+```js
+{ symbolId:'BTCUSDT', interval:'1h',
+  watchlist:['BTCUSDT','ETHUSDT',...],
+  settings:{ theme:'dark', market:{...}, ai:{...}, alerts:{sound:true,notify:true} },
+  indicators:['ema20','ema50'], pane:'rsi', tab:'ai',
+  collapsed:{left:false, right:false} }
+```
+
+`app.js` también: watchlist con precios en vivo, búsqueda de símbolos (modal), selector de marcos e indicadores, barra de estilo de dibujos, atajos, tema, exportar/importar, gestión de errores globales y barra de estado.
+
+---
+
+## 13. Diseño visual y CSS
+
+### Variables CSS (definidas en `css/app.css`)
+
+```
+--bg, --bg-1, --bg-2, --bg-3, --bg-4, --border, --border-2,
+--text, --text-2, --text-3, --accent, --accent-2, --accent-soft,
+--up, --down, --warn, --info, --radius, --radius-sm, --shadow,
+--chart-bg, --chart-grid, --chart-text, --chart-text-2, --chart-up,
+--chart-down, --chart-crosshair, --chart-watermark
+```
+
+Tema oscuro por defecto (`html[data-theme="dark"]`), claro en `html[data-theme="light"]`.
+
+### Clases utilitarias globales (usar en los paneles)
+
+`.card`, `.card-head`, `.card-title`, `.card-body`
+`.btn`, `.btn.primary`, `.btn.ghost`, `.btn.danger`, `.btn.icon`, `.btn.sm`, `.btn.active`
+`.input`, `.select`, `.textarea`, `.field`, `.field > label`, `.hint`
+`.row`, `.row.between`, `.row.center`, `.col`, `.grid2`, `.grid3`, `.grow`
+`.badge`, `.badge.up`, `.badge.down`, `.badge.warn`, `.badge.info`, `.badge.muted`
+`.muted`, `.small`, `.mono`, `.num`, `.up`, `.down`, `.warn`, `.ta-r`, `.ta-c`
+`.divider`, `.empty`, `.section-title`, `.table`, `.kv`, `.pill`, `.hidden`, `.scroll`
+`.md` (contenedor markdown), `.switch`, `.donut`
+
+No redefinir estas clases globales: los módulos añaden solo sus clases prefijadas (`al-`, `pf-`, `ai-`).
+
+### Responsive
+
+- ≥ 1440 px: panel izq. 268 px, der. 380 px.
+- 1100–1439: 240 / 340.
+- < 1100: panel izquierdo colapsable (botón); < 900: panel derecho superpuesto/colapsable.
+- El layout nunca debe generar scroll horizontal en 1280 px.
+
+---
+
+## 14. Verificación
+
+No hay navegador automatizado fiable en este entorno. Por eso:
+
+1. **Sintaxis:** `node --check js/<archivo>.js` con el Node incluido:
+   `C:\Users\Raymond\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`
+2. **Lógica pura:** cada módulo con lógica testeable debe incluir `tests/<modulo>.test.js` que se ejecute con node, sin DOM, con `assert` y salida clara (`OK n pruebas`), y no depender de red.
+3. **Revisión defensiva:** asumir que el DOM puede estar vacío, que las velas pueden faltar, que `ctx` puede no tener datos; nunca lanzar excepciones no capturadas desde callbacks de eventos.
+4. No simular resultados: si algo no se pudo probar, decirlo en el reporte.
+
+Formato de reporte final al Lead:
+
+```
+ESTADO: listo | bloqueado | parcial
+ARCHIVOS: <rutas>
+API: <implementada tal cual | desviaciones concretas>
+VERIFICACIÓN: <comandos ejecutados + resultado>
+PENDIENTE/RIESGOS: <lista o "ninguno">
+```
+
+---
+
+## 15. Notas de integración
+
+- `app.js` crea el `Chart` en `#chartHost`, luego llama `IV.Drawings.init({chart, container: chartHost})`, después `IV.AI.mount(...)`, `IV.Portfolio.mount(...)`, `IV.Alerts.mount(...)`.
+- El cambio de símbolo/marco: `app` pide velas a `IV.Market.candles`, llama `chart.setData`, `chart.setTimeframe`, `IV.Drawings.setSymbol(id)`, y emite `app:symbol`.
+- Los módulos **no** deben asumir el orden de inicialización de los demás; usar `IV.util.bus` y comprobar existencia (`if (IV.Drawings) ...`).
+- En `file://` no hay service worker ni `import`; no usarlos.
+- Los datos de mercado se piden desde el navegador del usuario: los proveedores deben tolerar CORS (Binance/CoinGecko/Twelve Data sí; Yahoo solo vía proxy).
+- Cualquier duda de contrato: preguntar al Lead antes de inventar una API distinta.
+
+---
+
+## 16. Criterios de aceptación por módulo
+
+- **indicators:** todas las funciones devuelven series coherentes y `analyze()` con datos reales; pruebas en node.
+- **market:** carga velas reales de BTCUSDT y ETHUSDT; watchlist se actualiza sola; demo funciona sin red; catálogo amplio; sin bucles de reintento infinitos.
+- **chart:** gráfico fluido, zoom/pan correctos, geometry exacta; sin errores al redimensionar; snapshot PNG.
+- **drawings:** crear/editar/borrar cada herramienta; persistencia por símbolo; ninguna interferencia con pan/zoom salvo con la herramienta activa.
+- **alerts:** crear alerta y verla dispararse con datos demo (y con reales), con sonido/notificación/historial.
+- **portfolio:** altas/bajas de posiciones, P&L correcto y actualizado, persistencia y exportación.
+- **ai:** informe local completo y numérico sin red; LLM cuando hay clave; errores claros; markdown seguro.
+- **app:** todo lo anterior integrado, atajos, tema, ajustes, exportar/importar, sin errores de consola.
+
+---
+
+## 17. Perfiles de usuario y almacenamiento aislado (`js/util.js` — Lead)
+
+Objetivo: que en un mismo navegador varias personas (o varias carteras) tengan **datos independientes** y que la app publicada en GitHub Pages no comparta nada entre visitantes (cada navegador tiene su propio `localStorage`).
+
+### 17.1 Scoping transparente
+
+`IV.util.storage` mantiene su API pública (`get/set/remove/rawKeys/exportAll/importAll/clearAll`) pero **todas las claves se guardan con el prefijo del perfil activo**:
+
+```
+iv.p.<profileId>.<clave lógica>     // p. ej. iv.p.p1.drawings.BTCUSDT
+iv.__profiles.v1                     // registro global: {activeId, list:[{id,name,createdAt,color}]}
+```
+
+- El registro `profiles` es la única clave global.
+- `rawKeys()` devuelve las claves **lógicas** del perfil activo (sin prefijo).
+- `clearAll()` borra solo las claves del perfil activo.
+- `exportAll()` devuelve `{app,version,exportedAt,profile:{id,name},data:{<claves lógicas>}}`.
+- `importAll(payload)` escribe en el perfil activo aceptando `{data:{...}}` o un objeto plano.
+- Migración automática la primera vez: si no existe el registro, se crea el perfil `p1` ("Mi perfil") y se **copian** las claves antiguas `iv.*` (state.v1, portfolio.v1, alerts.*, drawings.*) a `iv.p.p1.*`. Las claves antiguas no se borran (compatibilidad), pero el resto de la app ya no las lee.
+- Nunca debe lanzar si `localStorage` no está disponible.
+
+### 17.2 API `IV.util.profiles`
+
+```js
+list() -> [{id, name, createdAt, color}]      // copia
+active() -> {id, name, createdAt, color}     // perfil activo
+activeId() -> string
+currentName() -> string                      // "Mi perfil" si no hay
+create(name) -> profile                      // crea sin cambiar el activo
+rename(id, name) -> boolean
+remove(id) -> boolean                        // no puede quedar 0 perfiles; si era el activo, activa el primero
+switchTo(id) -> boolean                      // persiste activeId; emite 'profiles:changed'
+exportData({includeSecrets=false}) -> payload // ver §19
+importData(payload, {mode:'replace'|'new', name}) -> {ok, profileId, count, error?}
+initials(name) -> string                     // hasta 2 letras
+palette                                      // colores de avatar
+```
+
+- `exportData()` usa `storage.rawKeys()` + `storage.get()`, y **elimina `state.v1.settings.ai.apiKey`** salvo `includeSecrets: true`.
+- `importData` valida el payload, filtra claves permitidas (`state.v1`, `portfolio.v1`, `alerts.v1`, `alerts.history.v1`, `alerts.prefs.v1`, `drawings.*`), y en modo `new` crea un perfil y lo deja activo. En modo `replace` limpia los datos actuales del perfil activo antes de escribir. Devuelve `count`.
+- Tras `switchTo`/`create`+activación, `app.js` recarga la página (`location.reload()`): es la forma segura de que todos los módulos recarguen sus datos.
+
+---
+
+## 18. Comentarios con autor (`js/drawings.js` + `js/notes.js` + `js/chart.js`)
+
+Un comentario es una **marca en el gráfico** con texto y autor, independiente por perfil. Se persiste con los dibujos del símbolo.
+
+### 18.1 Modelo y API en `IV.Drawings`
+
+```js
+// drawing tipo 'comment'
+{ id, type:'comment', points:[{t, price}], text, author, created, updated,
+  color, width, style }   // width/style no se usan para pintar el pin
+
+// Herramienta nueva en tools (y en la toolbar):
+{ id:'comment', name:'Comentario', key:'C', points:1,
+  hint:'Haz clic en el gráfico para colocar un comentario' }
+
+createComment({t, price, text, author}) -> drawing|null  // texto vacío -> null
+getComments(symbolId?) -> [{id, t, price, text, author, created, updated}]  // símbolo activo si se omite
+updateComment(id, {text, author}) -> boolean
+deleteComment(id) -> boolean
+```
+
+- Al usar la herramienta `comment`: un clic en el gráfico pide el texto con `IV.util.prompt` (multilínea, obligatorio); si se cancela no se crea nada. `author` = `IV.util.profiles.currentName()`.
+- Pintado del pin: círculo relleno con borde y un icono/`…`; etiqueta a la derecha con **autor · fecha relativa** y el texto truncado (máx. ~2 líneas / 240 px) sobre chip translúcido. Debe ser legible en tema claro y oscuro y no tapar el crosshair.
+- Doble clic sobre un comentario con la herramienta `cursor` lo edita (`prompt`); `Supr` lo borra; arrastrarlo mueve el ancla.
+- **Evento de bus:** `IV.util.bus.emit('drawings:changed', {symbolId, count})` en cualquier alta/baja/edición/persistencia (los demás módulos lo usan para refrescar).
+
+### 18.2 `chart.centerOn(time, price?)`
+
+```js
+chart.centerOn(time, price, {minBars}) -> boolean
+```
+
+- Centra en el gráfico la vela cuyo `t` es el más cercano a `time` (búsqueda binaria; si queda fuera de la serie, acerca el borde). Mantiene el zoom actual (mínimo 20 velas) y no altera la escala de precio. Devuelve `true` si pudo moverse.
+
+### 18.3 Pestaña "Notas" (`js/notes.js` → `IV.Notes`)
+
+```js
+IV.Notes.mount(el, ctx)     // construye la pestaña completa
+IV.Notes.refresh()
+```
+
+- Cabecera: `Comentarios · <símbolo>` con contador; botón **"Comentar en el gráfico"** (activa `IV.Drawings.setTool('comment')` y `ctx.toast('Haz clic en el gráfico…')`) y formulario rápido (textarea + "Añadir en la última vela": usa el cierre y la hora de la última vela de `ctx.getCandles()`).
+- Lista ordenada por fecha desc: autor (iniciales/color de perfil), fecha (`fmt.dateTime`), precio, texto, acciones **Ir** (`chart.centerOn(t)` + `IV.Drawings.select(id)`), **Editar** (`prompt`), **Eliminar** (confirmación).
+- Estado vacío con explicación y botón para comentar.
+- Se actualiza al escuchar `drawings:changed` y `app:symbol`. Estilos prefijados `nt-*` inyectados una vez en `<style id="notes-css">`.
+- No depende del orden de inicialización; comprueba existencia de `IV.Drawings`, `IV.Chart` y `IV.util.profiles`.
+
+---
+
+## 19. Abrir/Guardar `.json` (`js/app.js` + `js/util.js`)
+
+Formato de archivo (extensión `.json`):
+
+```json
+{
+  "format": "invertrack.profile",
+  "version": 1,
+  "exportedAt": "2026-12-03T16:20:00.000Z",
+  "profile": { "name": "Raymond" },
+  "data": {
+    "state.v1": { "symbolId": "BTCUSDT", "watchlist": [], "settings": { } },
+    "drawings.BTCUSDT": [ { "type": "comment", "text": "…", "author": "Raymond" } ],
+    "portfolio.v1": { "cash": 0, "positions": [] },
+    "alerts.v1": [],
+    "alerts.history.v1": []
+  }
+}
+```
+
+- **Guardar:** botón en el menú de perfil y en Ajustes → "Guardar mi perfil en .json". Descarga `invertrack_<perfil>_<AAAA-MM-DD>.json` con `IV.util.profiles.exportData()` (sin `apiKey` por defecto). Debe indicar qué contiene (nº de símbolos con dibujos, comentarios, posiciones y alertas).
+- **Abrir:** botón "Abrir .json…" (menú de perfil y Ajustes). Flujo:
+  1. `IV.util.pickFile('.json')`.
+  2. Validar JSON y normalizar (`format` nuevo o copia antigua de InverTrack); si no es válido, error claro.
+  3. Modal de vista previa: nombre del perfil, fecha, nº de símbolos con dibujos, nº de comentarios, posiciones, alertas, ajustes; y elección:
+     - **Reemplazar los datos de este perfil** (destructivo, pide confirmación explícita),
+     - **Crear un perfil nuevo con estos datos** (recomendado; nombre editable).
+  4. Aplicar con `IV.util.profiles.importData(...)` y recargar la página.
+- Los datos NO viajan a ningún servidor: el archivo lo elige y lo guarda el usuario.
+- En el menú de perfil: crear, cambiar, renombrar, eliminar, guardar `.json` y abrir `.json`. Chip de perfil en la barra superior con iniciales + nombre.
+
+---
+
+## 20. Publicación en GitHub Pages
+
+- La app es un sitio estático: `index.html` + `css/` + `js/` funcionan en `https://<usuario>.github.io/<repo>/` porque todas las rutas son relativas.
+- Añadir `.nojekyll` en la raíz para que GitHub no procese los archivos con Jekyll.
+- No hay secretos en el repositorio (las claves de IA se guardan en el navegador del usuario).
+- Documentar en `docs/GITHUB_PAGES.md`: crear repositorio, subir contenido, Settings → Pages → Deploy from a branch → `main` / `(root)`, esperar, abrir URL; cómo verificar (cambiar perfil, crear comentario, recargar y comprobar persistencia), y la advertencia de que los datos son locales por navegador (hacer copia `.json` para moverlos).
+- Cada visitante tendrá sus propios datos y perfiles: el `localStorage` es por origen y navegador, y no se comparte entre usuarios.
+

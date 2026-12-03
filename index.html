@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InverTrack · Análisis de inversiones</title>
+<meta name="description" content="InverTrack: gráficos de velas, dibujos, indicadores, alertas y análisis con IA para criptomonedas, acciones e índices. Funciona en el navegador, sin instalaciones.">
+<meta name="color-scheme" content="dark light">
+<link rel="stylesheet" href="css/app.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23131722'/%3E%3Cpath d='M6 23l6-7 4 4 9-11' fill='none' stroke='%2326a69a' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<div id="bootError" class="boot-error hidden" role="alert"></div>
+
+<div id="app" class="app">
+
+  <!-- ===================== BARRA SUPERIOR ===================== -->
+  <header class="topbar">
+    <div class="brand" title="InverTrack">
+      <span class="brand-mark" aria-hidden="true">◮</span>
+      <span class="brand-name">Inver<span>Track</span></span>
+      <span class="brand-tag">v1.0</span>
+    </div>
+
+    <div class="sym-header">
+      <button class="sym-pick" id="btnSymbolPicker" title="Buscar símbolo (Ctrl+K)">
+        <span class="sym-pick-name" id="topSymLabel">BTC/USDT</span>
+        <span class="sym-pick-sub" id="topSymName">Bitcoin</span>
+        <svg class="chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 3l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+      <div class="sym-live">
+        <span class="sym-price" id="topPrice">—</span>
+        <span class="sym-chg" id="topChange">—</span>
+      </div>
+    </div>
+
+    <div class="topbar-spacer"></div>
+
+    <div class="topbar-actions">
+      <button class="profile-chip" id="btnProfile" title="Perfiles de usuario, guardar y abrir .json">
+        <span class="pc-avatar" id="profileInitials">MI</span>
+        <span class="pc-name" id="profileName">Mi perfil</span>
+      </button>
+      <button class="btn ghost" id="btnNewAlert" title="Crear alerta de precio (Ctrl+Alt+A)">＋ Aviso</button>
+      <button class="btn ghost" id="btnAI" title="Análisis con IA">✦ IA</button>
+      <button class="btn icon" id="btnTheme" title="Cambiar tema (claro / oscuro)">☾</button>
+      <button class="btn icon" id="btnHelp" title="Atajos de teclado y ayuda">?</button>
+      <div class="conn" id="connStatus" title="Estado de la conexión de datos">
+        <span class="dot"></span><span class="conn-label" id="connLabel">conectando</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================== ÁREA DE TRABAJO ===================== -->
+  <main class="workspace">
+
+    <!-- ---------- Panel izquierdo: watchlist ---------- -->
+    <aside class="left-panel" id="leftPanel">
+      <div class="panel-head">
+        <div class="panel-title">Lista de seguimiento</div>
+        <div class="head-actions">
+          <button class="btn icon" id="btnAddSymbol" title="Añadir símbolo">＋</button>
+          <button class="btn icon" id="btnCollapseLeft" title="Ocultar panel">‹</button>
+        </div>
+      </div>
+      <div class="watch-head">
+        <span>Símbolo</span><span class="ta-r">Último</span><span class="ta-r">24 h</span>
+      </div>
+      <div class="watchlist" id="watchlist" role="list" aria-label="Lista de seguimiento"></div>
+      <div class="panel-foot">
+        <div class="foot-row"><span>Cotizaciones</span><b id="leftSource">—</b></div>
+        <div class="foot-row"><span>Actualizado</span><b id="leftUpdated">—</b></div>
+      </div>
+    </aside>
+
+    <!-- ---------- Centro: gráfico ---------- -->
+    <section class="chart-area">
+      <div class="chart-toolbar">
+        <div class="tf-bar" id="intervalBar" role="group" aria-label="Marco temporal"></div>
+        <div class="toolbar-right">
+          <div class="dropdown" id="indDropdown">
+            <button class="btn ghost" id="btnIndicators" aria-haspopup="true">Indicadores ▾</button>
+            <div class="dropdown-menu" id="indMenu"></div>
+          </div>
+          <div class="dropdown" id="paneDropdown">
+            <button class="btn ghost" id="btnPane" aria-haspopup="true">Oscilador ▾</button>
+            <div class="dropdown-menu" id="paneMenu"></div>
+          </div>
+          <button class="btn icon" id="btnFit" title="Ajustar vista (doble clic en el gráfico)">⛶</button>
+          <button class="btn icon" id="btnSnapshot" title="Descargar captura del gráfico (PNG)">⤓</button>
+        </div>
+      </div>
+
+      <div class="chart-wrap" id="chartWrap">
+        <div class="draw-toolbar" id="drawToolbar" role="toolbar" aria-label="Herramientas de dibujo"></div>
+        <div class="chart-host" id="chartHost"></div>
+        <div class="chart-msg hidden" id="chartMsg"></div>
+        <div class="draw-stylebar hidden" id="drawStylebar"></div>
+      </div>
+
+      <div class="chart-statusbar" id="chartStatus">
+        <span id="stSym">—</span>
+        <span class="sep">·</span>
+        <span id="stCandles">— velas</span>
+        <span class="sep">·</span>
+        <span id="stRange">—</span>
+        <span class="sep">·</span>
+        <span id="stUpdated">—</span>
+        <span class="sep">·</span>
+        <span id="stLatency">—</span>
+        <span class="grow"></span>
+        <span class="st-demo hidden" id="stDemo">Datos demo</span>
+        <span class="st-hint" id="stHint">Rueda: zoom · Arrastrar: desplazar · Doble clic: reiniciar</span>
+      </div>
+    </section>
+
+    <!-- ---------- Panel derecho: IA / cartera / avisos / ajustes ---------- -->
+    <aside class="right-panel" id="rightPanel">
+      <div class="panel-head right-head">
+        <div class="tabs" id="rightTabs" role="tablist">
+          <button class="tab active" data-tab="ai" role="tab" aria-selected="true">✦ IA</button>
+          <button class="tab" data-tab="portfolio" role="tab" aria-selected="false">Cartera</button>
+          <button class="tab" data-tab="alerts" role="tab" aria-selected="false">Avisos<span class="tab-badge hidden" id="alertsBadge">0</span></button>
+          <button class="tab" data-tab="notes" role="tab" aria-selected="false">Notas<span class="tab-badge hidden" id="notesBadge">0</span></button>
+          <button class="tab" data-tab="settings" role="tab" aria-selected="false">Ajustes</button>
+        </div>
+        <button class="btn icon" id="btnCollapseRight" title="Ocultar panel">›</button>
+      </div>
+      <div class="tab-body" id="tabBody">
+        <div class="tab-pane active" id="tab-ai" data-pane="ai" role="tabpanel"></div>
+        <div class="tab-pane" id="tab-portfolio" data-pane="portfolio" role="tabpanel"></div>
+        <div class="tab-pane" id="tab-alerts" data-pane="alerts" role="tabpanel"></div>
+        <div class="tab-pane" id="tab-notes" data-pane="notes" role="tabpanel"></div>
+        <div class="tab-pane" id="tab-settings" data-pane="settings" role="tabpanel"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- ===================== PIE ===================== -->
+  <footer class="statusbar">
+    <span class="sb-brand">InverTrack</span>
+    <span class="sb-item" id="sbSymbol">—</span>
+    <span class="sb-item" id="sbSource">Fuente: —</span>
+    <span class="sb-item" id="sbTf">1 h</span>
+    <span class="grow"></span>
+    <span class="sb-item sb-warn" id="sbDemoNotice"></span>
+    <span class="sb-item sb-disclaimer" title="InverTrack no es asesoría financiera. Opera bajo tu responsabilidad.">No es asesoría financiera</span>
+    <span class="sb-item" id="sbClock">—</span>
+  </footer>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+<div id="modalRoot"></div>
+
+<noscript>
+  <div style="padding:24px;font-family:sans-serif;color:#ddd;background:#131722">
+    InverTrack necesita JavaScript activado para funcionar.
+  </div>
+</noscript>
+
+<!-- Módulos: scripts clásicos para permitir abrir con doble clic (file://) -->
+<script src="js/util.js"></script>
+<script src="js/indicators.js"></script>
+<script src="js/market.js"></script>
+<script src="js/chart.js"></script>
+<script src="js/drawings.js"></script>
+<script src="js/portfolio.js"></script>
+<script src="js/alerts.js"></script>
+<script src="js/notes.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

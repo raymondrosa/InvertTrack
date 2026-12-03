@@ -1,0 +1,16 @@
+# InverTrack · archivos a excluir del repositorio
+# (los datos de usuario NO se guardan en archivos: viven en el navegador)
+
+# Sistema operativo
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Logs / temporales
+*.log
+*.tmp
+*.bak
+
+# Generados por las herramientas de captura/verificación
+tools/shot.html
+tools/_tmp*

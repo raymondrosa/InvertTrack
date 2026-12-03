@@ -1,0 +1,347 @@
+# InverTrack
+
+**InverTrack** es una aplicación web de análisis de inversiones tipo *TradingView*, pensada para llevar tus posiciones, dibujar sobre el gráfico, crear alertas en tiempo real y apoyarte en una IA que analiza los datos técnicos y fundamentales. Está hecha en **HTML + CSS + JavaScript puro**, sin instalaciones, sin servidores y sin librerías externas: se abre con doble clic en el navegador.
+
+Cada usuario tiene **perfiles independientes** (marcas, comentarios firmados, cartera y alertas propios) y puede **guardar o abrir su trabajo en un archivo `.json`**. Es apta para publicarse gratis en **GitHub Pages** ([guía paso a paso](docs/GITHUB_PAGES.md)).
+
+> ⚠️ InverTrack es una herramienta **educativa**. No es asesoría financiera ni recomendación de inversión. Los datos pueden tener retrasos o errores; verifica siempre con tu bróker.
+
+![Vista principal de InverTrack](tools/shots/main.png)
+
+| Análisis con IA | Dibujos y niveles |
+|---|---|
+| ![Pestaña IA](tools/shots/ai.png) | ![Dibujos](tools/shots/drawings.png) |
+
+| Notas y comentarios firmados | Perfiles independientes y copias `.json` |
+|---|---|
+| ![Notas](tools/shots/notes.png) | ![Perfiles](tools/shots/profiles.png) |
+
+---
+
+## 1. Cómo abrirla
+
+Tienes dos opciones:
+
+| Opción | Archivo | Cuándo usarla |
+|---|---|---|
+| **Recomendada** | `InverTrack.html` | Un único archivo autocontenido. Doble clic y listo. Es el que puedes copiar a otra carpeta, a un pendrive o enviar por correo. |
+| Desarrollo | `index.html` | Igual de funcional, pero carga `css/app.css` y `js/*.js` por separado. Útil si vas a modificar el código. |
+
+Abre el archivo con **Chrome, Edge, Firefox o Safari** actualizados. No hace falta servidor local: la app funciona desde `file://` y habla directamente con las APIs de datos desde tu navegador.
+
+> Si algún día quieres servirla localmente (por ejemplo, para evitar restricciones muy raras de `file://`), cualquier servidor estático sirve: `python -m http.server` desde la carpeta del proyecto y abre `http://localhost:8000`.
+
+---
+
+## 2. Primeros pasos
+
+1. Al abrir, verás el gráfico de **BTC/USDT en 1 h** con la lista de seguimiento a la izquierda.
+2. Cambia de símbolo con el botón del nombre (arriba a la izquierda) o con **Ctrl + K**. Puedes buscar cripto (`ETH`, `SOL`), acciones (`AAPL`, `NVDA`), índices (`^GSPC`, `^IXIC`) o divisas (`EUR/USD`).
+3. Cambia el marco temporal en la barra superior del gráfico: `1m · 5m · 15m · 30m · 1h · 4h · 1d · 1w`.
+4. Arrastra el gráfico para desplazarte, usa la rueda para hacer zoom y haz doble clic para reiniciar la vista.
+5. A la derecha tienes cuatro pestañas: **IA**, **Cartera**, **Avisos** y **Ajustes**.
+
+La primera vez que entres en **Ajustes** verás el estado de los proveedores de datos. Las criptomonedas funcionan sin configurar nada; para acciones, índices y divisas reales necesitas una clave gratuita (ver §6).
+
+---
+
+## 3. El gráfico
+
+- **Velas japonesas** con volumen, ejes de precio y tiempo, cuadrícula y línea de último precio.
+- **Indicadores superpuestos** (menú *Indicadores*): EMA 20/50/200, SMA 20/50/200, Bandas de Bollinger 20 y VWAP. Se pueden combinar y se guardan en tu configuración.
+- **Oscilador inferior** (menú *Oscilador*): RSI 14, MACD (12, 26, 9) o Estocástico (14, 3). También se guarda.
+- **Crosshair** con lectura OHLC en la barra de estado.
+- Botón **⛶** para ajustar la vista a las últimas velas y **⤓** para descargar una **captura PNG** del gráfico (incluye tus dibujos).
+- Barra de estado inferior con fuente de datos, número de velas, actualización y aviso si estás en modo demo.
+
+### Herramientas de dibujo
+
+Barra vertical a la izquierda del gráfico. Se guardan **automáticamente por símbolo** y siguen ahí cuando vuelves más tarde.
+
+| Herramienta | Tecla | Qué hace |
+|---|---|---|
+| Seleccionar | `V` | Selecciona, arrastra y edita dibujos |
+| Línea de tendencia | `T` | Segmento entre dos puntos |
+| Rayo | `R` | Línea que se prolonga a la derecha |
+| Línea horizontal | `H` | Nivel de precio |
+| Línea vertical | `J` | Marca temporal |
+| Rectángulo | `B` | Zona resaltada |
+| Retroceso de Fibonacci | `F` | Niveles 0 · 0.236 · 0.382 · 0.5 · 0.618 · 0.786 · 1 |
+| Texto | `X` | Nota anclada a un punto |
+| Comentario | `C` | Comentario firmado con tu perfil (pin en el gráfico) |
+| Flecha | `A` | Señala un movimiento |
+| Medir | `M` | Distancia en precio, % y barras |
+| Posición | `P` | Entrada / stop / objetivo con caja verde-roja y R:R |
+
+Al seleccionar un dibujo aparece una barra para cambiar **color, grosor y estilo** (sólido, discontinuo, punteado), eliminarlo o cerrar la selección. `Supr` borra, `Esc` cancela. Puedes activar un dibujo de nuevo desde el gráfico con doble clic para editarlo.
+
+**Comentarios firmados.** La herramienta `C` coloca un comentario en el punto del gráfico que elijas: se guarda con tu nombre de perfil y la fecha, se dibuja como un pin y queda listado en la pestaña **Notas**, desde donde puedes ir al punto exacto, editarlo o eliminarlo. Son independientes para cada perfil y se incluyen en la copia `.json`.
+
+---
+
+## 4. Alertas en tiempo real
+
+Pestaña **Avisos** (o botón `＋ Aviso` / `Ctrl + Alt + A`).
+
+- **Condiciones**: precio por encima / por debajo, cruce al alza / a la baja, variación % 24 h y **RSI** del símbolo activo.
+- **Disparo**: notificación del navegador, sonido, aviso emergente y entrada en el **historial** (últimas 100). Las alertas de precio se dibujan como **líneas horizontales** sobre el gráfico.
+- Se mantienen activas aunque estés en otra pestaña del navegador (mientras la app siga abierta).
+- La primera vez el navegador pedirá permiso para notificaciones; si lo deniegas, seguirás viendo los avisos en pantalla y oyendo el sonido.
+- Puedes silenciar el sonido o las notificaciones en **Ajustes → Alertas y notificaciones**.
+
+---
+
+## 5. Cartera
+
+Pestaña **Cartera**.
+
+- Añade posiciones con **símbolo, cantidad y precio medio de compra**. Cantidades fraccionarias permitidas (cripto).
+- Calcula en vivo: **valor de mercado**, **capital invertido**, **P&L** absoluto y %, P&L del día, mejor y peor posición.
+- **Donut de asignación** por activo y aviso si una posición supera el 40 % de la cartera (concentración).
+- Puedes editar o eliminar posiciones en cualquier momento y añadir **efectivo** a la cartera.
+- **Exportar** la cartera a CSV o JSON y **volver a importarla**. Si no hay cotización de un activo, se usa el precio medio y se marca como estimado.
+- Todo se guarda en tu navegador; nada sale de tu equipo.
+
+---
+
+## 6. Datos de mercado
+
+| Clase de activo | Proveedor por defecto | ¿Necesita clave? | Tiempo real |
+|---|---|---|---|
+| **Criptomonedas** | Binance REST + WebSocket | No | Sí (WebSocket, ~1 s) |
+| **Acciones, ETF** | Twelve Data (o Yahoo con proxy) | Sí* | Polling cada 20 s |
+| **Índices** | Twelve Data (o Yahoo con proxy) | Sí* | Polling cada 20 s |
+| **Divisas / materias primas** | Twelve Data (o Yahoo con proxy) | Sí* | Polling cada 20 s |
+| **Fundamentales cripto** | CoinGecko | No | Bajo demanda |
+| **Fundamentales acciones** | Twelve Data | Sí* | Bajo demanda |
+
+\* Sin clave, esos activos se muestran con **datos demo** claramente marcados. Las criptomonedas siguen siendo reales.
+
+### Configurar acciones e índices reales (gratis)
+
+1. Crea una cuenta gratuita en [twelvedata.com](https://twelvedata.com) y copia tu **API key**.
+2. En InverTrack: **Ajustes → Datos de mercado → Clave de Twelve Data**.
+3. Pega la clave y pulsa **Probar acciones/índices**.
+
+El plan gratuito de Twelve Data da 800 peticiones al día y 8 por minuto: suficiente para una watchlist pequeña con actualizaciones cada 20–30 s. Si necesitas más, sube el plan o usa un proxy propio hacia Yahoo Finance (`Ajustes → Proxies CORS`).
+
+### Criptomonedas
+
+- Se obtienen de **Binance** (klines + ticker + WebSocket). Si tu país bloquea `api.binance.com`, en Ajustes puedes cambiar a `data-api.binance.vision` o `api.binance.us`.
+- El WebSocket da velas en tiempo real y actualiza la watchlist al instante.
+- Puedes escribir pares personalizados en el buscador (por ejemplo `PEPEUSDT`).
+
+### Modo demo
+
+Si un proveedor falla o no está configurado, InverTrack puede generar **datos sintéticos realistas** para que puedas probar toda la app sin conexión (velas, cotizaciones, alertas, cartera e IA). Los datos demo se marcan con el aviso **«Datos demo»** en el gráfico y en la barra inferior. Puedes desactivarlo en Ajustes.
+
+> Las APIs públicas tienen límites de peticiones y restricciones geográficas. Si ves "sin conexión" o datos demo, revisa tu red, el proveedor en Ajustes y los límites de tu clave.
+
+---
+
+## 7. La IA integrada
+
+La pestaña **✦ IA** funciona **sin configurar nada**: incluye un **motor local de análisis** que calcula y redacta en español un informe técnico y fundamental con los datos reales que ya tiene el gráfico.
+
+### Qué analiza el motor local
+
+- **Tendencia y estructura**: alineación de EMAs/SMAs, precio frente a la media de 200, máximos y mínimos crecientes/decrecientes (enfoque multi-marco: actual + diario).
+- **Momentum**: RSI, MACD, Estocástico.
+- **Volatilidad y riesgo**: ATR, ancho de Bollinger, régimen de volatilidad, stop sugerido por ATR.
+- **Niveles clave**: soportes y resistencias agrupados por toques, pivotes recientes y plan de operación con entrada/stop/objetivos y R:R.
+- **Volumen**: media de 20 velas, volumen relativo.
+- **Patrones** de velas detectados (martillo, envolvente, doji, tres soldados…).
+- **Fundamental**: capitalización, volumen, oferta circulante/máxima, ATH, P/E, dividendo, beta, rango de 52 semanas, variaciones 7/30/90 días… según el activo.
+- **Resumen y veredicto** con una puntuación de −100 a +100 y tono prudente.
+
+También incluye un **chat contextual** ("¿cómo está la tendencia?", "¿dónde pongo el stop?", "riesgos del activo", "analiza mi cartera") que responde con los números del activo abierto.
+
+### Conectar un LLM (opcional)
+
+Puedes conectar un modelo de lenguaje para informes y respuestas más ricos:
+
+1. **Ajustes → Inteligencia artificial**.
+2. Elige proveedor: **OpenAI**, **DeepSeek**, **OpenRouter**, **Google Gemini** u **Otro (compatible OpenAI)**.
+3. Pega tu clave de API y el modelo (por ejemplo `gpt-4o-mini`, `deepseek-chat`, `gemini-2.0-flash`).
+4. Vuelve a la pestaña IA. El estado mostrará "IA conectada".
+
+Notas importantes:
+
+- La clave se guarda **solo en el `localStorage` de tu navegador** y se envía únicamente al proveedor que elijas. No pasa por ningún servidor de InverTrack (no existe).
+- Algunos proveedores bloquean peticiones directas desde el navegador por **CORS**. Si ves un error de red/CORS, usa otro proveedor, un endpoint con CORS habilitado o tu propio proxy.
+- OpenRouter tiene modelos gratuitos; sirve para probar sin gastar.
+- Sin clave, todo el análisis local sigue funcionando **sin internet**.
+
+---
+
+## 8. Ajustes, perfiles y copias de seguridad
+
+### Perfiles de usuario independientes
+
+El botón con tu **avatar** (arriba a la derecha) abre el gestor de perfiles:
+
+- **Crear perfil**: cada perfil guarda sus propios dibujos, comentarios, cartera, alertas y ajustes. Útil si compartes el navegador.
+- **Usar / Renombrar / Eliminar**: cambia de perfil cuando quieras (la app recarga con tus datos). El nombre se usa para **firmar los comentarios**.
+- Los datos de cada perfil se guardan por separado en el navegador (`localStorage`). En una web publicada, **cada visitante tiene sus propios perfiles**; no se comparte nada entre usuarios.
+
+### Guardar y abrir `.json`
+
+- **Guardar mi perfil (.json)**: descarga un archivo con tus ajustes, dibujos, comentarios, cartera y alertas. Por seguridad, **no incluye las claves de API** salvo que lo marques explícitamente.
+- **Abrir un .json…**: muestra un resumen del archivo (símbolos, comentarios, posiciones, alertas) y permite:
+  - **Crear un perfil nuevo** con esos datos (recomendado; no toca tu perfil actual), o
+  - **Reemplazar** los datos del perfil activo (pide confirmación).
+- Atajos: `Ctrl + Shift + S` guardar, `Ctrl + Shift + O` abrir.
+
+### Otros ajustes
+
+- **Apariencia**: tema oscuro (estilo TradingView) o claro.
+- **Datos de mercado**: servidor de Binance, proveedor de acciones, claves opcionales, proxies CORS, frecuencia de actualización y modo demo. Botones para **probar** cripto y acciones.
+- **Alertas**: sonido y notificaciones.
+- **Mis datos**: guardar/abrir `.json`, gestionar perfiles, borrar dibujos o borrar los datos del perfil activo.
+- **Acerca de**: versión, fuentes y aviso legal.
+
+Todo se guarda en el `localStorage` de tu navegador. Si limpias los datos del sitio, borras el perfil local: guarda un `.json` de vez en cuando.
+
+---
+
+## 9. Atajos de teclado
+
+| Atajo | Acción |
+|---|---|
+| `Ctrl + K` | Buscar símbolo |
+| `Ctrl + Alt + A` | Nueva alerta |
+| `Ctrl + Shift + S` | Guardar mi perfil en `.json` |
+| `Ctrl + Shift + O` | Abrir un perfil desde `.json` |
+| `V` | Cursor / seleccionar |
+| `T` | Línea de tendencia |
+| `R` | Rayo |
+| `H` | Línea horizontal |
+| `J` | Línea vertical |
+| `B` | Rectángulo |
+| `F` | Retroceso de Fibonacci |
+| `X` | Texto |
+| `C` | Comentario firmado |
+| `A` | Flecha |
+| `M` | Medir |
+| `P` | Posición (entrada/stop/objetivo) |
+| `Supr` | Eliminar dibujo seleccionado |
+| `Esc` | Cancelar / cerrar |
+| Rueda | Zoom |
+| Arrastrar | Desplazar |
+| Doble clic | Reiniciar vista |
+
+---
+
+## 10. Problemas frecuentes
+
+**No aparecen precios reales, todo está en modo demo.**
+Comprueba tu conexión y, en Ajustes, pulsa *Probar datos de cripto*. Si Binance está bloqueado en tu red, cambia el servidor (`data-api.binance.vision` o `api.binance.us`). Para acciones/índices configura la clave de Twelve Data.
+
+**Las acciones muestran datos demo.**
+Es lo esperado sin clave. Twelve Data es gratis; no necesitas tarjeta para el plan básico.
+
+**La IA dice "clave inválida" o error CORS.**
+Revisa que la clave esté bien pegada, que la URL base corresponda al proveedor y que el modelo exista en tu cuenta. Si es CORS, prueba otro proveedor (DeepSeek/OpenRouter/Gemini suelen permitirlo) o tu propio proxy.
+
+**No llegan notificaciones del navegador.**
+Debes conceder el permiso al pulsar *Activar notificaciones* en la pestaña Avisos. Si lo denegaste, restablécelo en la configuración del sitio del navegador.
+
+**He cambiado de navegador / equipo y no tengo mis datos.**
+Los datos viven en el navegador y son independientes por usuario. En el equipo original: avatar → **Guardar mi perfil (.json)**. En el nuevo: avatar → **Abrir un .json…** → *Crear un perfil nuevo*.
+
+**Varias personas usan la misma página / el mismo navegador.**
+Cada una puede crear su propio **perfil** con el botón del avatar: los dibujos, comentarios, cartera y alertas quedan aislados. En una web publicada, además, cada navegador es independiente por defecto.
+
+**¿Puedo publicarlo en GitHub Pages?**
+Sí. Es un sitio estático que funciona en `https://tu-usuario.github.io/tu-repo/`. Instrucciones paso a paso en [docs/GITHUB_PAGES.md](docs/GITHUB_PAGES.md). Cada visitante conserva sus datos en su propio navegador; el repositorio no almacena marcas ni comentarios.
+
+**El gráfico se ve raro en pantallas muy pequeñas.**
+InverTrack está pensada para escritorio/tablet. En móvil funciona, pero los paneles se convierten en superposiciones; se recomienda horizontal.
+
+---
+
+## 11. Estructura del proyecto (para desarrollo)
+
+```
+index.html            Shell de la app y orden de carga de scripts
+css/app.css           Tema, layout y componentes globales
+js/util.js            Utilidades: DOM, formato, storage con perfiles, bus, markdown
+js/indicators.js      Indicadores técnicos y snapshot de análisis
+js/market.js          Catálogo, proveedores (Binance/Twelve Data/Yahoo/demo), tiempo real
+js/chart.js           Motor de gráfico canvas (velas, zoom, pan, indicadores, oscilador)
+js/drawings.js        Herramientas de dibujo, comentarios y persistencia
+js/notes.js           Pestaña Notas: comentarios firmados con autor
+js/portfolio.js       Cartera, P&L y asignación
+js/alerts.js          Alertas, notificaciones e historial
+js/ai.js              Motor local de análisis + cliente LLM (streaming)
+js/app.js             Integración, estado, perfiles, .json, watchlist y atajos
+InverTrack.html       Build de un solo archivo (generado)
+build.ps1             Empaqueta css+js dentro de InverTrack.html
+tools/                Arnés de verificación (DOM simulado, smoke test, check-all, capturas)
+tools/shots/          Capturas reales de la interfaz (Edge headless)
+tests/                Pruebas unitarias de lógica pura
+docs/GITHUB_PAGES.md  Guía para publicar en GitHub Pages
+.nojekyll             Evita que GitHub Pages procese el sitio con Jekyll
+SPEC.md               Contratos técnicos entre módulos (para desarrollo)
+```
+
+### Comandos
+
+```powershell
+# Empaquetar el archivo único
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+# Verificación completa (sintaxis + tests + smoke test sin navegador)
+powershell -ExecutionPolicy Bypass -File .\tools\check-all.ps1
+
+# Capturas de la interfaz con Edge headless (opcional, requiere Edge instalado)
+powershell -ExecutionPolicy Bypass -File .\tools\shots.ps1
+```
+
+Los scripts se cargan como **scripts clásicos** (no módulos ES) para que la app funcione desde `file://`. No hay build tools, ni `node_modules`, ni dependencias: todo el JavaScript es propio.
+
+### Publicar en GitHub Pages
+
+1. Crea un repositorio y sube el contenido de esta carpeta (con `.nojekyll`).
+2. **Settings → Pages → Source: Deploy from a branch → `main` / `/ (root)`**.
+3. Abre `https://TU_USUARIO.github.io/TU_REPO/` en 1–2 minutos.
+
+Guía completa con verificación y solución de problemas: **[docs/GITHUB_PAGES.md](docs/GITHUB_PAGES.md)**.
+
+Cada visitante guarda sus propias marcas, comentarios y cartera en su navegador (y puede tener varios perfiles); para mover datos entre equipos se usa el `.json`. El repositorio no almacena datos de usuarios.
+
+### Verificación
+
+Este proyecto se validó en tres niveles:
+
+1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.308), dibujos (54), gráfico (49), notas (9), cartera/alertas (46) e IA (19).
+2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **44 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, **perfiles aislados**, **export/import `.json`** y **comentarios**).
+3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 15 escenarios (vista principal, IA con informe, dibujos, cartera, avisos, notas, perfiles, vista previa de importación `.json`, ajustes, buscador, tema claro, marco diario, acciones en demo y layouts a 1024 px) revisados visualmente.
+
+Resultado final: **check-all en verde** (`tools/check-all.ps1`), arranque limpio (sin banner de error) y el archivo único `InverTrack.html` probado abriéndolo directamente desde disco.
+
+### Añadir un símbolo al catálogo
+
+En `js/market.js`, añade un objeto al catálogo:
+
+```js
+{ id: 'AAPL', label: 'AAPL', name: 'Apple Inc.', type: 'stock', currency: 'USD',
+  exchange: 'NASDAQ', basePrice: 230, sources: { yahoo: 'AAPL', twelvedata: 'AAPL' } }
+```
+
+`basePrice` se usa para generar datos demo realistas.
+
+---
+
+## 12. Privacidad
+
+- No hay backend ni telemetría. La app no envía nada a ningún servidor propio.
+- Las peticiones de datos van directamente a los proveedores que configures (Binance, CoinGecko, Twelve Data, Yahoo o el LLM que elijas).
+- Tus dibujos, cartera, alertas y ajustes se guardan en el almacenamiento local del navegador.
+- Las claves de API se guardan en ese mismo almacenamiento. Si compartes el equipo, borra la clave al terminar.
+
+---
+
+## 13. Aviso legal
+
+InverTrack se ofrece "tal cual", con fines educativos y de análisis personal. No garantiza la exactitud, disponibilidad ni puntualidad de los datos de mercado. **No es asesoría financiera.** Las decisiones de inversión y sus consecuencias son responsabilidad exclusiva del usuario.
