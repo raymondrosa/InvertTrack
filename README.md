@@ -16,6 +16,10 @@ Cada usuario tiene **perfiles independientes** (marcas, comentarios firmados, ca
 |---|---|
 | ![Notas](tools/shots/notes.png) | ![Perfiles](tools/shots/profiles.png) |
 
+| Rayo con nota asociada | Coordenadas exactas (fecha/hora/precio) |
+|---|---|
+| ![Rayo con nota](tools/shots/ray-note.png) | ![Coordenadas](tools/shots/coords.png) |
+
 | Vista tableta (forzada) | Vista móvil (automática) |
 |---|---|
 | ![Tableta](tools/shots/tablet.png) | ![Móvil](tools/shots/mobile.png) |
@@ -66,7 +70,7 @@ Barra vertical a la izquierda del gráfico. Se guardan **automáticamente por s�
 |---|---|---|
 | Seleccionar | `V` | Selecciona, arrastra y edita dibujos |
 | Línea de tendencia | `T` | Segmento entre dos puntos |
-| Rayo | `R` | Línea que se prolonga a la derecha |
+| Rayo | `R` | Línea que nace en un punto y se prolonga hacia la derecha |
 | Línea horizontal | `H` | Nivel de precio |
 | Línea vertical | `J` | Marca temporal |
 | Rectángulo | `B` | Zona resaltada |
@@ -78,6 +82,10 @@ Barra vertical a la izquierda del gráfico. Se guardan **automáticamente por s�
 | Posición | `P` | Entrada / stop / objetivo con caja verde-roja y R:R |
 
 Al seleccionar un dibujo aparece una barra para cambiar **color, grosor y estilo** (sólido, discontinuo, punteado), eliminarlo o cerrar la selección. `Supr` borra, `Esc` cancela. Puedes activar un dibujo de nuevo desde el gráfico con doble clic para editarlo.
+
+**Coordenadas exactas.** Al seleccionar cualquier dibujo (por ejemplo un rayo) pulsa **«Coordenadas»** en la barra de selección para escribir la **fecha, la hora y el precio exactos** de cada punto. En el rayo, el origen define dónde nace y el segundo punto la dirección/pendiente; la línea se prolonga a la derecha. Puedes teclear valores fuera de la vista actual y usar «Ir al punto» para centrar el gráfico en esa ubicación.
+
+**Notas en los dibujos.** Con un dibujo seleccionado pulsa **«Comentar»** (o «Nota ✓» si ya tiene) para asociarle una nota firmada con tu perfil. Aparecerá un pin de nota en el gráfico y la nota en la pestaña **Notas**, desde donde puedes ir al dibujo, editarla o quitarla sin borrar el dibujo. Las notas se guardan con los dibujos y viajan en la copia `.json`.
 
 **Comentarios firmados.** La herramienta `C` coloca un comentario en el punto del gráfico que elijas: se guarda con tu nombre de perfil y la fecha, se dibuja como un pin y queda listado en la pestaña **Notas**, desde donde puedes ir al punto exacto, editarlo o eliminarlo. Son independientes para cada perfil y se incluyen en la copia `.json`.
 
@@ -338,9 +346,9 @@ Cada visitante guarda sus propias marcas, comentarios y cartera en su navegador 
 
 Este proyecto se validó en tres niveles:
 
-1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.308), dibujos (57), gráfico (49), notas (9), cartera/alertas (46) e IA (24).
-2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **44 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, **perfiles aislados**, **export/import `.json`** y **comentarios**).
-3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 19 escenarios (vista principal, IA con informe, dibujos, cartera, avisos, notas, perfiles, vista previa `.json`, ajustes, buscador, tema claro, marco diario, acciones demo, layouts a 1024 px, **vista tableta**, **vista móvil**, **paneles colapsados** y **ajustes de IA**) revisados visualmente.
+1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.308), dibujos (66), gráfico (49), notas (13), cartera/alertas (46) e IA (24).
+2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **50 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, **perfiles aislados**, **export/import `.json`**, **comentarios**, **coordenadas exactas** y **notas asociadas a dibujos**).
+3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 21 escenarios (vista principal, IA con informe, dibujos, cartera, avisos, notas, perfiles, vista previa `.json`, ajustes, buscador, tema claro, marco diario, acciones demo, layouts a 1024 px, vista tableta, vista móvil, paneles colapsados, ajustes de IA, **rayo con nota** y **modal de coordenadas**) revisados visualmente.
 
 Resultado final: **check-all en verde** (`tools/check-all.ps1`), arranque limpio (sin banner de error) y el archivo único `InverTrack.html` probado abriéndolo directamente desde disco.
 

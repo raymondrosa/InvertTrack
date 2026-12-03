@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- InverTrack · build único generado 2026-12-03 13:30. Edita index.html + css/ + js/ y vuelve a ejecutar build.ps1 -->
+<!-- InverTrack · build único generado 2026-12-03 15:22. Edita index.html + css/ + js/ y vuelve a ejecutar build.ps1 -->
 
 <html lang="es" data-theme="dark">
 <head>
@@ -1670,6 +1670,22 @@ html[data-view="mobile"] #btnPane::after {
   line-height: 1;
 }
 html[data-view="mobile"] .toolbar-right { gap: 3px; }
+
+/* Editor de coordenadas exactas de dibujos */
+.coord-row {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+.coord-row:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.coord-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-3);
+  margin-bottom: 6px;
+}
 
 </style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23131722'/%3E%3Cpath d='M6 23l6-7 4 4 9-11' fill='none' stroke='%2326a69a' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
@@ -9227,6 +9243,12 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
  *   que colisionan se desplazan en vertical (cascada, máx. `COMMENT_MAX_SHIFT`
  *   px y siempre dentro del plot). El pin no se mueve: si el chip se desplaza,
  *   la línea pin→chip hace de línea guía. Solo afecta a chips de comentarios.
+ * - SPEC §21: `updatePoints` reescribe las coordenadas exactas de cualquier
+ *   dibujo (normalizando t/price y validando tamaño/finitos), `setNote` guarda
+ *   o elimina `d.note = {text, author, createdAt, updatedAt}` en cualquier
+ *   dibujo y `getNotes` combina comentarios sueltos + notas asociadas. Los
+ *   dibujos con nota muestran un pin pequeño en su ancla (excepto `comment`,
+ *   que ya pinta su chip) y, al seleccionarlos, un chip con autor + texto.
  */
 (function (global) {
   'use strict';
@@ -9281,6 +9303,9 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
   const COMMENT_SHIFT_STEP = 6;  // paso de búsqueda del desplazamiento (px)
   const COMMENT_MAX_SHIFT = 84;  // desplazamiento vertical máximo por chip (px)
 
+  /* Notas asociadas a cualquier dibujo (SPEC §21.2). */
+  const NOTE_RADIUS = 7;         // radio del pin pequeño de nota
+
   const UI_FONT = '"Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
 
   function svg(body) {
@@ -9302,7 +9327,7 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     },
     {
       id: 'ray', name: 'Rayo', key: 'R', points: 2,
-      hint: 'Clic en el origen y por el punto por donde pasa el rayo.',
+      hint: 'Haz clic en el origen; se extiende a la derecha. Edita sus coordenadas exactas desde la barra de selección.',
       icon: svg('<path d="M3 19L17 7"/><path d="M12 6h6v6"/>')
     },
     {
@@ -9782,6 +9807,22 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     return LINE_STYLES.indexOf(s) >= 0 ? s : DEF_STYLE.style;
   }
 
+  /** Texto de nota normalizado (vacío => la nota se elimina). */
+  function cleanNoteText(text) { return cleanCommentText(text); }
+
+  /** Normaliza la nota asociada a un dibujo (SPEC §21.2). */
+  function cleanNote(raw, fallbackCreated, fallbackUpdated) {
+    if (!raw || typeof raw !== 'object') return null;
+    const text = cleanNoteText(raw.text);
+    if (!text) return null;
+    return {
+      text: text,
+      author: normalizeAuthor(raw.author) || AUTHOR_FALLBACK,
+      createdAt: isNum(raw.createdAt) ? raw.createdAt : (isNum(fallbackCreated) ? fallbackCreated : Date.now()),
+      updatedAt: isNum(raw.updatedAt) ? raw.updatedAt : (isNum(fallbackUpdated) ? fallbackUpdated : Date.now())
+    };
+  }
+
   function cleanDrawing(raw, opts) {
     opts = opts || {};
     if (!raw || typeof raw !== 'object') return null;
@@ -9819,6 +9860,9 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
       // Al importar/persistir sin autor no se atribuye al perfil activo.
       out.author = normalizeAuthor(raw.author) || AUTHOR_FALLBACK;
     }
+    // Nota asociada (SPEC §21.2): se conserva en cualquier tipo de dibujo.
+    const note = cleanNote(raw.note, out.created, out.updated);
+    if (note) out.note = note;
     return out;
   }
 
@@ -10559,6 +10603,116 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     ctx.restore();
   }
 
+  /* ============================================================
+   * Notas asociadas a dibujos (SPEC §21.2): pin + chip al seleccionar
+   * ============================================================ */
+  function noteAnchorOf(d) {
+    if (!d || d.type === 'comment' || !d.note || !cleanNoteText(d.note.text)) return null;
+    let pts = null;
+    try { pts = screenPts(d); } catch (_) { pts = null; }
+    if (!pts || !pts.length) return null;
+    return pts[0];
+  }
+
+  /** Pin pequeño de nota en el ancla del dibujo (círculo con icono de líneas). */
+  function paintNotePin(ctx, a, color) {
+    const tc = themeColors();
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(a.x, a.y, NOTE_RADIUS, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = tc.bg;
+    ctx.stroke();
+    // Icono de "texto": dos líneas dentro del pin.
+    ctx.strokeStyle = commentInk(color);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(a.x - 2.6, a.y - 1.5);
+    ctx.lineTo(a.x + 2.6, a.y - 1.5);
+    ctx.moveTo(a.x - 2.6, a.y + 1.5);
+    ctx.lineTo(a.x + 0.6, a.y + 1.5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Chip con autor + texto (2 líneas) de la nota del dibujo seleccionado. */
+  function paintNoteChip(ctx, d, a, g) {
+    const tc = themeColors();
+    const color = legibleColor(d.color || DEF_STYLE.color);
+    const measure = function (s) { return ctx.measureText(s).width; };
+    const wrap = wrapCommentLines(d.note.text, COMMENT_MAX_W, COMMENT_MAX_LINES, measure);
+    const lines = wrap.lines.length ? wrap.lines : [''];
+    const author = normalizeAuthor(d.note.author) || AUTHOR_FALLBACK;
+    const header = 'Nota · ' + author;
+
+    ctx.save();
+    ctx.font = '600 10.5px ' + UI_FONT;
+    const headerW = measure(header);
+    ctx.font = '12px ' + UI_FONT;
+    let textW = 0;
+    lines.forEach(function (l) { textW = Math.max(textW, measure(l)); });
+    const box = commentLayout(a.x, a.y, headerW, textW, lines.length, g.plot);
+
+    // Conector pin → chip.
+    ctx.setLineDash([]);
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = 1;
+    const cx = box.x > a.x ? box.x : box.x + box.w;
+    const cy = Math.max(box.y + 6, Math.min(box.y + box.h - 6, a.y));
+    ctx.beginPath();
+    ctx.moveTo(a.x + (box.x > a.x ? NOTE_RADIUS : -NOTE_RADIUS), a.y);
+    ctx.lineTo(cx, cy);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Fondo y borde con colores del tema (legible en claro y oscuro).
+    ctx.fillStyle = tc.bg;
+    ctx.globalAlpha = 0.93;
+    ctx.fillRect(box.x, box.y, box.w, box.h);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 0.95;
+    ctx.strokeRect(box.x + 0.5, box.y + 0.5, Math.max(1, box.w - 1), Math.max(1, box.h - 1));
+    ctx.globalAlpha = 1;
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.font = '600 10.5px ' + UI_FONT;
+    ctx.fillStyle = tc.text2;
+    ctx.fillText(header, box.x + COMMENT_PAD, box.y + COMMENT_PAD - 1,
+      Math.max(1, box.w - COMMENT_PAD * 2));
+    ctx.font = '12px ' + UI_FONT;
+    ctx.fillStyle = tc.text;
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], box.x + COMMENT_PAD,
+        box.y + COMMENT_PAD + COMMENT_HEADER_H + i * COMMENT_LINE_H);
+    }
+    ctx.restore();
+  }
+
+  /** Pins de nota de todos los dibujos + chip del dibujo seleccionado. */
+  function paintNotes(ctx, g) {
+    for (let i = 0; i < state.drawings.length; i++) {
+      const d = state.drawings[i];
+      const a = noteAnchorOf(d);
+      if (!a) continue;
+      try { paintNotePin(ctx, a, legibleColor(d.color || DEF_STYLE.color)); } catch (err) { logErr(err); }
+    }
+    const sel = getSelectedRaw();
+    if (sel && sel.type !== 'comment' && sel.note && cleanNoteText(sel.note.text)) {
+      let pts = null;
+      try { pts = screenPts(sel); } catch (_) { pts = null; }
+      if (pts && pts.length) {
+        try { paintNoteChip(ctx, sel, pts[0], g); } catch (err) { logErr(err); }
+      }
+    }
+  }
+
   function paintDrawing(ctx, d, g, isDraft) {
     if (!d || !Array.isArray(d.points) || !d.points.length) return;
     const pts = screenPts(d);
@@ -10812,6 +10966,7 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
         try { paintDrawing(ctx, vd, g, true); } catch (err) { logErr(err); }
       }
       try { paintComments(ctx, g, vd); } catch (err) { logErr(err); }
+      try { paintNotes(ctx, g); } catch (err) { logErr(err); }
       ctx.restore();
     } catch (err) {
       logErr(err);
@@ -11209,6 +11364,125 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
   /** Comentarios del símbolo activo (o del `symbolId` indicado). */
   function getComments(symbolId) {
     return commentsFrom(commentsSource(symbolId));
+  }
+
+  /* ============================================================
+   * Coordenadas exactas y notas asociadas (SPEC §21)
+   * ============================================================ */
+
+  /**
+   * Reescribe las coordenadas de un dibujo del símbolo activo.
+   * - El array debe tener exactamente TOOL_POINTS[type] elementos.
+   * - Cada punto acepta {t, price}; `hline` solo exige `price` y `vline` solo
+   *   exige `t` (el otro valor se conserva). Un valor presente pero no finito
+   *   invalida la operación.
+   * - Normaliza t/price, actualiza `updated`, conserva los estilos, persiste,
+   *   emite `drawings:changed` y repinta.
+   */
+  function updatePoints(id, points) {
+    const d = getById(id);
+    if (!d) return false;
+    const need = TOOL_POINTS[d.type] || 0;
+    if (!need || !Array.isArray(points) || points.length !== need) return false;
+    const next = [];
+    for (let i = 0; i < need; i++) {
+      const raw = points[i];
+      if (!raw || typeof raw !== 'object') return false;
+      if (raw.t !== undefined && !isNum(raw.t)) return false;
+      if (raw.price !== undefined && !isNum(raw.price)) return false;
+      const needsT = d.type !== 'hline';
+      const needsPrice = d.type !== 'vline';
+      if (needsT && !isNum(raw.t)) return false;
+      if (needsPrice && !isNum(raw.price)) return false;
+      const prev = d.points[i] || { t: 0, price: 0 };
+      const t = isNum(raw.t) ? raw.t : prev.t;
+      const price = isNum(raw.price) ? raw.price : prev.price;
+      if (!isNum(t) || !isNum(price)) return false;
+      next.push({ t: roundTime(t), price: roundPrice(price) });
+    }
+    d.points = next;
+    d.updated = Date.now();
+    persistSoon();
+    notifyChange();
+    schedulePaint();
+    return true;
+  }
+
+  /** Resumen de la nota asociada a un dibujo (SPEC §21.2). */
+  function noteSummary(d) {
+    return {
+      drawingId: d.id,
+      drawingType: d.type,
+      t: d.points[0].t,
+      price: d.points[0].price,
+      text: d.note.text,
+      author: d.note.author,
+      createdAt: d.note.createdAt,
+      updatedAt: d.note.updatedAt
+    };
+  }
+
+  /**
+   * Notas del símbolo activo (o del `symbolId` indicado): comentarios sueltos
+   * (tipo `comment`) + notas asociadas a cualquier otro dibujo, con ancla en su
+   * primer punto. Orden de dibujo.
+   */
+  function getNotes(symbolId) {
+    const list = commentsSource(symbolId);
+    const out = [];
+    if (!Array.isArray(list)) return out;
+    for (let i = 0; i < list.length; i++) {
+      const d = list[i];
+      if (!d || !Array.isArray(d.points) || !d.points[0]) continue;
+      if (d.type === 'comment') {
+        out.push({
+          drawingId: d.id,
+          drawingType: 'comment',
+          t: d.points[0].t,
+          price: d.points[0].price,
+          text: d.text,
+          author: d.author,
+          createdAt: d.created,
+          updatedAt: d.updated
+        });
+        continue;
+      }
+      if (d.note && typeof d.note === 'object' && cleanNoteText(d.note.text)) out.push(noteSummary(d));
+    }
+    return out;
+  }
+
+  /**
+   * Guarda o elimina la nota de un dibujo. Texto vacío/solo espacios elimina
+   * `d.note`; si no, guarda {text, author, createdAt, updatedAt} con el autor
+   * del perfil activo. Devuelve false solo si el id no existe.
+   */
+  function setNote(id, text) {
+    const d = getById(id);
+    if (!d) return false;
+    const clean = cleanNoteText(text);
+    const now = Date.now();
+    if (!clean) {
+      if (!d.note) return true;
+      delete d.note;
+      d.updated = now;
+      persistSoon();
+      notifyChange();
+      schedulePaint();
+      return true;
+    }
+    const prev = d.note && typeof d.note === 'object' ? d.note : null;
+    d.note = {
+      text: clean,
+      author: currentAuthor(),
+      createdAt: prev && isNum(prev.createdAt) ? prev.createdAt : now,
+      updatedAt: now
+    };
+    d.updated = now;
+    persistSoon();
+    notifyChange();
+    schedulePaint();
+    return true;
   }
 
   /**
@@ -11935,6 +12209,11 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     updateComment: updateComment,
     deleteComment: deleteComment,
 
+    /* Coordenadas exactas y notas asociadas (SPEC §21) */
+    updatePoints: updatePoints,
+    setNote: setNote,
+    getNotes: getNotes,
+
     setSymbol: setSymbol,
     refresh: refresh,
     save: save,
@@ -11978,7 +12257,11 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
       COMMENT_SHIFT_STEP: COMMENT_SHIFT_STEP,
       COMMENT_MAX_SHIFT: COMMENT_MAX_SHIFT,
       AUTHOR_FALLBACK: AUTHOR_FALLBACK,
+      NOTE_RADIUS: NOTE_RADIUS,
       cleanCommentText: cleanCommentText,
+      cleanNoteText: cleanNoteText,
+      cleanNote: cleanNote,
+      noteSummary: noteSummary,
       normalizeAuthor: normalizeAuthor,
       currentAuthor: currentAuthor,
       commentHeaderText: commentHeaderText,
@@ -15166,6 +15449,20 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
   const MAX_TEXT = 4000;
   const DEFAULT_PALETTE = ['#2962ff', '#26a69a', '#f5a623', '#e040fb',
     '#ef5350', '#00acc1', '#7e57c2', '#ff7043'];
+  /* Etiqueta visible por tipo de dibujo (SPEC §21.2). */
+  const DRAWING_TYPE_LABELS = {
+    comment: 'Comentario',
+    ray: 'Nota en rayo',
+    trendline: 'Nota en línea de tendencia',
+    hline: 'Nota en línea horizontal',
+    vline: 'Nota en línea vertical',
+    rect: 'Nota en rectángulo',
+    fib: 'Nota en fibonacci',
+    text: 'Nota en texto',
+    arrow: 'Nota en flecha',
+    measure: 'Nota en medición',
+    position: 'Nota en posición'
+  };
 
   const state = {
     mounted: false,
@@ -15290,16 +15587,43 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     return [];
   }
 
-  function commentsForSymbol(symbolId) {
+  /**
+   * Lee las notas del símbolo. Usa la API nueva getNotes() (comentarios sueltos
+   * + notas asociadas a dibujos) y, si aún no existe, cae a getComments().
+   * Devuelve {items, mode:'notes'|'comments'|'none'}.
+   */
+  function loadNotes(symbolId) {
     const D = drawingsApi();
-    if (!D || typeof D.getComments !== 'function') return [];
-    try {
-      const list = D.getComments(symbolId || undefined);
-      return Array.isArray(list) ? list : [];
-    } catch (e) {
-      U.log('notes.getComments', e);
-      return [];
+    if (!D) return { items: [], mode: 'none' };
+    if (typeof D.getNotes === 'function') {
+      try {
+        const list = D.getNotes(symbolId || undefined);
+        if (Array.isArray(list)) return { items: list, mode: 'notes' };
+      } catch (e) {
+        U.log('notes.getNotes', e);
+      }
     }
+    if (typeof D.getComments === 'function') {
+      try {
+        const list = D.getComments(symbolId || undefined);
+        if (Array.isArray(list)) return { items: list, mode: 'comments' };
+      } catch (e) {
+        U.log('notes.getComments', e);
+      }
+    }
+    return { items: [], mode: 'none' };
+  }
+
+  /** Capacidades actuales de IV.Drawings para decidir avisos y acciones. */
+  function drawingsInfo() {
+    const D = drawingsApi();
+    return {
+      present: !!D,
+      canList: !!D && (typeof D.getNotes === 'function' || typeof D.getComments === 'function'),
+      hasNotes: !!D && typeof D.getNotes === 'function',
+      canCreate: !!D && typeof D.createComment === 'function',
+      canSetNote: !!D && typeof D.setNote === 'function'
+    };
   }
 
   function currentAuthorName() {
@@ -15409,15 +15733,78 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     if (at !== null && bt !== null && at !== bt) return bt - at;
     if (at !== null && bt === null) return -1;
     if (at === null && bt !== null) return 1;
-    const ac = a && isNum(a.created) ? a.created : 0;
-    const bc = b && isNum(b.created) ? b.created : 0;
+    const ac = a && (isNum(a.createdAt) ? a.createdAt : (isNum(a.created) ? a.created : 0));
+    const bc = b && (isNum(b.createdAt) ? b.createdAt : (isNum(b.created) ? b.created : 0));
     if (ac !== bc) return bc - ac;
-    return String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
+    const aid = (a && (a.drawingId || a.id)) || '';
+    const bid = (b && (b.drawingId || b.id)) || '';
+    return String(aid).localeCompare(String(bid));
   }
 
   /** Ordena por fecha del ancla (t) descendente; empate por creación descendente. */
   function sortComments(list) {
     return (Array.isArray(list) ? list.slice() : []).sort(compareComments);
+  }
+
+  /** Igual que sortComments pero para el modelo unificado de getNotes(). */
+  function sortNotes(list) {
+    return sortComments(list);
+  }
+
+  /** Etiqueta visible según el tipo de dibujo que contiene la nota. */
+  function typeLabel(drawingType) {
+    const type = String(drawingType == null ? '' : drawingType).trim().toLowerCase();
+    if (!type) return 'Nota en dibujo';
+    if (DRAWING_TYPE_LABELS[type]) return DRAWING_TYPE_LABELS[type];
+    return 'Nota en ' + type.replace(/_/g, ' ');
+  }
+
+  /** true si la entrada es un comentario suelto (no una nota de dibujo). */
+  function isCommentNote(item) {
+    const type = String(item && item.drawingType != null ? item.drawingType : 'comment')
+      .trim().toLowerCase();
+    return !type || type === 'comment';
+  }
+
+  /**
+   * Normaliza la lista de getNotes() o, en su defecto, de getComments().
+   * Modelo unificado: {drawingId, drawingType, t, price, text, author,
+   * createdAt, updatedAt}. Los elementos sin id o sin texto se descartan.
+   */
+  function normalizeNotes(raw) {
+    const list = Array.isArray(raw) ? raw : [];
+    const out = [];
+    list.forEach(function (item) {
+      if (!item || typeof item !== 'object') return;
+      const drawingId = typeof item.drawingId === 'string' && item.drawingId.trim()
+        ? item.drawingId.trim()
+        : (typeof item.id === 'string' && item.id.trim() ? item.id.trim() : '');
+      if (!drawingId) return;
+      const text = typeof item.text === 'string' ? item.text.trim() : '';
+      if (!text) return;
+      const drawingType = typeof item.drawingType === 'string' && item.drawingType.trim()
+        ? item.drawingType.trim().toLowerCase()
+        : (typeof item.type === 'string' && item.type.trim()
+          ? item.type.trim().toLowerCase() : 'comment');
+      const t = toNum(item.t);
+      const price = toNum(item.price);
+      const createdAt = toNum(item.createdAt);
+      const legacyCreated = toNum(item.created);
+      const updatedAt = toNum(item.updatedAt);
+      const legacyUpdated = toNum(item.updated);
+      out.push({
+        drawingId: drawingId,
+        drawingType: drawingType,
+        t: isNum(t) ? t : null,
+        price: isNum(price) ? price : null,
+        text: text.slice(0, MAX_TEXT),
+        author: typeof item.author === 'string' && item.author.trim()
+          ? item.author.trim().slice(0, 80) : 'Anónimo',
+        createdAt: isNum(createdAt) ? createdAt : (isNum(legacyCreated) ? legacyCreated : null),
+        updatedAt: isNum(updatedAt) ? updatedAt : (isNum(legacyUpdated) ? legacyUpdated : null)
+      });
+    });
+    return out;
   }
 
   function validateCommentText(text) {
@@ -15432,7 +15819,9 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
 
   function displayDate(comment) {
     if (!comment) return '—';
-    if (isNum(comment.created) && comment.created > 0) return U.fmt.dateTime(comment.created);
+    const created = isNum(comment.createdAt) ? comment.createdAt
+      : (isNum(comment.created) ? comment.created : null);
+    if (created && created > 0) return U.fmt.dateTime(created);
     if (isNum(comment.t)) return U.fmt.dateTime(comment.t * 1000);
     return '—';
   }
@@ -15444,11 +15833,16 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
   const calc = {
     MAX_TEXT: MAX_TEXT,
     DEFAULT_PALETTE: DEFAULT_PALETTE.slice(),
+    DRAWING_TYPE_LABELS: Object.assign({}, DRAWING_TYPE_LABELS),
     initials: initials,
     colorForAuthor: colorForAuthor,
     normalizeComments: normalizeComments,
+    normalizeNotes: normalizeNotes,
     compareComments: compareComments,
     sortComments: sortComments,
+    sortNotes: sortNotes,
+    typeLabel: typeLabel,
+    isCommentNote: isCommentNote,
     validateCommentText: validateCommentText,
     displayDate: displayDate,
     formatPrice: formatPrice
@@ -15466,6 +15860,8 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     '.nt-head-actions{display:flex;gap:5px;flex-wrap:wrap}',
     '.nt-warn{display:flex;gap:8px;align-items:flex-start;font-size:12px;line-height:1.4;padding:8px 10px;border:1px solid rgba(240,185,11,.45);background:rgba(240,185,11,.12);border-radius:var(--radius-sm,8px);color:var(--text,#e6e9f0)}',
     '.nt-warn-icon{color:var(--warn,#f0b90b);font-weight:700}',
+    '.nt-warn.nt-info{border-color:rgba(41,98,255,.45);background:rgba(41,98,255,.12)}',
+    '.nt-warn.nt-info .nt-warn-icon{color:var(--accent,#2962ff)}',
     '.nt-card{margin:0;overflow:hidden;min-width:0}',
     '.nt-form{display:flex;flex-direction:column;gap:8px}',
     '.nt-textarea{width:100%;min-height:62px;max-height:180px;resize:vertical;box-sizing:border-box;font:inherit;font-size:12.5px;line-height:1.4}',
@@ -15480,6 +15876,8 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     '.nt-body{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px}',
     '.nt-item-top{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;min-width:0}',
     '.nt-author{font-size:12px;font-weight:650;color:var(--text,#e6e9f0);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.nt-kind{font-size:9.5px;letter-spacing:.02em;padding:1px 6px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}',
+    '.nt-kind-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent,#2962ff);margin-right:4px;vertical-align:middle}',
     '.nt-date{font-size:10.5px;color:var(--text-3,#8a93a6);white-space:nowrap}',
     '.nt-price{font-size:10.5px;color:var(--text-2,#a7b0c0);font-variant-numeric:tabular-nums;margin-left:auto;white-space:nowrap}',
     '.nt-text{font-size:12.5px;line-height:1.45;color:var(--text,#e6e9f0);white-space:pre-wrap;overflow-wrap:anywhere}',
@@ -15558,7 +15956,7 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     refs.list = U.el('div', { class: 'nt-list' });
     const listCard = U.el('div', { class: 'card nt-card' },
       U.el('div', { class: 'card-head' },
-        U.el('div', { class: 'card-title' }, 'Comentarios del símbolo')),
+        U.el('div', { class: 'card-title' }, 'Notas y comentarios del símbolo')),
       U.el('div', { class: 'card-body nt-list-body' }, refs.list)
     );
 
@@ -15567,30 +15965,36 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     root.appendChild(formCard);
     root.appendChild(listCard);
     root.appendChild(U.el('div', { class: 'nt-foot small muted' },
-      'Las notas se guardan con los dibujos de este símbolo en tu perfil activo. El autor se toma del perfil actual.'));
+      'Comentarios y notas se guardan con los dibujos de este símbolo en tu perfil activo. ' +
+      'El autor se toma del perfil actual.'));
     el.appendChild(root);
     state.root = root;
   }
 
-  function drawingsMissing() {
-    const D = drawingsApi();
-    return !D || typeof D.getComments !== 'function' || typeof D.createComment !== 'function';
-  }
-
-  function renderHeader(comments) {
+  function renderHeader(notes, mode) {
     if (!state.refs.title) return;
     state.refs.title.textContent = 'Comentarios · ' + symbolLabel();
-    state.refs.count.textContent = comments.length
-      ? '· ' + comments.length + (comments.length === 1 ? ' nota' : ' notas')
+    state.refs.count.textContent = notes.length
+      ? '· ' + notes.length + (notes.length === 1 ? ' nota' : ' notas')
       : '· sin notas';
     const warn = state.refs.warn;
     if (!warn) return;
-    if (drawingsMissing()) {
+    const info = drawingsInfo();
+    if (!info.present || !info.canList || !info.canCreate) {
       U.clear(warn);
+      warn.classList.remove('nt-info');
       warn.appendChild(U.el('span', { class: 'nt-warn-icon', attrs: { 'aria-hidden': 'true' } }, '⚠'));
       warn.appendChild(U.el('span', {},
-        'Los comentarios no están disponibles: falta el módulo de dibujos (IV.Drawings). ',
-        'Revisa que js/drawings.js esté cargado.'));
+        'Los comentarios no están disponibles: falta la API de dibujos (IV.Drawings). ',
+        'Revisa que js/drawings.js esté cargado con createComment/getComments o getNotes.'));
+      warn.classList.remove('hidden');
+    } else if (!info.hasNotes || mode === 'comments') {
+      U.clear(warn);
+      warn.classList.add('nt-info');
+      warn.appendChild(U.el('span', { class: 'nt-warn-icon', attrs: { 'aria-hidden': 'true' } }, 'ℹ'));
+      warn.appendChild(U.el('span', {},
+        'Las notas asociadas a dibujos todavía no están disponibles (falta IV.Drawings.getNotes). ',
+        'Se muestran solo los comentarios sueltos; el resto aparecerá al actualizar el módulo.'));
       warn.classList.remove('hidden');
     } else {
       warn.classList.add('hidden');
@@ -15619,7 +16023,8 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
       U.el('div', { class: 'nt-empty-title' }, 'Todavía no hay notas de ' + symbolLabel()),
       U.el('div', { class: 'small muted' },
         'Ancla un comentario en cualquier punto del gráfico con la herramienta Comentario, ' +
-        'o escribe arriba una nota sobre la última vela. Se guarda por símbolo y perfil.'),
+        'añade una nota a un dibujo (rayo, línea, rectángulo…), o escribe arriba una nota ' +
+        'sobre la última vela. Se guarda por símbolo y perfil.'),
       U.el('div', { class: 'nt-empty-actions' },
         U.el('button', {
           class: 'btn primary sm', type: 'button',
@@ -15641,9 +16046,11 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     }, label);
   }
 
-  function commentItem(comment, profiles, palette) {
-    const author = comment.author || 'Anónimo';
+  function noteItem(note, profiles, palette) {
+    const author = note.author || 'Anónimo';
     const color = calc.colorForAuthor(author, profiles, palette);
+    const loose = calc.isCommentNote(note);
+    const label = calc.typeLabel(note.drawingType);
     const avatar = U.el('span', {
       class: 'nt-avatar',
       style: { background: color },
@@ -15652,37 +16059,51 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
 
     const top = U.el('div', { class: 'nt-item-top' },
       U.el('span', { class: 'nt-author', title: author }, author),
-      U.el('span', { class: 'nt-date', title: 'Fecha de la nota' }, calc.displayDate(comment)),
-      U.el('span', { class: 'nt-price', title: 'Precio en el que se ancló la nota' }, calc.formatPrice(comment.price))
+      U.el('span', {
+        class: 'nt-kind badge muted',
+        title: loose ? 'Comentario suelto anclado al gráfico'
+          : 'Nota asociada a un dibujo (' + (note.drawingType || 'dibujo') + ')'
+      }, label),
+      U.el('span', { class: 'nt-date', title: 'Fecha de la nota' }, calc.displayDate(note)),
+      U.el('span', { class: 'nt-price', title: 'Precio en el que se ancló la nota' }, calc.formatPrice(note.price))
     );
+    const actions = loose
+      ? U.el('div', { class: 'nt-item-actions' },
+        actionButton('Ir', 'Centrar el gráfico en este comentario', function () { goToNote(note); }),
+        actionButton('Editar', 'Editar el texto de este comentario', function () { editLooseNote(note); }),
+        actionButton('Eliminar', 'Eliminar este comentario', function () { deleteLooseNote(note); }, 'nt-del'))
+      : U.el('div', { class: 'nt-item-actions' },
+        actionButton('Ir', 'Centrar el gráfico en este dibujo', function () { goToNote(note); }),
+        actionButton('Editar', 'Editar la nota de este dibujo', function () { editDrawingNote(note); }),
+        actionButton('Quitar nota', 'Quitar la nota sin borrar el dibujo', function () { removeDrawingNote(note); }, 'nt-del'));
     const body = U.el('div', { class: 'nt-body' },
       top,
-      U.el('div', { class: 'nt-text' }, comment.text),
-      U.el('div', { class: 'nt-item-actions' },
-        actionButton('Ir', 'Centrar el gráfico en esta nota', function () { goToComment(comment); }),
-        actionButton('Editar', 'Editar el texto de esta nota', function () { editComment(comment); }),
-        actionButton('Eliminar', 'Eliminar esta nota', function () { deleteComment(comment); }, 'nt-del')
-      )
+      U.el('div', { class: 'nt-text' }, note.text),
+      actions
     );
 
     return U.el('div', {
-      class: 'nt-item',
-      attrs: { role: 'listitem', 'data-comment-id': comment.id }
+      class: 'nt-item' + (loose ? ' nt-item-comment' : ' nt-item-drawing'),
+      attrs: {
+        role: 'listitem',
+        'data-note-id': note.drawingId,
+        'data-note-type': note.drawingType
+      }
     }, avatar, body);
   }
 
-  function renderList(comments) {
+  function renderList(notes) {
     const wrap = state.refs.list;
     if (!wrap) return;
-    if (!comments.length) {
+    if (!notes.length) {
       renderEmpty();
       return;
     }
     U.clear(wrap);
     const profiles = profilesList();
     const palette = avatarPalette();
-    comments.forEach(function (comment) {
-      try { wrap.appendChild(commentItem(comment, profiles, palette)); } catch (e) { U.log('notes.commentItem', e); }
+    notes.forEach(function (note) {
+      try { wrap.appendChild(noteItem(note, profiles, palette)); } catch (e) { U.log('notes.noteItem', e); }
     });
   }
 
@@ -15703,12 +16124,12 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     if (!state.mounted) return;
     try {
       state.symbolId = getSymbolId();
-      const comments = calc.sortComments(calc.normalizeComments(
-        commentsForSymbol(state.symbolId)));
-      renderHeader(comments);
+      const loaded = loadNotes(state.symbolId);
+      const notes = calc.sortNotes(calc.normalizeNotes(loaded.items));
+      renderHeader(notes, loaded.mode);
       renderFormHint();
-      renderList(comments);
-      updateBadge(comments.length);
+      renderList(notes);
+      updateBadge(notes.length);
     } catch (e) {
       U.log('notes.refresh', e);
     }
@@ -15794,21 +16215,21 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     }
   }
 
-  function goToComment(comment) {
+  function goToNote(note) {
     try {
       const chart = chartSafe();
-      const t = comment && isNum(comment.t) ? comment.t : null;
+      const t = note && isNum(note.t) ? note.t : null;
       let moved = false;
       if (chart && typeof chart.centerOn === 'function' && t !== null) {
         try {
-          moved = !!chart.centerOn(t, isNum(comment.price) ? comment.price : undefined);
+          moved = !!chart.centerOn(t, isNum(note.price) ? note.price : undefined);
         } catch (e) {
           U.log('notes.centerOn', e);
         }
       }
       const D = drawingsApi();
-      if (D && typeof D.select === 'function' && comment && comment.id) {
-        try { D.select(comment.id); } catch (e) { U.log('notes.select', e); }
+      if (D && typeof D.select === 'function' && note && note.drawingId) {
+        try { D.select(note.drawingId); } catch (e) { U.log('notes.select', e); }
       }
       if (!chart || typeof chart.centerOn !== 'function') {
         toast('El gráfico aún no está disponible.', 'warn');
@@ -15817,25 +16238,28 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
       } else if (!moved) {
         toast('No se pudo centrar el gráfico en esa nota.', 'warn');
       } else {
-        toast('Nota centrada en el gráfico.', 'info');
+        toast(calc.isCommentNote(note)
+          ? 'Comentario centrado en el gráfico.'
+          : 'Dibujo centrado en el gráfico.', 'info');
       }
     } catch (e) {
-      U.log('notes.goToComment', e);
+      U.log('notes.goToNote', e);
     }
   }
 
-  function editComment(comment) {
+  /** Edita el texto de un comentario suelto (tipo 'comment'). */
+  function editLooseNote(note) {
     try {
-      if (!comment || !comment.id) return;
+      if (!note || !note.drawingId) return;
       const D = drawingsApi();
       if (!D || typeof D.updateComment !== 'function') {
-        toast('No se puede editar: falta el módulo de dibujos.', 'error', 5200);
+        toast('No se puede editar: falta la API de comentarios de dibujos.', 'error', 5200);
         return;
       }
-      const promise = promptDialog('Editar nota', comment.text, {
+      const promise = promptDialog('Editar comentario', note.text, {
         multiline: true,
         required: true,
-        hint: (comment.author || 'Anónimo') + ' · ' + calc.displayDate(comment)
+        hint: (note.author || 'Anónimo') + ' · ' + calc.displayDate(note)
       });
       Promise.resolve(promise).then(function (value) {
         if (value === null || value === undefined) return;
@@ -15845,45 +16269,112 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
           return;
         }
         let ok = false;
-        try { ok = D.updateComment(comment.id, { text: check.value }); } catch (e) {
+        try { ok = D.updateComment(note.drawingId, { text: check.value }); } catch (e) {
           U.log('notes.updateComment', e);
         }
         if (ok) {
-          toast('Nota actualizada.', 'success');
+          toast('Comentario actualizado.', 'success');
           refresh();
         } else {
-          toast('No se pudo actualizar la nota.', 'error');
+          toast('No se pudo actualizar el comentario.', 'error');
         }
       }, function () { /* cancelado */ });
     } catch (e) {
-      U.log('notes.editComment', e);
+      U.log('notes.editLooseNote', e);
     }
   }
 
-  function deleteComment(comment) {
+  /** Elimina un comentario suelto (el dibujo comment completo). */
+  function deleteLooseNote(note) {
     try {
-      if (!comment || !comment.id) return;
+      if (!note || !note.drawingId) return;
       const D = drawingsApi();
       if (!D || typeof D.deleteComment !== 'function') {
-        toast('No se puede eliminar: falta el módulo de dibujos.', 'error', 5200);
+        toast('No se puede eliminar: falta la API de comentarios de dibujos.', 'error', 5200);
         return;
       }
-      const msg = '¿Eliminar la nota de ' + (comment.author || 'Anónimo') +
-        ' del ' + calc.displayDate(comment) + '?';
-      confirmDialog(msg, { title: 'Eliminar nota', okLabel: 'Eliminar', danger: true })
+      const msg = '¿Eliminar el comentario de ' + (note.author || 'Anónimo') +
+        ' del ' + calc.displayDate(note) + '?';
+      confirmDialog(msg, { title: 'Eliminar comentario', okLabel: 'Eliminar', danger: true })
         .then(function (ok) {
           if (!ok) return;
           let done = false;
-          try { done = D.deleteComment(comment.id); } catch (e) { U.log('notes.deleteComment', e); }
+          try { done = D.deleteComment(note.drawingId); } catch (e) { U.log('notes.deleteComment', e); }
           if (done) {
-            toast('Nota eliminada.', 'info');
+            toast('Comentario eliminado.', 'info');
             refresh();
           } else {
-            toast('No se pudo eliminar la nota.', 'error');
+            toast('No se pudo eliminar el comentario.', 'error');
           }
         }, function () { /* cancelado */ });
     } catch (e) {
-      U.log('notes.deleteComment', e);
+      U.log('notes.deleteLooseNote', e);
+    }
+  }
+
+  /** Edita la nota asociada a un dibujo (rayo, línea, rectángulo…). */
+  function editDrawingNote(note) {
+    try {
+      if (!note || !note.drawingId) return;
+      const D = drawingsApi();
+      if (!D || typeof D.setNote !== 'function') {
+        toast('La edición de notas de dibujos aún no está disponible (falta IV.Drawings.setNote).', 'warn', 5600);
+        return;
+      }
+      const promise = promptDialog('Editar nota del dibujo', note.text, {
+        multiline: true,
+        required: true,
+        hint: calc.typeLabel(note.drawingType) +
+          (note.author ? ' · ' + note.author : '') + ' · ' + calc.displayDate(note)
+      });
+      Promise.resolve(promise).then(function (value) {
+        if (value === null || value === undefined) return;
+        const check = calc.validateCommentText(value);
+        if (!check.ok) {
+          toast(check.error, 'warn');
+          return;
+        }
+        let ok = false;
+        try { ok = D.setNote(note.drawingId, check.value); } catch (e) {
+          U.log('notes.setNote', e);
+        }
+        if (ok) {
+          toast('Nota del dibujo actualizada.', 'success');
+          refresh();
+        } else {
+          toast('No se pudo actualizar la nota del dibujo.', 'error');
+        }
+      }, function () { /* cancelado */ });
+    } catch (e) {
+      U.log('notes.editDrawingNote', e);
+    }
+  }
+
+  /** Quita la nota de un dibujo sin borrar el dibujo. */
+  function removeDrawingNote(note) {
+    try {
+      if (!note || !note.drawingId) return;
+      const D = drawingsApi();
+      if (!D || typeof D.setNote !== 'function') {
+        toast('Quitar notas de dibujos aún no está disponible (falta IV.Drawings.setNote).', 'warn', 5600);
+        return;
+      }
+      const msg = '¿Quitar la ' + calc.typeLabel(note.drawingType).toLowerCase() +
+        ' de ' + (note.author || 'Anónimo') + '? El dibujo se conserva.';
+      confirmDialog(msg, { title: 'Quitar nota', okLabel: 'Quitar nota', danger: true })
+        .then(function (ok) {
+          if (!ok) return;
+          let done = false;
+          try { done = D.setNote(note.drawingId, ''); } catch (e) { U.log('notes.setNote', e); }
+          if (done) {
+            toast('Nota quitada; el dibujo se conserva.', 'info');
+            refresh();
+          } else {
+            toast('No se pudo quitar la nota del dibujo.', 'error');
+          }
+        }, function () { /* cancelado */ });
+    } catch (e) {
+      U.log('notes.removeDrawingNote', e);
     }
   }
 
@@ -20345,6 +20836,31 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     });
     bar.appendChild(cGroup);
 
+    /* Ubicación exacta del dibujo (coordenadas editables) */
+    if (Array.isArray(sel.points) && sel.points.length) {
+      bar.appendChild(el('div', { class: 'ds-group' },
+        el('span', { class: 'ds-label', text: 'Ubicación' }),
+        el('button', {
+          class: 'btn ghost sm',
+          title: 'Editar fecha, hora y precio exactos de este dibujo',
+          onclick: function () { openCoordinatesEditor(sel); }
+        }, 'Coordenadas')
+      ));
+    }
+
+    /* Nota/comentario asociado a cualquier dibujo (los comentarios ya tienen su texto) */
+    if (!isComment) {
+      const hasNote = !!(sel.note && sel.note.text);
+      bar.appendChild(el('div', { class: 'ds-group' },
+        el('span', { class: 'ds-label', text: 'Nota' }),
+        el('button', {
+          class: 'btn ghost sm' + (hasNote ? ' active' : ''),
+          title: hasNote ? 'Editar la nota de este dibujo' : 'Añadir una nota/comentario a este dibujo',
+          onclick: function () { openDrawingNoteEditor(sel); }
+        }, hasNote ? 'Nota ✓' : 'Comentar')
+      ));
+    }
+
     if (isComment) {
       bar.appendChild(el('div', { class: 'ds-group' },
         el('span', { class: 'ds-label', text: 'Comentario' }),
@@ -20398,6 +20914,180 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
       IV.Drawings.setStyle(patch);
       renderStylebar(IV.Drawings.getSelected ? IV.Drawings.getSelected() : null);
     } catch (e) { console.error('[drawings.setStyle]', e); }
+  }
+
+  /* ============================================================
+   * Coordenadas exactas y notas de dibujos
+   * ============================================================ */
+  function isFiniteNum(v) { return typeof v === 'number' && isFinite(v); }
+
+  function toNumberSafe(raw) {
+    let s = String(raw == null ? '' : raw).trim().replace(/\s+/g, '');
+    if (!s) return NaN;
+    if (s.indexOf(',') >= 0 && s.indexOf('.') >= 0) s = s.replace(/\./g, '').replace(',', '.');
+    else if (s.indexOf(',') >= 0) s = s.replace(',', '.');
+    const n = parseFloat(s);
+    return isFinite(n) ? n : NaN;
+  }
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  function localDateParts(tSec) {
+    const d = new Date(tSec * 1000);
+    if (!isFinite(d.getTime())) return { date: '', time: '' };
+    return {
+      date: d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()),
+      time: pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+    };
+  }
+
+  function localDateTimeToSecs(dateStr, timeStr) {
+    if (!dateStr) return NaN;
+    const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr));
+    if (!dm) return NaN;
+    const tm = /^(\d{1,2}):(\d{2})/.exec(String(timeStr || '00:00'));
+    const hh = tm ? Math.min(23, parseInt(tm[1], 10)) : 0;
+    const mm = tm ? Math.min(59, parseInt(tm[2], 10)) : 0;
+    const d = new Date(parseInt(dm[1], 10), parseInt(dm[2], 10) - 1, parseInt(dm[3], 10), hh, mm, 0, 0);
+    const ms = d.getTime();
+    return isFinite(ms) ? Math.floor(ms / 1000) : NaN;
+  }
+
+  function drawingTypeLabel(type) {
+    const tools = (IV.Drawings && IV.Drawings.tools) || [];
+    const t = tools.filter(function (x) { return x.id === type; })[0];
+    return t ? t.name : (type === 'comment' ? 'Comentario' : type);
+  }
+
+  function coordinateHint(type) {
+    if (type === 'hline') return 'Escribe el precio exacto de la línea horizontal.';
+    if (type === 'vline') return 'Escribe la fecha y hora exactas de la línea vertical.';
+    if (type === 'ray') return 'Escribe la fecha/hora y el precio exactos del origen y del segundo punto.';
+    return 'Escribe la fecha/hora y el precio exactos de cada punto.';
+  }
+
+  function openCoordinatesEditor(sel) {
+    if (!sel || !Array.isArray(sel.points) || !sel.points.length) {
+      U.toast('Este dibujo no tiene coordenadas editables.', 'warn');
+      return;
+    }
+    if (!IV.Drawings || typeof IV.Drawings.updatePoints !== 'function') {
+      U.toast('El editor exacto de coordenadas se activará en la próxima recarga (módulo de dibujos).', 'warn', 4200);
+      return;
+    }
+    const type = sel.type;
+    const isH = type === 'hline';
+    const isV = type === 'vline';
+    const entries = [];
+    const rows = sel.points.map(function (p, idx) {
+      const parts = localDateParts(p.t);
+      const dateInput = el('input', { class: 'input', type: 'date', value: parts.date, attrs: { 'aria-label': 'Fecha del punto ' + (idx + 1) } });
+      const timeInput = el('input', { class: 'input', type: 'time', value: parts.time, attrs: { 'aria-label': 'Hora del punto ' + (idx + 1) } });
+      const priceInput = el('input', { class: 'input', type: 'number', step: 'any', value: isFiniteNum(p.price) ? String(p.price) : '', attrs: { 'aria-label': 'Precio del punto ' + (idx + 1) } });
+      entries[idx] = { dateInput: dateInput, timeInput: timeInput, priceInput: priceInput, original: p };
+      const label = type === 'ray' ? (idx === 0 ? 'Origen del rayo' : 'Dirección (punto 2)') : ('Punto ' + (idx + 1));
+      return el('div', { class: 'coord-row' },
+        el('div', { class: 'coord-label', text: label }),
+        el('div', { class: 'grid3' },
+          isH ? null : el('div', { class: 'field' }, el('label', { text: 'Fecha' }), dateInput),
+          isH ? null : el('div', { class: 'field' }, el('label', { text: 'Hora' }), timeInput),
+          isV ? null : el('div', { class: 'field' }, el('label', { text: 'Precio' }), priceInput)
+        )
+      );
+    });
+
+    function collect() {
+      const pts = [];
+      let error = null;
+      entries.forEach(function (e, i) {
+        const t = isH ? e.original.t : localDateTimeToSecs(e.dateInput.value, e.timeInput.value);
+        const price = isV ? e.original.price : toNumberSafe(e.priceInput.value);
+        if (!isH && !isFinite(t)) error = error || ('Fecha u hora inválida en el punto ' + (i + 1) + '.');
+        if (!isV && !isFinite(price)) error = error || ('Precio inválido en el punto ' + (i + 1) + '.');
+        pts.push({ t: t, price: price });
+      });
+      if (!error && type === 'ray' && pts.length >= 2 &&
+        pts[0].t === pts[1].t && pts[0].price === pts[1].price) {
+        error = 'El origen y el segundo punto no pueden ser iguales: define una dirección.';
+      }
+      return { pts: pts, error: error };
+    }
+
+    const body = el('div', {},
+      el('div', { class: 'hint', style: { marginBottom: '10px' }, text: coordinateHint(type) }),
+      rows,
+      type === 'ray' ? el('div', {
+        class: 'hint',
+        style: { marginTop: '10px' },
+        text: 'El rayo se extiende hacia la derecha desde el origen; el segundo punto define la dirección y la pendiente. Puedes escribir coordenadas fuera de la vista actual.'
+      }) : null
+    );
+
+    U.modal({
+      title: 'Coordenadas exactas · ' + drawingTypeLabel(type),
+      body: body,
+      width: '660px',
+      actions: [
+        { label: 'Cancelar', kind: 'ghost' },
+        {
+          label: 'Ir al punto', kind: 'ghost', onClick: function () {
+            const r = collect();
+            if (r.error) { U.toast(r.error, 'warn'); return false; }
+            try { if (chart && chart.centerOn) chart.centerOn(r.pts[0].t); } catch (_) { /* ignore */ }
+            U.toast('Centrado en el punto del dibujo.', 'info', 1800);
+            return false;
+          }
+        },
+        {
+          label: 'Guardar', kind: 'primary', onClick: function () {
+            const r = collect();
+            if (r.error) { U.toast(r.error, 'error'); return false; }
+            try {
+              const ok = IV.Drawings.updatePoints(sel.id, r.pts);
+              if (!ok) { U.toast('No se pudieron guardar las coordenadas.', 'error'); return false; }
+            } catch (e) {
+              console.error('[coords]', e);
+              U.toast('Error al guardar las coordenadas.', 'error');
+              return false;
+            }
+            U.toast('Coordenadas actualizadas.', 'success', 2200);
+            renderStylebar(IV.Drawings.getSelected ? IV.Drawings.getSelected() : null);
+            return true;
+          }
+        }
+      ]
+    });
+  }
+
+  function openDrawingNoteEditor(sel) {
+    if (!sel || !sel.id) return;
+    if (!IV.Drawings || typeof IV.Drawings.setNote !== 'function') {
+      U.toast('Las notas asociadas se activarán en la próxima recarga (módulo de dibujos).', 'warn', 4200);
+      return;
+    }
+    let current = (sel.note && sel.note.text) ? sel.note.text : '';
+    if (!current && IV.Drawings.getNotes) {
+      try {
+        const hit = (IV.Drawings.getNotes() || []).filter(function (n) { return n.drawingId === sel.id; })[0];
+        if (hit) current = hit.text;
+      } catch (_) { /* ignore */ }
+    }
+    U.prompt(current ? 'Editar nota del dibujo' : 'Añadir nota al dibujo', current, {
+      multiline: true,
+      required: false,
+      hint: 'La nota queda firmada con tu perfil y aparece en la pestaña Notas. Déjala vacía para quitarla.'
+    }).then(function (txt) {
+      if (txt == null) return;
+      try {
+        const ok = IV.Drawings.setNote(sel.id, txt);
+        if (!ok) { U.toast('No se pudo guardar la nota.', 'error'); return; }
+        U.toast(txt.trim() ? 'Nota guardada.' : 'Nota eliminada.', 'success', 2200);
+        renderStylebar(IV.Drawings.getSelected ? IV.Drawings.getSelected() : null);
+      } catch (e) {
+        console.error('[note]', e);
+        U.toast('Error al guardar la nota.', 'error');
+      }
+    });
   }
 
   function refreshAlertLines() {
@@ -21315,6 +22005,7 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
       ['C', 'Comentario en el gráfico'],
       ['V / T / R / H / J', 'Cursor · Tendencia · Rayo · Horizontal · Vertical'],
       ['B / F / X / A / M / P', 'Rectángulo · Fibonacci · Texto · Flecha · Medir · Posición'],
+      ['Selección', 'Coordenadas exactas (fecha/hora/precio) y nota del dibujo'],
       ['Supr', 'Eliminar el dibujo seleccionado'],
       ['Esc', 'Cancelar / cerrar menús'],
       ['Rueda', 'Zoom del gráfico'],
@@ -21492,7 +22183,11 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
     saveProfileJson: saveProfileJson,
     openImportJson: openImportJson,
     showImportPreview: showImportPreview,
-    refreshProfileChip: updateProfileChip
+    refreshProfileChip: updateProfileChip,
+    /* Dibujos: coordenadas exactas y notas (arnés/capturas) */
+    openCoordinatesEditor: openCoordinatesEditor,
+    openDrawingNoteEditor: openDrawingNoteEditor,
+    renderStylebar: renderStylebar
   };
 
   // Arranque automático

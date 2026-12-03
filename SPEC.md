@@ -772,3 +772,40 @@ Formato de archivo (extensión `.json`):
 - Documentar en `docs/GITHUB_PAGES.md`: crear repositorio, subir contenido, Settings → Pages → Deploy from a branch → `main` / `(root)`, esperar, abrir URL; cómo verificar (cambiar perfil, crear comentario, recargar y comprobar persistencia), y la advertencia de que los datos son locales por navegador (hacer copia `.json` para moverlos).
 - Cada visitante tendrá sus propios datos y perfiles: el `localStorage` es por origen y navegador, y no se comparte entre usuarios.
 
+---
+
+## 21. Rayos editables y notas asociadas a dibujos
+
+El usuario quiere una línea que nace en un punto y se extiende a la derecha (herramienta **Rayo**, ya existente), con dos mejoras:
+
+### 21.1 Coordenadas exactas (`js/drawings.js` + `js/app.js`)
+
+- API nueva: `IV.Drawings.updatePoints(id, points) -> boolean`.
+  - `points`: array del mismo tamaño que el dibujo (`[{t, price}, …]`; `hline` usa solo `price`, `vline` solo `t`, `comment`/`text` un punto, `ray` dos, `position` tres).
+  - Valida finitos y normaliza con la misma precisión que el resto del módulo; actualiza `updated`, persiste y emite `drawings:changed`; devuelve `false` si el id no existe, el tamaño no coincide o hay valores inválidos.
+- UI en `app.js`: al seleccionar un dibujo, la barra de estilo muestra **«Coordenadas»**. Abre un modal con una fila por punto:
+  - **fecha** (`input type=date`), **hora** (`input type=time`) y **precio** (`input type=number`, paso libre). Para `hline` solo precio; para `vline` solo fecha/hora.
+  - Prellena los valores actuales (hora local). Permite escribir una ubicación exacta aunque el punto esté fuera de la vista.
+  - Para `ray`: texto de ayuda «El rayo se extiende hacia la derecha desde el origen; el segundo punto define la dirección/pendiente».
+  - Guarda con `updatePoints`; si el rayo tiene ambos puntos iguales, muestra error y no guarda.
+- La herramienta Rayo mantiene su comportamiento y su atajo `R`; se actualiza su `hint` para mencionar la edición de coordenadas.
+
+### 21.2 Notas/comentarios en cualquier dibujo
+
+- API nueva:
+  - `IV.Drawings.setNote(id, text) -> boolean`: vacío elimina la nota; si no, guarda `d.note = {text, author, createdAt, updatedAt}` con `author = IV.util.profiles.currentName()`. Persiste, emite `drawings:changed` y devuelve `false` si el dibujo no existe.
+  - `IV.Drawings.getNotes(symbolId?) -> [{drawingId, drawingType, t, price, text, author, createdAt, updatedAt}]`:
+    - incluye los **comentarios sueltos** (tipo `comment`, usando su `text/author/created`) y
+    - las **notas asociadas** a cualquier otro dibujo (rayo, línea, rectángulo, fibonacci…), usando el primer punto como ancla.
+- Pintado (`chart.layers.draw`): todo dibujo con `note` muestra un pequeño **pin de nota** (círculo con icono) en su ancla, legible en tema claro/oscuro y sin tapar el crosshair; al seleccionarlo se muestra un chip con el texto de la nota (2 líneas máx.) y autor. No debe alterar el hit-test principal del dibujo.
+- UI en `app.js`: la barra de estilo muestra **«Comentar»** (o **«Nota»** si ya tiene) → `IV.util.prompt` multilínea; texto vacío elimina la nota. Para dibujos tipo `comment` se mantiene «Editar texto».
+- Pestaña **Notas** (`js/notes.js`): además de los comentarios sueltos, lista las notas asociadas a dibujos, indicando el tipo («Nota en rayo», etc.), con acciones **Ir**, **Editar** y **Quitar nota** (no borra el dibujo). El contador/badge incluye ambos tipos.
+- Todo se persiste con los dibujos del símbolo y se exporta en el `.json` del perfil.
+
+### 21.3 Verificación
+
+- Tests de `drawings`: `updatePoints` (rayo/hline/vline, tamaños inválidos, valores no finitos), `setNote` (alta/edición/vacío/borrado/autor) y `getNotes` (comentarios + notas asociadas y su formato).
+- Tests de `notes`: lista combinada, etiqueta por tipo y acciones (sin ejecutar UI real).
+- Smoke: API nueva presente y funcional; pestaña Notas muestra una nota asociada sembrada; barra de estilo con «Coordenadas»/«Comentar» al seleccionar un rayo (si es viable en el DOM simulado).
+- Capturas: escenario con un rayo con nota y el modal de coordenadas abierto.
+
