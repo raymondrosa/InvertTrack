@@ -30,6 +30,12 @@
  *   que colisionan se desplazan en vertical (cascada, máx. `COMMENT_MAX_SHIFT`
  *   px y siempre dentro del plot). El pin no se mueve: si el chip se desplaza,
  *   la línea pin→chip hace de línea guía. Solo afecta a chips de comentarios.
+ * - SPEC §21: `updatePoints` reescribe las coordenadas exactas de cualquier
+ *   dibujo (normalizando t/price y validando tamaño/finitos), `setNote` guarda
+ *   o elimina `d.note = {text, author, createdAt, updatedAt}` en cualquier
+ *   dibujo y `getNotes` combina comentarios sueltos + notas asociadas. Los
+ *   dibujos con nota muestran un pin pequeño en su ancla (excepto `comment`,
+ *   que ya pinta su chip) y, al seleccionarlos, un chip con autor + texto.
  */
 (function (global) {
   'use strict';
@@ -84,6 +90,9 @@
   const COMMENT_SHIFT_STEP = 6;  // paso de búsqueda del desplazamiento (px)
   const COMMENT_MAX_SHIFT = 84;  // desplazamiento vertical máximo por chip (px)
 
+  /* Notas asociadas a cualquier dibujo (SPEC §21.2). */
+  const NOTE_RADIUS = 7;         // radio del pin pequeño de nota
+
   const UI_FONT = '"Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
 
   function svg(body) {
@@ -105,7 +114,7 @@
     },
     {
       id: 'ray', name: 'Rayo', key: 'R', points: 2,
-      hint: 'Clic en el origen y por el punto por donde pasa el rayo.',
+      hint: 'Haz clic en el origen; se extiende a la derecha. Edita sus coordenadas exactas desde la barra de selección.',
       icon: svg('<path d="M3 19L17 7"/><path d="M12 6h6v6"/>')
     },
     {
@@ -585,6 +594,22 @@
     return LINE_STYLES.indexOf(s) >= 0 ? s : DEF_STYLE.style;
   }
 
+  /** Texto de nota normalizado (vacío => la nota se elimina). */
+  function cleanNoteText(text) { return cleanCommentText(text); }
+
+  /** Normaliza la nota asociada a un dibujo (SPEC §21.2). */
+  function cleanNote(raw, fallbackCreated, fallbackUpdated) {
+    if (!raw || typeof raw !== 'object') return null;
+    const text = cleanNoteText(raw.text);
+    if (!text) return null;
+    return {
+      text: text,
+      author: normalizeAuthor(raw.author) || AUTHOR_FALLBACK,
+      createdAt: isNum(raw.createdAt) ? raw.createdAt : (isNum(fallbackCreated) ? fallbackCreated : Date.now()),
+      updatedAt: isNum(raw.updatedAt) ? raw.updatedAt : (isNum(fallbackUpdated) ? fallbackUpdated : Date.now())
+    };
+  }
+
   function cleanDrawing(raw, opts) {
     opts = opts || {};
     if (!raw || typeof raw !== 'object') return null;
@@ -622,6 +647,9 @@
       // Al importar/persistir sin autor no se atribuye al perfil activo.
       out.author = normalizeAuthor(raw.author) || AUTHOR_FALLBACK;
     }
+    // Nota asociada (SPEC §21.2): se conserva en cualquier tipo de dibujo.
+    const note = cleanNote(raw.note, out.created, out.updated);
+    if (note) out.note = note;
     return out;
   }
 
@@ -1362,6 +1390,116 @@
     ctx.restore();
   }
 
+  /* ============================================================
+   * Notas asociadas a dibujos (SPEC §21.2): pin + chip al seleccionar
+   * ============================================================ */
+  function noteAnchorOf(d) {
+    if (!d || d.type === 'comment' || !d.note || !cleanNoteText(d.note.text)) return null;
+    let pts = null;
+    try { pts = screenPts(d); } catch (_) { pts = null; }
+    if (!pts || !pts.length) return null;
+    return pts[0];
+  }
+
+  /** Pin pequeño de nota en el ancla del dibujo (círculo con icono de líneas). */
+  function paintNotePin(ctx, a, color) {
+    const tc = themeColors();
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(a.x, a.y, NOTE_RADIUS, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = tc.bg;
+    ctx.stroke();
+    // Icono de "texto": dos líneas dentro del pin.
+    ctx.strokeStyle = commentInk(color);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(a.x - 2.6, a.y - 1.5);
+    ctx.lineTo(a.x + 2.6, a.y - 1.5);
+    ctx.moveTo(a.x - 2.6, a.y + 1.5);
+    ctx.lineTo(a.x + 0.6, a.y + 1.5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Chip con autor + texto (2 líneas) de la nota del dibujo seleccionado. */
+  function paintNoteChip(ctx, d, a, g) {
+    const tc = themeColors();
+    const color = legibleColor(d.color || DEF_STYLE.color);
+    const measure = function (s) { return ctx.measureText(s).width; };
+    const wrap = wrapCommentLines(d.note.text, COMMENT_MAX_W, COMMENT_MAX_LINES, measure);
+    const lines = wrap.lines.length ? wrap.lines : [''];
+    const author = normalizeAuthor(d.note.author) || AUTHOR_FALLBACK;
+    const header = 'Nota · ' + author;
+
+    ctx.save();
+    ctx.font = '600 10.5px ' + UI_FONT;
+    const headerW = measure(header);
+    ctx.font = '12px ' + UI_FONT;
+    let textW = 0;
+    lines.forEach(function (l) { textW = Math.max(textW, measure(l)); });
+    const box = commentLayout(a.x, a.y, headerW, textW, lines.length, g.plot);
+
+    // Conector pin → chip.
+    ctx.setLineDash([]);
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = 1;
+    const cx = box.x > a.x ? box.x : box.x + box.w;
+    const cy = Math.max(box.y + 6, Math.min(box.y + box.h - 6, a.y));
+    ctx.beginPath();
+    ctx.moveTo(a.x + (box.x > a.x ? NOTE_RADIUS : -NOTE_RADIUS), a.y);
+    ctx.lineTo(cx, cy);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Fondo y borde con colores del tema (legible en claro y oscuro).
+    ctx.fillStyle = tc.bg;
+    ctx.globalAlpha = 0.93;
+    ctx.fillRect(box.x, box.y, box.w, box.h);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 0.95;
+    ctx.strokeRect(box.x + 0.5, box.y + 0.5, Math.max(1, box.w - 1), Math.max(1, box.h - 1));
+    ctx.globalAlpha = 1;
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.font = '600 10.5px ' + UI_FONT;
+    ctx.fillStyle = tc.text2;
+    ctx.fillText(header, box.x + COMMENT_PAD, box.y + COMMENT_PAD - 1,
+      Math.max(1, box.w - COMMENT_PAD * 2));
+    ctx.font = '12px ' + UI_FONT;
+    ctx.fillStyle = tc.text;
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], box.x + COMMENT_PAD,
+        box.y + COMMENT_PAD + COMMENT_HEADER_H + i * COMMENT_LINE_H);
+    }
+    ctx.restore();
+  }
+
+  /** Pins de nota de todos los dibujos + chip del dibujo seleccionado. */
+  function paintNotes(ctx, g) {
+    for (let i = 0; i < state.drawings.length; i++) {
+      const d = state.drawings[i];
+      const a = noteAnchorOf(d);
+      if (!a) continue;
+      try { paintNotePin(ctx, a, legibleColor(d.color || DEF_STYLE.color)); } catch (err) { logErr(err); }
+    }
+    const sel = getSelectedRaw();
+    if (sel && sel.type !== 'comment' && sel.note && cleanNoteText(sel.note.text)) {
+      let pts = null;
+      try { pts = screenPts(sel); } catch (_) { pts = null; }
+      if (pts && pts.length) {
+        try { paintNoteChip(ctx, sel, pts[0], g); } catch (err) { logErr(err); }
+      }
+    }
+  }
+
   function paintDrawing(ctx, d, g, isDraft) {
     if (!d || !Array.isArray(d.points) || !d.points.length) return;
     const pts = screenPts(d);
@@ -1615,6 +1753,7 @@
         try { paintDrawing(ctx, vd, g, true); } catch (err) { logErr(err); }
       }
       try { paintComments(ctx, g, vd); } catch (err) { logErr(err); }
+      try { paintNotes(ctx, g); } catch (err) { logErr(err); }
       ctx.restore();
     } catch (err) {
       logErr(err);
@@ -2012,6 +2151,125 @@
   /** Comentarios del símbolo activo (o del `symbolId` indicado). */
   function getComments(symbolId) {
     return commentsFrom(commentsSource(symbolId));
+  }
+
+  /* ============================================================
+   * Coordenadas exactas y notas asociadas (SPEC §21)
+   * ============================================================ */
+
+  /**
+   * Reescribe las coordenadas de un dibujo del símbolo activo.
+   * - El array debe tener exactamente TOOL_POINTS[type] elementos.
+   * - Cada punto acepta {t, price}; `hline` solo exige `price` y `vline` solo
+   *   exige `t` (el otro valor se conserva). Un valor presente pero no finito
+   *   invalida la operación.
+   * - Normaliza t/price, actualiza `updated`, conserva los estilos, persiste,
+   *   emite `drawings:changed` y repinta.
+   */
+  function updatePoints(id, points) {
+    const d = getById(id);
+    if (!d) return false;
+    const need = TOOL_POINTS[d.type] || 0;
+    if (!need || !Array.isArray(points) || points.length !== need) return false;
+    const next = [];
+    for (let i = 0; i < need; i++) {
+      const raw = points[i];
+      if (!raw || typeof raw !== 'object') return false;
+      if (raw.t !== undefined && !isNum(raw.t)) return false;
+      if (raw.price !== undefined && !isNum(raw.price)) return false;
+      const needsT = d.type !== 'hline';
+      const needsPrice = d.type !== 'vline';
+      if (needsT && !isNum(raw.t)) return false;
+      if (needsPrice && !isNum(raw.price)) return false;
+      const prev = d.points[i] || { t: 0, price: 0 };
+      const t = isNum(raw.t) ? raw.t : prev.t;
+      const price = isNum(raw.price) ? raw.price : prev.price;
+      if (!isNum(t) || !isNum(price)) return false;
+      next.push({ t: roundTime(t), price: roundPrice(price) });
+    }
+    d.points = next;
+    d.updated = Date.now();
+    persistSoon();
+    notifyChange();
+    schedulePaint();
+    return true;
+  }
+
+  /** Resumen de la nota asociada a un dibujo (SPEC §21.2). */
+  function noteSummary(d) {
+    return {
+      drawingId: d.id,
+      drawingType: d.type,
+      t: d.points[0].t,
+      price: d.points[0].price,
+      text: d.note.text,
+      author: d.note.author,
+      createdAt: d.note.createdAt,
+      updatedAt: d.note.updatedAt
+    };
+  }
+
+  /**
+   * Notas del símbolo activo (o del `symbolId` indicado): comentarios sueltos
+   * (tipo `comment`) + notas asociadas a cualquier otro dibujo, con ancla en su
+   * primer punto. Orden de dibujo.
+   */
+  function getNotes(symbolId) {
+    const list = commentsSource(symbolId);
+    const out = [];
+    if (!Array.isArray(list)) return out;
+    for (let i = 0; i < list.length; i++) {
+      const d = list[i];
+      if (!d || !Array.isArray(d.points) || !d.points[0]) continue;
+      if (d.type === 'comment') {
+        out.push({
+          drawingId: d.id,
+          drawingType: 'comment',
+          t: d.points[0].t,
+          price: d.points[0].price,
+          text: d.text,
+          author: d.author,
+          createdAt: d.created,
+          updatedAt: d.updated
+        });
+        continue;
+      }
+      if (d.note && typeof d.note === 'object' && cleanNoteText(d.note.text)) out.push(noteSummary(d));
+    }
+    return out;
+  }
+
+  /**
+   * Guarda o elimina la nota de un dibujo. Texto vacío/solo espacios elimina
+   * `d.note`; si no, guarda {text, author, createdAt, updatedAt} con el autor
+   * del perfil activo. Devuelve false solo si el id no existe.
+   */
+  function setNote(id, text) {
+    const d = getById(id);
+    if (!d) return false;
+    const clean = cleanNoteText(text);
+    const now = Date.now();
+    if (!clean) {
+      if (!d.note) return true;
+      delete d.note;
+      d.updated = now;
+      persistSoon();
+      notifyChange();
+      schedulePaint();
+      return true;
+    }
+    const prev = d.note && typeof d.note === 'object' ? d.note : null;
+    d.note = {
+      text: clean,
+      author: currentAuthor(),
+      createdAt: prev && isNum(prev.createdAt) ? prev.createdAt : now,
+      updatedAt: now
+    };
+    d.updated = now;
+    persistSoon();
+    notifyChange();
+    schedulePaint();
+    return true;
   }
 
   /**
@@ -2738,6 +2996,11 @@
     updateComment: updateComment,
     deleteComment: deleteComment,
 
+    /* Coordenadas exactas y notas asociadas (SPEC §21) */
+    updatePoints: updatePoints,
+    setNote: setNote,
+    getNotes: getNotes,
+
     setSymbol: setSymbol,
     refresh: refresh,
     save: save,
@@ -2781,7 +3044,11 @@
       COMMENT_SHIFT_STEP: COMMENT_SHIFT_STEP,
       COMMENT_MAX_SHIFT: COMMENT_MAX_SHIFT,
       AUTHOR_FALLBACK: AUTHOR_FALLBACK,
+      NOTE_RADIUS: NOTE_RADIUS,
       cleanCommentText: cleanCommentText,
+      cleanNoteText: cleanNoteText,
+      cleanNote: cleanNote,
+      noteSummary: noteSummary,
       normalizeAuthor: normalizeAuthor,
       currentAuthor: currentAuthor,
       commentHeaderText: commentHeaderText,

@@ -901,6 +901,31 @@
     });
     bar.appendChild(cGroup);
 
+    /* Ubicación exacta del dibujo (coordenadas editables) */
+    if (Array.isArray(sel.points) && sel.points.length) {
+      bar.appendChild(el('div', { class: 'ds-group' },
+        el('span', { class: 'ds-label', text: 'Ubicación' }),
+        el('button', {
+          class: 'btn ghost sm',
+          title: 'Editar fecha, hora y precio exactos de este dibujo',
+          onclick: function () { openCoordinatesEditor(sel); }
+        }, 'Coordenadas')
+      ));
+    }
+
+    /* Nota/comentario asociado a cualquier dibujo (los comentarios ya tienen su texto) */
+    if (!isComment) {
+      const hasNote = !!(sel.note && sel.note.text);
+      bar.appendChild(el('div', { class: 'ds-group' },
+        el('span', { class: 'ds-label', text: 'Nota' }),
+        el('button', {
+          class: 'btn ghost sm' + (hasNote ? ' active' : ''),
+          title: hasNote ? 'Editar la nota de este dibujo' : 'Añadir una nota/comentario a este dibujo',
+          onclick: function () { openDrawingNoteEditor(sel); }
+        }, hasNote ? 'Nota ✓' : 'Comentar')
+      ));
+    }
+
     if (isComment) {
       bar.appendChild(el('div', { class: 'ds-group' },
         el('span', { class: 'ds-label', text: 'Comentario' }),
@@ -954,6 +979,180 @@
       IV.Drawings.setStyle(patch);
       renderStylebar(IV.Drawings.getSelected ? IV.Drawings.getSelected() : null);
     } catch (e) { console.error('[drawings.setStyle]', e); }
+  }
+
+  /* ============================================================
+   * Coordenadas exactas y notas de dibujos
+   * ============================================================ */
+  function isFiniteNum(v) { return typeof v === 'number' && isFinite(v); }
+
+  function toNumberSafe(raw) {
+    let s = String(raw == null ? '' : raw).trim().replace(/\s+/g, '');
+    if (!s) return NaN;
+    if (s.indexOf(',') >= 0 && s.indexOf('.') >= 0) s = s.replace(/\./g, '').replace(',', '.');
+    else if (s.indexOf(',') >= 0) s = s.replace(',', '.');
+    const n = parseFloat(s);
+    return isFinite(n) ? n : NaN;
+  }
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  function localDateParts(tSec) {
+    const d = new Date(tSec * 1000);
+    if (!isFinite(d.getTime())) return { date: '', time: '' };
+    return {
+      date: d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()),
+      time: pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+    };
+  }
+
+  function localDateTimeToSecs(dateStr, timeStr) {
+    if (!dateStr) return NaN;
+    const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr));
+    if (!dm) return NaN;
+    const tm = /^(\d{1,2}):(\d{2})/.exec(String(timeStr || '00:00'));
+    const hh = tm ? Math.min(23, parseInt(tm[1], 10)) : 0;
+    const mm = tm ? Math.min(59, parseInt(tm[2], 10)) : 0;
+    const d = new Date(parseInt(dm[1], 10), parseInt(dm[2], 10) - 1, parseInt(dm[3], 10), hh, mm, 0, 0);
+    const ms = d.getTime();
+    return isFinite(ms) ? Math.floor(ms / 1000) : NaN;
+  }
+
+  function drawingTypeLabel(type) {
+    const tools = (IV.Drawings && IV.Drawings.tools) || [];
+    const t = tools.filter(function (x) { return x.id === type; })[0];
+    return t ? t.name : (type === 'comment' ? 'Comentario' : type);
+  }
+
+  function coordinateHint(type) {
+    if (type === 'hline') return 'Escribe el precio exacto de la línea horizontal.';
+    if (type === 'vline') return 'Escribe la fecha y hora exactas de la línea vertical.';
+    if (type === 'ray') return 'Escribe la fecha/hora y el precio exactos del origen y del segundo punto.';
+    return 'Escribe la fecha/hora y el precio exactos de cada punto.';
+  }
+
+  function openCoordinatesEditor(sel) {
+    if (!sel || !Array.isArray(sel.points) || !sel.points.length) {
+      U.toast('Este dibujo no tiene coordenadas editables.', 'warn');
+      return;
+    }
+    if (!IV.Drawings || typeof IV.Drawings.updatePoints !== 'function') {
+      U.toast('El editor exacto de coordenadas se activará en la próxima recarga (módulo de dibujos).', 'warn', 4200);
+      return;
+    }
+    const type = sel.type;
+    const isH = type === 'hline';
+    const isV = type === 'vline';
+    const entries = [];
+    const rows = sel.points.map(function (p, idx) {
+      const parts = localDateParts(p.t);
+      const dateInput = el('input', { class: 'input', type: 'date', value: parts.date, attrs: { 'aria-label': 'Fecha del punto ' + (idx + 1) } });
+      const timeInput = el('input', { class: 'input', type: 'time', value: parts.time, attrs: { 'aria-label': 'Hora del punto ' + (idx + 1) } });
+      const priceInput = el('input', { class: 'input', type: 'number', step: 'any', value: isFiniteNum(p.price) ? String(p.price) : '', attrs: { 'aria-label': 'Precio del punto ' + (idx + 1) } });
+      entries[idx] = { dateInput: dateInput, timeInput: timeInput, priceInput: priceInput, original: p };
+      const label = type === 'ray' ? (idx === 0 ? 'Origen del rayo' : 'Dirección (punto 2)') : ('Punto ' + (idx + 1));
+      return el('div', { class: 'coord-row' },
+        el('div', { class: 'coord-label', text: label }),
+        el('div', { class: 'grid3' },
+          isH ? null : el('div', { class: 'field' }, el('label', { text: 'Fecha' }), dateInput),
+          isH ? null : el('div', { class: 'field' }, el('label', { text: 'Hora' }), timeInput),
+          isV ? null : el('div', { class: 'field' }, el('label', { text: 'Precio' }), priceInput)
+        )
+      );
+    });
+
+    function collect() {
+      const pts = [];
+      let error = null;
+      entries.forEach(function (e, i) {
+        const t = isH ? e.original.t : localDateTimeToSecs(e.dateInput.value, e.timeInput.value);
+        const price = isV ? e.original.price : toNumberSafe(e.priceInput.value);
+        if (!isH && !isFinite(t)) error = error || ('Fecha u hora inválida en el punto ' + (i + 1) + '.');
+        if (!isV && !isFinite(price)) error = error || ('Precio inválido en el punto ' + (i + 1) + '.');
+        pts.push({ t: t, price: price });
+      });
+      if (!error && type === 'ray' && pts.length >= 2 &&
+        pts[0].t === pts[1].t && pts[0].price === pts[1].price) {
+        error = 'El origen y el segundo punto no pueden ser iguales: define una dirección.';
+      }
+      return { pts: pts, error: error };
+    }
+
+    const body = el('div', {},
+      el('div', { class: 'hint', style: { marginBottom: '10px' }, text: coordinateHint(type) }),
+      rows,
+      type === 'ray' ? el('div', {
+        class: 'hint',
+        style: { marginTop: '10px' },
+        text: 'El rayo se extiende hacia la derecha desde el origen; el segundo punto define la dirección y la pendiente. Puedes escribir coordenadas fuera de la vista actual.'
+      }) : null
+    );
+
+    U.modal({
+      title: 'Coordenadas exactas · ' + drawingTypeLabel(type),
+      body: body,
+      width: '660px',
+      actions: [
+        { label: 'Cancelar', kind: 'ghost' },
+        {
+          label: 'Ir al punto', kind: 'ghost', onClick: function () {
+            const r = collect();
+            if (r.error) { U.toast(r.error, 'warn'); return false; }
+            try { if (chart && chart.centerOn) chart.centerOn(r.pts[0].t); } catch (_) { /* ignore */ }
+            U.toast('Centrado en el punto del dibujo.', 'info', 1800);
+            return false;
+          }
+        },
+        {
+          label: 'Guardar', kind: 'primary', onClick: function () {
+            const r = collect();
+            if (r.error) { U.toast(r.error, 'error'); return false; }
+            try {
+              const ok = IV.Drawings.updatePoints(sel.id, r.pts);
+              if (!ok) { U.toast('No se pudieron guardar las coordenadas.', 'error'); return false; }
+            } catch (e) {
+              console.error('[coords]', e);
+              U.toast('Error al guardar las coordenadas.', 'error');
+              return false;
+            }
+            U.toast('Coordenadas actualizadas.', 'success', 2200);
+            renderStylebar(IV.Drawings.getSelected ? IV.Drawings.getSelected() : null);
+            return true;
+          }
+        }
+      ]
+    });
+  }
+
+  function openDrawingNoteEditor(sel) {
+    if (!sel || !sel.id) return;
+    if (!IV.Drawings || typeof IV.Drawings.setNote !== 'function') {
+      U.toast('Las notas asociadas se activarán en la próxima recarga (módulo de dibujos).', 'warn', 4200);
+      return;
+    }
+    let current = (sel.note && sel.note.text) ? sel.note.text : '';
+    if (!current && IV.Drawings.getNotes) {
+      try {
+        const hit = (IV.Drawings.getNotes() || []).filter(function (n) { return n.drawingId === sel.id; })[0];
+        if (hit) current = hit.text;
+      } catch (_) { /* ignore */ }
+    }
+    U.prompt(current ? 'Editar nota del dibujo' : 'Añadir nota al dibujo', current, {
+      multiline: true,
+      required: false,
+      hint: 'La nota queda firmada con tu perfil y aparece en la pestaña Notas. Déjala vacía para quitarla.'
+    }).then(function (txt) {
+      if (txt == null) return;
+      try {
+        const ok = IV.Drawings.setNote(sel.id, txt);
+        if (!ok) { U.toast('No se pudo guardar la nota.', 'error'); return; }
+        U.toast(txt.trim() ? 'Nota guardada.' : 'Nota eliminada.', 'success', 2200);
+        renderStylebar(IV.Drawings.getSelected ? IV.Drawings.getSelected() : null);
+      } catch (e) {
+        console.error('[note]', e);
+        U.toast('Error al guardar la nota.', 'error');
+      }
+    });
   }
 
   function refreshAlertLines() {
@@ -1871,6 +2070,7 @@
       ['C', 'Comentario en el gráfico'],
       ['V / T / R / H / J', 'Cursor · Tendencia · Rayo · Horizontal · Vertical'],
       ['B / F / X / A / M / P', 'Rectángulo · Fibonacci · Texto · Flecha · Medir · Posición'],
+      ['Selección', 'Coordenadas exactas (fecha/hora/precio) y nota del dibujo'],
       ['Supr', 'Eliminar el dibujo seleccionado'],
       ['Esc', 'Cancelar / cerrar menús'],
       ['Rueda', 'Zoom del gráfico'],
@@ -2048,7 +2248,11 @@
     saveProfileJson: saveProfileJson,
     openImportJson: openImportJson,
     showImportPreview: showImportPreview,
-    refreshProfileChip: updateProfileChip
+    refreshProfileChip: updateProfileChip,
+    /* Dibujos: coordenadas exactas y notas (arnés/capturas) */
+    openCoordinatesEditor: openCoordinatesEditor,
+    openDrawingNoteEditor: openDrawingNoteEditor,
+    renderStylebar: renderStylebar
   };
 
   // Arranque automático
