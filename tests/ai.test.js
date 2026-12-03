@@ -315,6 +315,9 @@ function findButton(node, label) {
     assert.strictEqual(typeof AI.localAnswer, 'function');
     assert.strictEqual(typeof AI.refresh, 'function');
     assert.strictEqual(typeof AI.destroy, 'function');
+    assert.ok(Array.isArray(AI.PROVIDERS) && AI.PROVIDERS.length >= 13, 'catálogo IV.AI.PROVIDERS');
+    assert.strictEqual(typeof AI.probeProvider, 'function');
+    assert.strictEqual(typeof AI.providerMeta, 'function');
     assert.ok(I && typeof I.requestLLM === 'function', 'faltan ganchos internos');
     assert.strictEqual(fetchCalls, 0, 'nadie debe llamar a fetch');
   });
@@ -772,7 +775,8 @@ function findButton(node, label) {
       assert.ok(String(root.className).includes('ai-root'));
 
       const shell = textOf(root);
-      assert.ok(shell.includes('IA local (motor de reglas)'), 'cabecera de estado local');
+      assert.ok(shell.includes('Motor local (sin clave)'), 'cabecera de estado local (label del catálogo)');
+      assert.ok(!I.state.refs.reco.classList.contains('hidden'), 'recomendación de gratuitos visible');
       assert.ok(shell.includes('Informe técnico'));
       assert.ok(shell.includes('Fundamental'));
       assert.ok(shell.includes('Informe completo'));
@@ -821,6 +825,295 @@ function findButton(node, label) {
       assert.strictEqual(fetchCalls, 0, 'sin proveedor configurado no debe haber red');
       AI.destroy();
       assert.strictEqual(host.children.length, 0, 'destroy limpia el contenedor');
+    } finally {
+      delete global.document;
+    }
+  });
+
+  await test('IV.AI.PROVIDERS: catálogo ordenado de gratis/local a pago', function () {
+    const P = AI.PROVIDERS;
+    assert.ok(Array.isArray(P));
+    assert.ok(P.length >= 13, 'entradas: ' + P.length);
+    const ids = P.map(function (x) { return x.id; });
+    assert.strictEqual(new Set(ids).size, ids.length, 'ids duplicados');
+    ['none', 'ollama', 'openrouter', 'groq', 'gemini', 'github', 'mistral', 'cerebras', 'deepseek', 'openai', 'xai', 'anthropic', 'custom'].forEach(function (id) {
+      assert.ok(ids.indexOf(id) >= 0, 'falta ' + id);
+    });
+    const tiers = { local: 0, free: 1, cheap: 2, paid: 3, custom: 4 };
+    let prevTier = -1;
+    let prevRank = -1;
+    P.forEach(function (item) {
+      assert.strictEqual(typeof item.id, 'string');
+      assert.ok(item.label && typeof item.label === 'string', 'label en ' + item.id);
+      assert.ok(['openai', 'gemini', 'anthropic', 'local'].indexOf(item.kind) >= 0, 'kind en ' + item.id);
+      assert.ok(Object.prototype.hasOwnProperty.call(tiers, item.tier), 'tier en ' + item.id);
+      assert.strictEqual(typeof item.rank, 'number');
+      assert.strictEqual(typeof item.baseUrl, 'string');
+      assert.strictEqual(typeof item.model, 'string');
+      assert.ok(Array.isArray(item.models), 'models en ' + item.id);
+      assert.strictEqual(typeof item.keyUrl, 'string');
+      assert.strictEqual(typeof item.priceLabel, 'string');
+      assert.ok(item.priceLabel.length > 0, 'priceLabel en ' + item.id);
+      assert.strictEqual(typeof item.note, 'string');
+      assert.strictEqual(typeof item.corsHint, 'string');
+      const tier = tiers[item.tier];
+      assert.ok(tier > prevTier || (tier === prevTier && item.rank >= prevRank), 'orden roto en ' + item.id);
+      prevTier = tier;
+      prevRank = item.rank;
+    });
+    const byId = {};
+    P.forEach(function (item) { byId[item.id] = item; });
+    assert.strictEqual(byId.none.tier, 'local');
+    assert.strictEqual(byId.ollama.tier, 'free');
+    assert.strictEqual(byId.ollama.noKey, true);
+    assert.ok(byId.ollama.baseUrl.indexOf('localhost:11434') >= 0);
+    assert.ok(/OLLAMA_ORIGINS/.test(byId.ollama.corsHint));
+    assert.ok(byId.openrouter.baseUrl.indexOf('openrouter.ai/api/v1') >= 0);
+    assert.ok(byId.openrouter.models.some(function (m) { return /:free$/.test(m); }), 'modelos :free de OpenRouter');
+    assert.ok(byId.openrouter.models.indexOf('meta-llama/llama-3.3-70b-instruct:free') >= 0);
+    assert.ok(byId.openrouter.models.indexOf('google/gemini-2.0-flash-exp:free') >= 0);
+    assert.ok(byId.groq.baseUrl.indexOf('api.groq.com/openai/v1') >= 0);
+    assert.strictEqual(byId.groq.model, 'llama-3.3-70b-versatile');
+    assert.strictEqual(byId.gemini.kind, 'gemini');
+    assert.strictEqual(byId.gemini.baseUrl, 'https://generativelanguage.googleapis.com/v1beta');
+    assert.ok(byId.github.baseUrl.indexOf('models.inference.ai.azure.com') >= 0);
+    assert.ok(byId.mistral.baseUrl.indexOf('api.mistral.ai/v1') >= 0);
+    assert.ok(byId.cerebras.baseUrl.indexOf('api.cerebras.ai/v1') >= 0);
+    assert.strictEqual(byId.deepseek.tier, 'cheap');
+    assert.strictEqual(byId.deepseek.model, 'deepseek-chat');
+    assert.strictEqual(byId.openai.tier, 'cheap');
+    assert.strictEqual(byId.openai.model, 'gpt-4o-mini');
+    assert.ok(byId.xai.baseUrl.indexOf('api.x.ai/v1') >= 0);
+    assert.strictEqual(byId.xai.model, 'grok-3-mini');
+    assert.strictEqual(byId.anthropic.kind, 'anthropic');
+    assert.strictEqual(byId.anthropic.baseUrl, 'https://api.anthropic.com');
+    assert.ok(byId.anthropic.models.indexOf('claude-3-5-haiku-latest') >= 0);
+    assert.strictEqual(byId.custom.tier, 'custom');
+    assert.strictEqual(P[P.length - 1].id, 'custom', 'custom al final');
+    assert.strictEqual(AI.providerMeta('claude').id, 'anthropic');
+    assert.strictEqual(AI.providerMeta('grok').id, 'xai');
+  });
+
+  await test('normalización de baseUrl y endpoints por proveedor', function () {
+    assert.strictEqual(I.normalizeBaseUrl('openai', 'https://api.openai.com'), 'https://api.openai.com/v1');
+    assert.strictEqual(I.normalizeBaseUrl('openai', 'https://api.openai.com/v1/'), 'https://api.openai.com/v1');
+    assert.strictEqual(I.normalizeBaseUrl('groq', 'https://api.groq.com/openai/v1'), 'https://api.groq.com/openai/v1');
+    assert.strictEqual(I.normalizeBaseUrl('github', 'https://models.inference.ai.azure.com'), 'https://models.inference.ai.azure.com');
+    assert.strictEqual(I.normalizeBaseUrl('custom', 'https://mi-proxy.example.com/v1'), 'https://mi-proxy.example.com/v1');
+    assert.strictEqual(I.normalizeBaseUrl('ollama', 'http://localhost:11434'), 'http://localhost:11434/v1');
+    assert.strictEqual(I.completionsUrl('https://api.groq.com/openai/v1'), 'https://api.groq.com/openai/v1/chat/completions');
+    assert.strictEqual(I.completionsUrl('https://api.openai.com/v1/chat/completions'), 'https://api.openai.com/v1/chat/completions');
+    assert.strictEqual(I.completionsUrl(''), '');
+    assert.strictEqual(I.anthropicUrl('https://api.anthropic.com'), 'https://api.anthropic.com/v1/messages');
+    assert.strictEqual(I.anthropicUrl('https://api.anthropic.com/v1'), 'https://api.anthropic.com/v1/messages');
+    assert.strictEqual(I.anthropicUrl('https://api.anthropic.com/v1/messages'), 'https://api.anthropic.com/v1/messages');
+    assert.strictEqual(I.anthropicUrl(''), '');
+    const groq = I.normalizeProviderConfig({ provider: 'groq' });
+    assert.strictEqual(groq.kind, 'openai');
+    assert.strictEqual(groq.label, 'Groq');
+    assert.strictEqual(groq.baseUrl, 'https://api.groq.com/openai/v1');
+    assert.strictEqual(groq.model, 'llama-3.3-70b-versatile');
+    const anth = I.normalizeProviderConfig({ provider: 'anthropic' });
+    assert.strictEqual(anth.kind, 'anthropic');
+    assert.strictEqual(anth.baseUrl, 'https://api.anthropic.com');
+    assert.strictEqual(I.normalizeProviderConfig({ provider: 'claude' }).provider, 'anthropic');
+    assert.strictEqual(I.normalizeProviderConfig({ provider: 'telegrama' }).provider, 'none');
+    assert.deepStrictEqual(I.missingConfig(I.normalizeProviderConfig({ provider: 'none' })), []);
+    assert.deepStrictEqual(I.missingConfig(I.normalizeProviderConfig({ provider: 'openai', apiKey: '' })), ['la clave de API']);
+    assert.deepStrictEqual(I.missingConfig(I.normalizeProviderConfig({ provider: 'custom' })), ['la URL base', 'el modelo']);
+  });
+
+  await test('requestLLM Anthropic: /v1/messages, cabeceras y SSE content_block_delta', async function () {
+    const encoder = new TextEncoder();
+    const sse = [
+      'event: message_start',
+      'data: {"type":"message_start","message":{"id":"msg_1"}}',
+      '',
+      'event: content_block_delta',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hola "}}',
+      '',
+      'event: content_block_delta',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Claude"}}',
+      '',
+      'event: message_stop',
+      'data: {"type":"message_stop"}',
+      '',
+      ''
+    ].join('\n');
+    let captured = null;
+    const fakeFetch = async function (url, init) {
+      captured = { url: url, init: init };
+      const stream = new ReadableStream({ start: function (c) { c.enqueue(encoder.encode(sse)); c.close(); } });
+      return new Response(stream, { status: 200 });
+    };
+    const deltas = [];
+    const out = await I.requestLLM({
+      config: { provider: 'anthropic', apiKey: 'ak-test', model: 'claude-3-5-haiku-latest', maxTokens: 120, temperature: 0.2 },
+      messages: [{ role: 'user', content: 'Analiza BTC' }],
+      system: 'Sistema de prueba',
+      fetchImpl: fakeFetch,
+      onDelta: function (piece) { deltas.push(piece); }
+    });
+    assert.strictEqual(out.text, 'Hola Claude');
+    assert.deepStrictEqual(deltas, ['Hola ', 'Claude']);
+    assert.strictEqual(captured.url, 'https://api.anthropic.com/v1/messages');
+    assert.strictEqual(captured.init.headers['x-api-key'], 'ak-test');
+    assert.strictEqual(captured.init.headers['anthropic-version'], '2023-06-01');
+    assert.strictEqual(captured.init.headers['anthropic-dangerous-direct-browser-access'], 'true');
+    assert.strictEqual(captured.init.headers.Authorization, undefined);
+    const body = JSON.parse(captured.init.body);
+    assert.strictEqual(body.stream, true);
+    assert.strictEqual(body.system, 'Sistema de prueba');
+    assert.strictEqual(body.max_tokens, 120);
+    assert.strictEqual(body.model, 'claude-3-5-haiku-latest');
+    assert.deepStrictEqual(body.messages, [{ role: 'user', content: 'Analiza BTC' }]);
+  });
+
+  await test('probeProvider: local, ok, 401, 429, CORS, missing y endpoints', async function () {
+    const before = fetchCalls;
+    const local = await AI.probeProvider('none');
+    assert.strictEqual(local.ok, true);
+    assert.strictEqual(local.provider, 'none');
+    assert.ok(/motor local/i.test(local.message));
+    assert.strictEqual(fetchCalls, before, 'probe local no usa red');
+
+    const jsonResponse = function (obj, status) {
+      return new Response(JSON.stringify(obj), { status: status || 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    let seen = null;
+    const okOpenai = await AI.probeProvider('openai', { apiKey: 'k', model: 'gpt-4o-mini' }, {
+      fetchImpl: async function (url, init) { seen = { url: url, init: init }; return jsonResponse({ choices: [{ message: { content: 'pong' } }] }); }
+    });
+    assert.strictEqual(okOpenai.ok, true);
+    assert.strictEqual(okOpenai.status, 200);
+    assert.strictEqual(okOpenai.provider, 'openai');
+    assert.strictEqual(okOpenai.model, 'gpt-4o-mini');
+    assert.ok(okOpenai.ms >= 0);
+    assert.ok(/Conexión correcta/.test(okOpenai.message));
+    assert.strictEqual(seen.url, 'https://api.openai.com/v1/chat/completions');
+    const sent = JSON.parse(seen.init.body);
+    assert.strictEqual(sent.max_tokens, 8);
+    assert.strictEqual(sent.stream, false);
+    assert.strictEqual(sent.messages[0].content, 'ping');
+
+    const unauthorized = await AI.probeProvider({ provider: 'openai', apiKey: 'bad', model: 'gpt-4o-mini' }, null, {
+      fetchImpl: async function () { return new Response('unauthorized', { status: 401 }); }
+    });
+    assert.strictEqual(unauthorized.ok, false);
+    assert.strictEqual(unauthorized.status, 401);
+    assert.ok(/Clave de API inválida/.test(unauthorized.message));
+
+    const limited = await AI.probeProvider({ provider: 'groq', apiKey: 'k', model: 'llama-3.3-70b-versatile' }, null, {
+      fetchImpl: async function () { return new Response('rate limit', { status: 429 }); }
+    });
+    assert.strictEqual(limited.status, 429);
+    assert.ok(/Límite/.test(limited.message));
+
+    const notFound = await AI.probeProvider({ provider: 'openai', apiKey: 'k', model: 'no-existe' }, null, {
+      fetchImpl: async function () { return new Response('model not found', { status: 404 }); }
+    });
+    assert.ok(/Modelo o URL no encontrados/.test(notFound.message));
+
+    const network = await AI.probeProvider({ provider: 'openai', apiKey: 'k', model: 'gpt-4o-mini' }, null, {
+      fetchImpl: async function () { throw new TypeError('Failed to fetch'); }
+    });
+    assert.strictEqual(network.ok, false);
+    assert.strictEqual(network.status, 0);
+    assert.ok(/CORS/.test(network.message));
+
+    const missing = await AI.probeProvider('deepseek', { apiKey: '', model: '' }, {
+      fetchImpl: async function () { throw new Error('no debería llamarse'); }
+    });
+    assert.strictEqual(missing.ok, false);
+    assert.ok(/Falta configurar/.test(missing.message));
+    assert.ok(/clave/.test(missing.message));
+
+    const ollama = await AI.probeProvider('ollama', null, {
+      fetchImpl: async function (url) {
+        assert.ok(url.indexOf('localhost:11434/v1/chat/completions') >= 0, 'URL de Ollama: ' + url);
+        return jsonResponse({ choices: [{ message: { content: 'ok' } }] });
+      }
+    });
+    assert.strictEqual(ollama.ok, true);
+    assert.strictEqual(ollama.provider, 'ollama');
+
+    const ollamaDown = await AI.probeProvider('ollama', null, {
+      fetchImpl: async function () { throw new TypeError('Failed to fetch'); }
+    });
+    assert.strictEqual(ollamaDown.ok, false);
+    assert.ok(/Ollama|OLLAMA_ORIGINS/i.test(ollamaDown.message));
+
+    let anthSeen = null;
+    const anth = await AI.probeProvider('anthropic', { apiKey: 'ak', model: 'claude-3-5-haiku-latest' }, {
+      fetchImpl: async function (url, init) { anthSeen = { url: url, init: init }; return jsonResponse({ content: [{ type: 'text', text: 'pong' }] }); }
+    });
+    assert.strictEqual(anth.ok, true);
+    assert.strictEqual(anthSeen.url, 'https://api.anthropic.com/v1/messages');
+    assert.strictEqual(anthSeen.init.headers['x-api-key'], 'ak');
+    assert.strictEqual(JSON.parse(anthSeen.init.body).stream, false);
+
+    let gemSeen = null;
+    const gem = await AI.probeProvider({ provider: 'gemini', apiKey: 'gk', model: 'gemini-2.0-flash' }, null, {
+      fetchImpl: async function (url) { gemSeen = url; return jsonResponse({ candidates: [{ content: { parts: [{ text: 'pong' }] } }] }); }
+    });
+    assert.strictEqual(gem.ok, true);
+    assert.ok(gemSeen.indexOf(':generateContent') >= 0);
+    assert.ok(gemSeen.indexOf('key=gk') >= 0);
+
+    const hang = await AI.probeProvider('openai', { apiKey: 'k', model: 'm' }, {
+      timeoutMs: 30,
+      fetchImpl: function (url, init) {
+        return new Promise(function (resolve, reject) {
+          init.signal.addEventListener('abort', function () {
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            reject(e);
+          });
+        });
+      }
+    });
+    assert.strictEqual(hang.ok, false);
+    assert.ok(/no respondió/i.test(hang.message));
+  });
+
+  await test('pestaña IA: recomendación de gratis y estado con labels del catálogo', async function () {
+    const dom = makeDom();
+    global.document = dom.document;
+    try {
+      const host = dom.document.createElement('div');
+      const settings = { ai: { provider: 'none' } };
+      const ctx = {
+        getSymbol: function () { return BTC_SPEC; },
+        getSymbolId: function () { return 'BTCUSDT'; },
+        getInterval: function () { return '1h'; },
+        getCandles: function () { return makeCandles(80, 1700000000, 90000); },
+        getSettings: function () { return settings; },
+        toast: function () {},
+        openTab: function () {},
+        bus: { on: function () { return function () {}; }, emit: function () {} },
+        util: U
+      };
+      const api = AI.mount(host, ctx);
+      assert.ok(api, 'mount');
+      assert.strictEqual(I.state.refs.statusText.textContent, 'Motor local (sin clave)');
+      assert.ok(!I.state.refs.reco.classList.contains('hidden'), 'recomendación visible');
+      const shell = textOf(host.children[0]);
+      assert.ok(/Empieza gratis/.test(shell));
+      assert.ok(shell.indexOf('OpenRouter') >= 0 && shell.indexOf('Gemini') >= 0 && shell.indexOf('Groq') >= 0);
+      assert.ok(shell.indexOf('Ver opciones') >= 0);
+
+      settings.ai = { provider: 'openai', apiKey: 'k', model: 'gpt-4o-mini' };
+      AI.refresh();
+      assert.strictEqual(I.state.refs.statusText.textContent, 'IA conectada: OpenAI (ChatGPT) · gpt-4o-mini');
+      assert.ok(I.state.refs.reco.classList.contains('hidden'), 'recomendación oculta con proveedor');
+
+      settings.ai = { provider: 'anthropic', apiKey: '', model: '' };
+      AI.refresh();
+      assert.strictEqual(I.state.refs.statusText.textContent, 'Anthropic Claude · falta configuración');
+      assert.ok(/Falta la clave de API/.test(I.state.refs.hint.textContent));
+      assert.ok(!I.state.refs.hint.classList.contains('hidden'));
+
+      AI.destroy();
     } finally {
       delete global.document;
     }
