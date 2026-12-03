@@ -16,6 +16,10 @@ Cada usuario tiene **perfiles independientes** (marcas, comentarios firmados, ca
 |---|---|
 | ![Notas](tools/shots/notes.png) | ![Perfiles](tools/shots/profiles.png) |
 
+| Vista tableta (forzada) | Vista móvil (automática) |
+|---|---|
+| ![Tableta](tools/shots/tablet.png) | ![Móvil](tools/shots/mobile.png) |
+
 ---
 
 ## 1. Cómo abrirla
@@ -156,6 +160,19 @@ La pestaña **✦ IA** funciona **sin configurar nada**: incluye un **motor loca
 
 También incluye un **chat contextual** ("¿cómo está la tendencia?", "¿dónde pongo el stop?", "riesgos del activo", "analiza mi cartera") que responde con los números del activo abierto.
 
+### Proveedores de IA: gratis primero
+
+El catálogo de Ajustes → IA está ordenado **de gratis a pago** y recomienda siempre las opciones sin coste:
+
+| Nivel | Proveedores | Notas |
+|---|---|---|
+| **Gratis / local** | OpenRouter (modelos `:free`), Google Gemini, Groq, GitHub Models, Mistral, Cerebras, Ollama | No pagas nada (con límites). OpenRouter y Gemini son los más fáciles para empezar; Ollama funciona 100 % en tu equipo. |
+| **Pago económico** | DeepSeek, OpenAI (`gpt-4o-mini`), xAI Grok (`grok-3-mini`), Anthropic Claude (`Haiku`) | De más barato a más caro; precios orientativos en la propia app. |
+| **Personalizado** | Endpoint compatible OpenAI (proxy propio, LM Studio, vLLM…) | Útil si necesitas evitar CORS o usar un modelo propio. |
+
+- Puedes pulsar **Probar la conexión de IA** en Ajustes para verificar clave, modelo y CORS.
+- **Privacidad:** la clave vive **solo en este navegador y en tu perfil**. Con «Guardar la clave en este navegador» desactivado, se mantiene únicamente en la pestaña actual y se olvida al cerrarla.
+
 ### Conectar un LLM (opcional)
 
 Puedes conectar un modelo de lenguaje para informes y respuestas más ricos:
@@ -194,10 +211,11 @@ El botón con tu **avatar** (arriba a la derecha) abre el gestor de perfiles:
 
 ### Otros ajustes
 
-- **Apariencia**: tema oscuro (estilo TradingView) o claro.
+- **Apariencia**: tema oscuro (estilo TradingView) o claro, y **Modo de vista** (Automático, Escritorio, Tableta, Móvil). El automático se adapta al tamaño de la pantalla y se guarda en tu perfil.
 - **Datos de mercado**: servidor de Binance, proveedor de acciones, claves opcionales, proxies CORS, frecuencia de actualización y modo demo. Botones para **probar** cripto y acciones.
 - **Alertas**: sonido y notificaciones.
 - **Mis datos**: guardar/abrir `.json`, gestionar perfiles, borrar dibujos o borrar los datos del perfil activo.
+- **Paneles ocultos**: si ocultas los paneles con ‹ / ›, aparecen **pestañas en los bordes** de la pantalla para volver a mostrarlos.
 - **Acerca de**: versión, fuentes y aviso legal.
 
 Todo se guarda en el `localStorage` de tu navegador. Si limpias los datos del sitio, borras el perfil local: guarda un `.json` de vez en cuando.
@@ -254,6 +272,12 @@ Cada una puede crear su propio **perfil** con el botón del avatar: los dibujos,
 
 **¿Puedo publicarlo en GitHub Pages?**
 Sí. Es un sitio estático que funciona en `https://tu-usuario.github.io/tu-repo/`. Instrucciones paso a paso en [docs/GITHUB_PAGES.md](docs/GITHUB_PAGES.md). Cada visitante conserva sus datos en su propio navegador; el repositorio no almacena marcas ni comentarios.
+
+**Oculté los paneles laterales y no sé cómo volver.**
+Pulsa las pestañas `›` / `‹` que aparecen en los bordes izquierdo y derecho de la pantalla, o ve a **Ajustes → Mis datos → Gestionar perfiles** / cambia el **Modo de vista**.
+
+**¿Qué IA gratuita me recomiendas?**
+En **Ajustes → IA** las opciones gratis aparecen primero: **OpenRouter** (modelos `:free`), **Google Gemini** y **Groq** son las más cómodas; también GitHub Models, Mistral, Cerebras y Ollama (local). Si necesitas más calidad, abajo están las de pago ordenadas de la más económica a la más cara.
 
 **El gráfico se ve raro en pantallas muy pequeñas.**
 InverTrack está pensada para escritorio/tablet. En móvil funciona, pero los paneles se convierten en superposiciones; se recomienda horizontal.
@@ -314,9 +338,9 @@ Cada visitante guarda sus propias marcas, comentarios y cartera en su navegador 
 
 Este proyecto se validó en tres niveles:
 
-1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.308), dibujos (54), gráfico (49), notas (9), cartera/alertas (46) e IA (19).
+1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.308), dibujos (57), gráfico (49), notas (9), cartera/alertas (46) e IA (24).
 2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **44 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, **perfiles aislados**, **export/import `.json`** y **comentarios**).
-3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 15 escenarios (vista principal, IA con informe, dibujos, cartera, avisos, notas, perfiles, vista previa de importación `.json`, ajustes, buscador, tema claro, marco diario, acciones en demo y layouts a 1024 px) revisados visualmente.
+3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 19 escenarios (vista principal, IA con informe, dibujos, cartera, avisos, notas, perfiles, vista previa `.json`, ajustes, buscador, tema claro, marco diario, acciones demo, layouts a 1024 px, **vista tableta**, **vista móvil**, **paneles colapsados** y **ajustes de IA**) revisados visualmente.
 
 Resultado final: **check-all en verde** (`tools/check-all.ps1`), arranque limpio (sin banner de error) y el archivo único `InverTrack.html` probado abriéndolo directamente desde disco.
 
