@@ -56,7 +56,8 @@ test('IV.Drawings expuesto con la API del SPEC §8', function () {
   ['init', 'setTool', 'getTool', 'setStyle', 'getStyle', 'getSelected', 'select',
     'deleteSelected', 'deleteById', 'clearAll', 'setSymbol', 'refresh',
     'onToolChange', 'onChange', 'onSelectionChange', 'exportData', 'importData',
-    'createComment', 'getComments', 'updateComment', 'deleteComment'
+    'createComment', 'getComments', 'updateComment', 'deleteComment',
+    'updatePoints', 'setNote', 'getNotes'
   ].forEach(function (fn) { assert.strictEqual(typeof D[fn], 'function', 'falta ' + fn); });
   assert.ok(Array.isArray(D.tools), 'tools no es array');
   assert.ok(D._test, 'no hay funciones puras para pruebas');
@@ -848,6 +849,216 @@ test('persistencia: el comentario sobrevive al cambiar de símbolo', function ()
   D.select(imported[0].id);
   assert.strictEqual(D.deleteSelected(), true);
   assert.deepStrictEqual(D.getComments(), []);
+});
+
+/* ============================================================
+ * 11. Coordenadas exactas y notas asociadas (SPEC §21)
+ * ============================================================ */
+test('herramienta ray: hint de coordenadas exactas (SPEC §21.1)', function () {
+  const tool = D.tools.filter(function (t) { return t.id === 'ray'; })[0];
+  assert.ok(tool);
+  assert.strictEqual(tool.hint,
+    'Haz clic en el origen; se extiende a la derecha. Edita sus coordenadas exactas desde la barra de selección.');
+});
+
+test('cleanDrawing/serialize conservan la nota asociada al dibujo', function () {
+  const d = D._test.cleanDrawing({
+    type: 'ray',
+    points: [{ t: 1, price: 2 }, { t: 3, price: 4 }],
+    note: { text: ' hola\nmundo ', author: ' Ana ', createdAt: 5, updatedAt: 6 }
+  });
+  assert.ok(d && d.note, 'debería conservar la nota');
+  assert.strictEqual(d.note.text, 'hola\nmundo');
+  assert.strictEqual(d.note.author, 'Ana');
+  assert.strictEqual(d.note.createdAt, 5);
+  assert.strictEqual(d.note.updatedAt, 6);
+  const back = D._test.deserialize(D._test.serialize([d]));
+  assert.deepStrictEqual(back[0].note, d.note);
+  // Nota vacía/inválida se descarta.
+  const no = D._test.cleanDrawing({ type: 'hline', points: [{ t: 1, price: 2 }], note: { text: '   ' } });
+  assert.ok(no && !no.note);
+});
+
+test('updatePoints: rayo, hline y vline con coordenadas exactas y estilos', function () {
+  D.setSymbol('UPDTEST');
+  D.importData([
+    { id: 'ray1', type: 'ray', points: [{ t: 1000, price: 100 }, { t: 2000, price: 110 }], color: '#26a69a', width: 3, style: 'dashed' },
+    { id: 'hline1', type: 'hline', points: [{ t: 1500, price: 50 }], color: '#ef5350' },
+    { id: 'vline1', type: 'vline', points: [{ t: 1200, price: 60 }] }
+  ]);
+  const before = D.getDrawings().filter(function (d) { return d.id === 'ray1'; })[0];
+  assert.strictEqual(D.updatePoints('ray1', [
+    { t: 3000.6, price: 120.123456789 },
+    { t: 4000.2, price: 130.987654321 }
+  ]), true);
+  const list = D.getDrawings();
+  const ray = list.filter(function (d) { return d.id === 'ray1'; })[0];
+  assert.strictEqual(ray.points[0].t, 3001);
+  assert.strictEqual(ray.points[1].t, 4000);
+  assert.ok(Math.abs(ray.points[0].price - 120.12345679) < 1e-8);
+  assert.ok(Math.abs(ray.points[1].price - 130.98765432) < 1e-8);
+  assert.ok(ray.updated >= before.updated);
+  assert.strictEqual(ray.color, '#26a69a');
+  assert.strictEqual(ray.width, 3);
+  assert.strictEqual(ray.style, 'dashed');
+
+  // hline: solo precio; conserva t.
+  assert.strictEqual(D.updatePoints('hline1', [{ price: 77.5 }]), true);
+  const hl = D.getDrawings().filter(function (d) { return d.id === 'hline1'; })[0];
+  assert.strictEqual(hl.points[0].price, 77.5);
+  assert.strictEqual(hl.points[0].t, 1500);
+
+  // vline: solo t; conserva price.
+  assert.strictEqual(D.updatePoints('vline1', [{ t: 1900.4 }]), true);
+  const vl = D.getDrawings().filter(function (d) { return d.id === 'vline1'; })[0];
+  assert.strictEqual(vl.points[0].t, 1900);
+  assert.strictEqual(vl.points[0].price, 60);
+});
+
+test('updatePoints: rechaza tamaños, NaN e ids inexistentes sin tocar el dibujo', function () {
+  const before = D.getDrawings();
+  const rayPts = [{ t: 1, price: 2 }, { t: 3, price: 4 }];
+  assert.strictEqual(D.updatePoints('ray1', [rayPts[0]]), false);
+  assert.strictEqual(D.updatePoints('ray1', []), false);
+  assert.strictEqual(D.updatePoints('ray1', null), false);
+  assert.strictEqual(D.updatePoints('ray1', 'x'), false);
+  assert.strictEqual(D.updatePoints('ray1', [{ t: NaN, price: 2 }, rayPts[1]]), false);
+  assert.strictEqual(D.updatePoints('ray1', [rayPts[0], { t: 3, price: Infinity }]), false);
+  assert.strictEqual(D.updatePoints('ray1', [{ t: '3', price: 2 }, rayPts[1]]), false);
+  assert.strictEqual(D.updatePoints('nope', rayPts), false);
+  assert.strictEqual(D.updatePoints('hline1', [{ price: NaN }]), false);
+  assert.strictEqual(D.updatePoints('vline1', [{ t: NaN }]), false);
+  assert.deepStrictEqual(D.getDrawings(), before);
+});
+
+test('updatePoints emite drawings:changed y persiste', function () {
+  const events = [];
+  const off = IV.util.bus.on('drawings:changed', function (p) { events.push(p); });
+  try {
+    assert.strictEqual(D.updatePoints('ray1', [{ t: 10, price: 20 }, { t: 30, price: 40 }]), true);
+    assert.ok(events.length >= 1, 'sin evento al actualizar puntos');
+    assert.strictEqual(events[events.length - 1].symbolId, 'UPDTEST');
+    assert.strictEqual(typeof events[events.length - 1].count, 'number');
+  } finally { off(); }
+  assert.strictEqual(D.save(), true);
+  D.setSymbol('OTROUPD');
+  D.setSymbol('UPDTEST');
+  const ray = D.getDrawings().filter(function (d) { return d.id === 'ray1'; })[0];
+  assert.ok(ray, 'el rayo debería persistir');
+  assert.strictEqual(ray.points[0].t, 10);
+  assert.strictEqual(ray.points[1].price, 40);
+});
+
+test('setNote: alta, edición, autor, vacío e id inválido', function () {
+  D.setSymbol('NOTETEST');
+  D.importData([
+    { id: 'ray2', type: 'ray', points: [{ t: 1000, price: 100 }, { t: 2000, price: 110 }] },
+    { id: 'rect5', type: 'rect', points: [{ t: 1100, price: 90 }, { t: 1900, price: 120 }] }
+  ]);
+  const author = IV.util.profiles.currentName();
+  assert.strictEqual(D.setNote('ray2', '  Nota con\nsalto  '), true);
+  let ray = D.getDrawings().filter(function (d) { return d.id === 'ray2'; })[0];
+  assert.ok(ray.note, 'debería crear la nota');
+  assert.strictEqual(ray.note.text, 'Nota con\nsalto');
+  assert.strictEqual(ray.note.author, author);
+  assert.strictEqual(typeof ray.note.createdAt, 'number');
+  assert.strictEqual(typeof ray.note.updatedAt, 'number');
+  const createdAt = ray.note.createdAt;
+
+  assert.strictEqual(D.setNote('ray2', 'Nota editada'), true);
+  ray = D.getDrawings().filter(function (d) { return d.id === 'ray2'; })[0];
+  assert.strictEqual(ray.note.text, 'Nota editada');
+  assert.strictEqual(ray.note.createdAt, createdAt, 'createdAt se conserva al editar');
+  assert.ok(ray.note.updatedAt >= createdAt);
+
+  // Texto vacío elimina la nota; hacerlo de nuevo no falla.
+  assert.strictEqual(D.setNote('ray2', '   '), true);
+  ray = D.getDrawings().filter(function (d) { return d.id === 'ray2'; })[0];
+  assert.ok(!ray.note, 'la nota debería eliminarse');
+  assert.strictEqual(D.setNote('ray2', ''), true);
+
+  // Id inexistente -> false.
+  assert.strictEqual(D.setNote('no-existe', 'x'), false);
+
+  // También en rectángulos y persiste.
+  assert.strictEqual(D.setNote('rect5', 'Nota en rect'), true);
+  assert.strictEqual(D.save(), true);
+  D.setSymbol('OTRONOTE');
+  D.setSymbol('NOTETEST');
+  const rect = D.getDrawings().filter(function (d) { return d.id === 'rect5'; })[0];
+  assert.ok(rect && rect.note && rect.note.text === 'Nota en rect');
+});
+
+test('setNote emite drawings:changed', function () {
+  let events = 0;
+  const off = IV.util.bus.on('drawings:changed', function () { events++; });
+  try {
+    assert.strictEqual(D.setNote('ray2', 'Con evento'), true);
+    assert.ok(events >= 1, 'sin evento al crear la nota');
+    const before = events;
+    assert.strictEqual(D.setNote('ray2', '   '), true);
+    assert.ok(events > before, 'sin evento al eliminar la nota');
+  } finally { off(); }
+});
+
+test('getNotes: combina comentarios sueltos y notas asociadas', function () {
+  D.setSymbol('NOTESMIX');
+  D.importData([
+    { id: 'c1', type: 'comment', points: [{ t: 1000, price: 50 }], text: 'Comentario', author: 'Ana', created: 111, updated: 222 },
+    { id: 'r1', type: 'ray', points: [{ t: 2000, price: 60 }, { t: 3000, price: 70 }] },
+    { id: 'h1', type: 'hline', points: [{ t: 2500, price: 65 }] },
+    { id: 'x1', type: 'trendline', points: [{ t: 2600, price: 66 }, { t: 2700, price: 67 }] }
+  ]);
+  assert.strictEqual(D.setNote('r1', 'Nota rayo'), true);
+  assert.strictEqual(D.setNote('h1', 'Nota hline'), true);
+  const notes = D.getNotes();
+  assert.strictEqual(notes.length, 3);
+  const byId = {};
+  notes.forEach(function (n) { byId[n.drawingId] = n; });
+  assert.strictEqual(byId.c1.drawingType, 'comment');
+  assert.strictEqual(byId.c1.text, 'Comentario');
+  assert.strictEqual(byId.c1.author, 'Ana');
+  assert.strictEqual(byId.c1.createdAt, 111);
+  assert.strictEqual(byId.c1.updatedAt, 222);
+  assert.strictEqual(byId.c1.t, 1000);
+  assert.strictEqual(byId.c1.price, 50);
+  assert.strictEqual(byId.r1.drawingType, 'ray');
+  assert.strictEqual(byId.r1.text, 'Nota rayo');
+  assert.strictEqual(byId.r1.t, 2000);
+  assert.strictEqual(byId.r1.price, 60);
+  assert.strictEqual(byId.r1.author, IV.util.profiles.currentName());
+  assert.ok(!byId.x1, 'un dibujo sin nota no debe aparecer');
+  // Símbolo distinto sin datos -> [].
+  assert.deepStrictEqual(D.getNotes('OTROMIX'), []);
+});
+
+test('getNotes/exportData/importData conservan notas y coordenadas', function () {
+  D.setSymbol('PERSIST21');
+  D.importData([{ id: 'pray', type: 'ray', points: [{ t: 100, price: 10 }, { t: 200, price: 20 }] }]);
+  assert.strictEqual(D.updatePoints('pray', [{ t: 150, price: 15 }, { t: 250, price: 25 }]), true);
+  assert.strictEqual(D.setNote('pray', 'Persistente'), true);
+  assert.strictEqual(D.save(), true);
+  const exp = D.exportData();
+  const dump = exp.drawings.filter(function (d) { return d.id === 'pray'; })[0];
+  assert.ok(dump && dump.note && dump.note.text === 'Persistente');
+  assert.strictEqual(dump.points[0].t, 150);
+
+  D.setSymbol('OTROP21');
+  D.setSymbol('PERSIST21');
+  const list = D.getDrawings();
+  assert.strictEqual(list.length, 1);
+  assert.strictEqual(list[0].note.text, 'Persistente');
+  assert.strictEqual(list[0].points[0].t, 150);
+
+  // Reimportar un dibujo con nota la conserva.
+  const n = D.importData([
+    { type: 'ray', points: [{ t: 1, price: 2 }, { t: 3, price: 4 }], note: { text: 'Importada', author: 'Bea', createdAt: 5, updatedAt: 6 } }
+  ]);
+  assert.strictEqual(n, 1);
+  const note = D.getNotes()[0];
+  assert.strictEqual(note.text, 'Importada');
+  assert.strictEqual(note.author, 'Bea');
+  assert.strictEqual(note.createdAt, 5);
 });
 
 /* ============================================================

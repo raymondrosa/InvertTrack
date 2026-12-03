@@ -70,7 +70,8 @@ function rowItems(host) {
     assert.strictEqual(typeof N.mount, 'function');
     assert.strictEqual(typeof N.refresh, 'function');
     assert.ok(nc && typeof nc === 'object');
-    ['initials', 'colorForAuthor', 'normalizeComments', 'sortComments',
+    ['initials', 'colorForAuthor', 'normalizeComments', 'normalizeNotes',
+      'compareComments', 'sortComments', 'sortNotes', 'typeLabel', 'isCommentNote',
       'validateCommentText', 'displayDate', 'formatPrice'
     ].forEach(function (fn) {
       assert.strictEqual(typeof nc[fn], 'function', 'falta calc.' + fn);
@@ -173,6 +174,88 @@ function rowItems(host) {
     assert.ok(palette.indexOf(nc.colorForAuthor('', [], palette)) >= 0);
   });
 
+  await test('typeLabel etiqueta cada tipo de dibujo (SPEC §21.2)', async function () {
+    assert.strictEqual(nc.typeLabel('comment'), 'Comentario');
+    assert.strictEqual(nc.typeLabel('ray'), 'Nota en rayo');
+    assert.strictEqual(nc.typeLabel('trendline'), 'Nota en línea de tendencia');
+    assert.strictEqual(nc.typeLabel('hline'), 'Nota en línea horizontal');
+    assert.strictEqual(nc.typeLabel('vline'), 'Nota en línea vertical');
+    assert.strictEqual(nc.typeLabel('rect'), 'Nota en rectángulo');
+    assert.strictEqual(nc.typeLabel('fib'), 'Nota en fibonacci');
+    assert.strictEqual(nc.typeLabel('position'), 'Nota en posición');
+    assert.strictEqual(nc.typeLabel('RAY'), 'Nota en rayo');
+    assert.strictEqual(nc.typeLabel(''), 'Nota en dibujo');
+    assert.strictEqual(nc.typeLabel(null), 'Nota en dibujo');
+    assert.strictEqual(nc.typeLabel('custom_tool'), 'Nota en custom tool');
+    assert.strictEqual(nc.isCommentNote({ drawingType: 'comment' }), true);
+    assert.strictEqual(nc.isCommentNote({ drawingType: 'ray' }), false);
+    assert.strictEqual(nc.isCommentNote({}), true);
+    assert.strictEqual(nc.isCommentNote(null), true);
+  });
+
+  await test('normalizeNotes unifica getNotes y el fallback de getComments', async function () {
+    const raw = [
+      {
+        drawingId: 'd1', drawingType: 'ray', t: 200, price: 100.5,
+        text: '  nota rayo  ', author: 'Ana',
+        createdAt: 1700000000000, updatedAt: 1700000001000
+      },
+      {
+        drawingId: 'c1', drawingType: 'comment', t: 100, price: 50,
+        text: 'comentario suelto', author: '', createdAt: 1700000002000, updatedAt: null
+      },
+      {
+        id: 'legacy1', t: 300, price: 70, text: 'legacy comment',
+        author: 'Bob', created: 1700000003000, updated: 1700000004000
+      },
+      null, {}, 'texto', { drawingId: 'x', text: '   ' }, { drawingId: 'y', t: 1 }
+    ];
+    const list = nc.normalizeNotes(raw);
+    assert.strictEqual(list.length, 3);
+    assert.strictEqual(list[0].drawingId, 'd1');
+    assert.strictEqual(list[0].drawingType, 'ray');
+    assert.strictEqual(list[0].text, 'nota rayo');
+    assert.strictEqual(list[0].author, 'Ana');
+    assert.strictEqual(list[0].createdAt, 1700000000000);
+    assert.strictEqual(list[0].updatedAt, 1700000001000);
+    assert.strictEqual(list[1].drawingId, 'c1');
+    assert.strictEqual(list[1].drawingType, 'comment');
+    assert.strictEqual(list[1].author, 'Anónimo');
+    assert.strictEqual(list[2].drawingId, 'legacy1');
+    assert.strictEqual(list[2].drawingType, 'comment', 'sin drawingType se asume comentario');
+    assert.strictEqual(list[2].createdAt, 1700000003000);
+    assert.strictEqual(list[2].updatedAt, 1700000004000);
+    assert.deepStrictEqual(nc.normalizeNotes(null), []);
+    const long = nc.normalizeNotes([{ drawingId: 'd', t: 1, text: new Array(5000).join('x') }]);
+    assert.strictEqual(long[0].text.length, nc.MAX_TEXT);
+  });
+
+  await test('sortNotes ordena la lista combinada por t desc', async function () {
+    const raw = [
+      { drawingId: 'a', drawingType: 'ray', t: 100, createdAt: 5 },
+      { drawingId: 'b', drawingType: 'comment', t: 300, createdAt: 1 },
+      { drawingId: 'c', drawingType: 'rect', t: 200, createdAt: 10 },
+      { drawingId: 'd', drawingType: 'ray', t: 200, createdAt: 20 },
+      { drawingId: 'e', drawingType: 'ray', t: null, createdAt: 99 }
+    ];
+    const ids = nc.sortNotes(raw).map(function (n) { return n.drawingId; });
+    assert.deepStrictEqual(ids, ['b', 'd', 'c', 'a', 'e']);
+    assert.strictEqual(raw[0].drawingId, 'a', 'no muta la entrada');
+    assert.deepStrictEqual(nc.sortNotes(null), []);
+  });
+
+  await test('displayDate prefiere createdAt sobre created', async function () {
+    assert.strictEqual(
+      nc.displayDate({ createdAt: 1700000000000 }),
+      U.fmt.dateTime(1700000000000));
+    assert.strictEqual(
+      nc.displayDate({ createdAt: 1700000000000, created: 1000 }),
+      U.fmt.dateTime(1700000000000));
+    assert.strictEqual(
+      nc.displayDate({ created: 1700000000000 }),
+      U.fmt.dateTime(1700000000000));
+  });
+
   /* ============================================================
    * 2. Montaje DOM mínimo (si dom-stub está disponible)
    * ============================================================ */
@@ -180,21 +263,28 @@ function rowItems(host) {
     if (!doc) return; // entorno sin DOM: se omite con elegancia
     const fake = {
       comments: [],
+      drawings: [],
       tool: null,
       selected: null,
-      calls: { create: 0, update: 0, delete: 0 },
+      calls: { create: 0, update: 0, delete: 0, setNote: 0, getNotes: 0 },
       setTool: function (tool) { fake.tool = tool; return true; },
       select: function (id) { fake.selected = id; return true; },
+      emitChanged: function () {
+        U.bus.emit('drawings:changed', {
+          symbolId: 'BTCUSDT',
+          count: fake.comments.length + fake.drawings.length
+        });
+      },
       createComment: function (data) {
         fake.calls.create++;
         const comment = {
-          id: 'c' + (fake.comments.length + 1),
+          id: 'c' + fake.calls.create,
           t: data.t, price: data.price, text: data.text, author: data.author,
           created: Date.now(), updated: Date.now()
         };
         fake.comments.push(comment);
-        U.bus.emit('drawings:changed', { symbolId: 'BTCUSDT', count: fake.comments.length });
-        return comment;
+        fake.emitChanged();
+        return Object.assign({}, comment);
       },
       getComments: function () {
         return fake.comments.map(function (c) { return Object.assign({}, c); });
@@ -206,7 +296,7 @@ function rowItems(host) {
         if (patch && typeof patch.author === 'string') comment.author = patch.author;
         comment.updated = Date.now();
         fake.calls.update++;
-        U.bus.emit('drawings:changed', { symbolId: 'BTCUSDT', count: fake.comments.length });
+        fake.emitChanged();
         return true;
       },
       deleteComment: function (id) {
@@ -215,7 +305,40 @@ function rowItems(host) {
         if (idx < 0) return false;
         fake.comments.splice(idx, 1);
         fake.calls.delete++;
-        U.bus.emit('drawings:changed', { symbolId: 'BTCUSDT', count: fake.comments.length });
+        fake.emitChanged();
+        return true;
+      },
+      getNotes: function () {
+        fake.calls.getNotes++;
+        const fromComments = fake.comments.map(function (c) {
+          return {
+            drawingId: c.id, drawingType: 'comment',
+            t: c.t, price: c.price, text: c.text, author: c.author,
+            createdAt: c.created, updatedAt: c.updated
+          };
+        });
+        const fromDrawings = fake.drawings.map(function (d) {
+          return {
+            drawingId: d.drawingId, drawingType: d.drawingType,
+            t: d.t, price: d.price, text: d.text, author: d.author,
+            createdAt: d.createdAt, updatedAt: d.updatedAt
+          };
+        });
+        return fromComments.concat(fromDrawings);
+      },
+      setNote: function (id, text) {
+        fake.calls.setNote++;
+        let idx = -1;
+        fake.drawings.forEach(function (d, i) { if (d.drawingId === id) idx = i; });
+        if (idx < 0) return false;
+        const clean = text === null || text === undefined ? '' : String(text).trim();
+        if (!clean) {
+          fake.drawings.splice(idx, 1);
+        } else {
+          fake.drawings[idx].text = clean;
+          fake.drawings[idx].updatedAt = Date.now();
+        }
+        fake.emitChanged();
         return true;
       }
     };
@@ -257,53 +380,108 @@ function rowItems(host) {
     assert.strictEqual(badge.textContent, '0');
     assert.ok(String(badge.className).indexOf('hidden') >= 0, 'badge oculto sin notas');
 
-    /* Alta desde el formulario (última vela) */
+    /* Nota asociada a un dibujo (rayo) sembrada + refresco por bus */
+    fake.drawings.push({
+      drawingId: 'ray1', drawingType: 'ray', t: 1700000500, price: 150,
+      text: 'Nota en el rayo', author: 'Ana',
+      createdAt: 1700000600000, updatedAt: 1700000600000
+    });
+    fake.emitChanged();
+    await sleep(0);
+    assert.strictEqual(rowItems(host).length, 1, 'la nota asociada se lista');
+    let item = rowItems(host)[0];
+    assert.ok(item.textContent.indexOf('Nota en rayo') >= 0, 'etiqueta del tipo de dibujo');
+    assert.ok(item.textContent.indexOf('Ana') >= 0, 'autor de la nota');
+    assert.ok(item.textContent.indexOf('Nota en el rayo') >= 0, 'texto de la nota');
+    assert.ok(/\d/.test(item.textContent), 'precio del ancla visible');
+    assert.ok(buttonByText(item, 'Ir'), 'acción Ir');
+    assert.ok(buttonByText(item, 'Editar'), 'acción Editar');
+    assert.ok(buttonByText(item, 'Quitar nota'), 'acción Quitar nota');
+    assert.strictEqual(buttonByText(item, 'Eliminar'), null, 'nota asociada no ofrece Eliminar');
+    assert.strictEqual(badge.textContent, '1');
+    assert.ok(String(badge.className).indexOf('hidden') < 0, 'badge visible con notas');
+
+    /* Ir: centerOn(t) + select(drawingId) */
+    buttonByText(item, 'Ir').click();
+    assert.strictEqual(chart.centered.length, 1);
+    assert.strictEqual(chart.centered[0].t, 1700000500);
+    assert.strictEqual(fake.selected, 'ray1');
+
+    /* Editar nota asociada con setNote() */
+    const realPrompt = U.prompt;
+    U.prompt = function () { return Promise.resolve('Nota del rayo editada'); };
+    buttonByText(rowItems(host)[0], 'Editar').click();
+    await sleep(0); await sleep(0);
+    assert.strictEqual(fake.calls.setNote, 1, 'setNote llamado al editar');
+    assert.ok(host.textContent.indexOf('Nota del rayo editada') >= 0, 'texto de la nota actualizado');
+
+    /* Quitar nota: no borra el dibujo */
+    buttonByText(rowItems(host)[0], 'Quitar nota').click();
+    await sleep(0); await sleep(0);
+    U.prompt = realPrompt;
+    assert.strictEqual(fake.drawings.length, 0, 'la nota se quita del dibujo');
+    assert.strictEqual(fake.calls.delete, 0, 'el dibujo NO se borra');
+    assert.strictEqual(rowItems(host).length, 0, 'lista vacía tras quitar la nota');
+    assert.ok(String(badge.className).indexOf('hidden') >= 0, 'badge oculto de nuevo');
+
+    /* Alta de comentario suelto desde el formulario (última vela) */
     const textarea = host.querySelector('.nt-textarea');
     textarea.value = 'Primera nota desde la pestaña';
     host.querySelector('.nt-form button.btn.primary').click();
     await sleep(0);
     assert.strictEqual(fake.calls.create, 1, 'createComment llamado');
-    assert.strictEqual(rowItems(host).length, 1, 'una nota listada');
-    const item = rowItems(host)[0];
+    assert.strictEqual(rowItems(host).length, 1, 'comentario suelto listado');
+    item = rowItems(host)[0];
+    assert.ok(item.textContent.indexOf('Comentario') >= 0, 'etiqueta Comentario');
     assert.ok(item.textContent.indexOf('Primera nota desde la pestaña') >= 0);
     assert.ok(item.textContent.indexOf('Mi perfil') >= 0, 'autor del perfil activo');
-    assert.ok(/\d/.test(item.textContent), 'precio visible');
+    assert.ok(buttonByText(item, 'Eliminar'), 'comentario: acción Eliminar');
+    assert.strictEqual(buttonByText(item, 'Quitar nota'), null, 'comentario: no Quitar nota');
     assert.strictEqual(textarea.value, '', 'el textarea se vacía tras añadir');
     assert.strictEqual(badge.textContent, '1');
-    assert.ok(String(badge.className).indexOf('hidden') < 0, 'badge visible con notas');
 
-    /* Refresco por bus drawings:changed + orden por t desc */
+    /* Lista combinada y orden por t desc */
     fake.comments.push({
-      id: 'ext', t: 1800000000, price: 222, text: 'Nota externa',
+      id: 'ext', t: 1800000000, price: 222, text: 'Comentario externo',
       author: 'Raymond', created: Date.now(), updated: Date.now()
     });
-    U.bus.emit('drawings:changed', { symbolId: 'BTCUSDT', count: fake.comments.length });
+    fake.emitChanged();
     await sleep(0);
     assert.strictEqual(rowItems(host).length, 2);
-    assert.ok(rowItems(host)[0].textContent.indexOf('Nota externa') >= 0,
-      'la nota con t mayor va primero');
+    assert.ok(rowItems(host)[0].textContent.indexOf('Comentario externo') >= 0,
+      'la t mayor va primero');
 
-    /* Ir: centerOn + select */
-    buttonByText(rowItems(host)[0], 'Ir').click();
-    assert.strictEqual(chart.centered.length, 1);
-    assert.strictEqual(chart.centered[0].t, 1800000000);
-    assert.strictEqual(fake.selected, 'ext');
-
-    /* Editar con prompt */
-    const realPrompt = U.prompt;
-    U.prompt = function () { return Promise.resolve('Nota editada'); };
+    /* Editar comentario suelto con prompt + updateComment */
+    U.prompt = function () { return Promise.resolve('Comentario editado'); };
     buttonByText(rowItems(host)[0], 'Editar').click();
     await sleep(0); await sleep(0);
     U.prompt = realPrompt;
     assert.strictEqual(fake.calls.update, 1, 'updateComment llamado');
-    assert.ok(host.textContent.indexOf('Nota editada') >= 0, 'texto actualizado en la lista');
+    assert.ok(host.textContent.indexOf('Comentario editado') >= 0, 'texto actualizado en la lista');
 
-    /* Eliminar con confirmación */
+    /* Eliminar comentario suelto con confirmación */
     buttonByText(rowItems(host)[0], 'Eliminar').click();
     await sleep(0); await sleep(0);
     assert.strictEqual(fake.calls.delete, 1, 'deleteComment llamado');
-    assert.strictEqual(rowItems(host).length, 1, 'queda una nota');
-    assert.strictEqual(badge.textContent, '1');
+    assert.strictEqual(rowItems(host).length, 1, 'queda un comentario');
+
+    /* Fallback: sin getNotes la pestaña usa getComments */
+    const realGetNotes = fake.getNotes;
+    fake.getNotes = undefined;
+    fake.comments.push({
+      id: 'legacy', t: 1700000100, price: 5, text: 'Comentario legacy',
+      author: 'Luis', created: Date.now(), updated: Date.now()
+    });
+    N.refresh();
+    await sleep(0);
+    assert.strictEqual(rowItems(host).length, 2, 'comentarios sueltos visibles con fallback');
+    const infoWarn = host.querySelector('.nt-warn');
+    assert.ok(infoWarn && String(infoWarn.className).indexOf('hidden') < 0,
+      'aviso de notas asociadas no disponibles');
+    assert.ok(String(infoWarn.className).indexOf('nt-info') >= 0, 'aviso informativo (no error)');
+    fake.getNotes = realGetNotes;
+    N.refresh();
+    await sleep(0);
 
     /* Sin velas: aviso, no crea */
     candles = [];
@@ -336,7 +514,7 @@ function rowItems(host) {
     N.mount(host, ctx);
     assert.strictEqual(host.querySelectorAll('.nt-root').length, 1, 'un solo root');
     assert.strictEqual(doc.querySelectorAll('#notes-css').length, 1, 'un solo notes-css');
-    assert.strictEqual(rowItems(host).length, 1, 'conserva las notas tras remontar');
+    assert.strictEqual(rowItems(host).length, 2, 'conserva las notas tras remontar');
   });
 
   /* ============================================================
