@@ -137,6 +137,7 @@ svg { display: block; }
    ============================================================ */
 .app {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 54px minmax(0, 1fr) 26px;
   height: 100vh;
   height: 100dvh;
@@ -1381,78 +1382,157 @@ html[data-theme="light"] .chart-msg.msg-demo { background: rgba(255, 255, 255, 0
 @keyframes skeleton { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
 
 /* ============================================================
-   10. RESPONSIVE
+   10. VISTAS: escritorio / tableta / móvil
+   `html[data-view]` lo fija app.js según el ajuste del usuario o el ancho.
    ============================================================ */
-@media (max-width: 1439px) {
-  .left-panel { width: 250px; }
-  .right-panel { width: 350px; }
-  .sym-pick-sub { max-width: 120px; }
-}
+.app { position: relative; }
 
-@media (max-width: 1279px) {
-  .st-hint { display: none; }
+/* Pestañas de borde para volver a abrir paneles ocultos */
+.edge-toggle {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 58px;
+  border: 1px solid var(--border-2);
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: 15px;
+  cursor: pointer;
+  z-index: 60;
+  display: none;
+  place-items: center;
+  padding: 0;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
 }
+.edge-toggle:hover { background: var(--bg-3); color: var(--accent); border-color: var(--accent); }
+.edge-toggle.left { left: 0; border-left: 0; border-radius: 0 9px 9px 0; }
+.edge-toggle.right { right: 0; border-right: 0; border-radius: 9px 0 0 9px; }
+.app.left-collapsed .edge-toggle.left { display: grid; }
+.app.right-collapsed .edge-toggle.right { display: grid; }
 
-@media (max-width: 1199px) {
-  .left-panel { width: 236px; }
-  .right-panel { width: 322px; }
-  .brand-tag { display: none; }
-  .sym-live .sym-price { font-size: 17px; }
-  .chart-toolbar { flex-wrap: wrap; row-gap: 4px; padding: 5px 8px; }
-  .toolbar-right { gap: 4px; }
-  #btnSnapshot { display: none; }
-  .tf-btn { min-width: 26px; padding: 0 5px; }
-  .chart-statusbar #stRange,
-  .chart-statusbar #stLatency,
-  .chart-statusbar .sep { display: none; }
-  .watch-head,
-  .watch-row { grid-template-columns: 1fr 76px 56px; }
-  .watch-price { font-size: 11.5px; }
-  .watch-chg { font-size: 10.5px; }
+/* Diseño accordion para controles de IA */
+.ai-rec {
+  border: 1px solid rgba(38, 166, 154, 0.35);
+  background: var(--up-soft);
+  border-radius: 10px;
+  padding: 10px;
+  margin: 0 0 12px;
 }
+.ai-rec-title { font-size: 12px; font-weight: 700; margin-bottom: 3px; }
+.ai-rec-sub { font-size: 10.5px; color: var(--text-2); margin-bottom: 8px; line-height: 1.4; }
+.ai-rec-list { display: flex; flex-direction: column; gap: 4px; }
+.ai-rec-item { display: flex; align-items: center; gap: 8px; font-size: 11.5px; padding: 3px 0; flex-wrap: wrap; row-gap: 2px; }
+.ai-rec-item .rec-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-rec-item .rec-price {
+  margin-left: auto;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--up);
+  white-space: normal;
+  text-align: right;
+  max-width: 58%;
+  line-height: 1.25;
+}
+.ai-rec-item .btn { flex: none; }
+.ai-provider-card { margin-bottom: 11px; }
+.ai-provider-note { font-size: 10.5px; color: var(--text-2); line-height: 1.4; margin-top: 4px; }
+.ai-provider-links { font-size: 10.5px; margin-top: 2px; }
+.model-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.model-chip {
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 20px;
+  border: 1px solid var(--border-2);
+  background: var(--bg-2);
+  color: var(--text-2);
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.model-chip:hover { border-color: var(--accent); color: var(--accent); }
 
-@media (max-width: 1023px) {
-  .right-panel { width: 306px; }
-  .sym-pick-sub { display: none; }
-  .topbar { gap: 10px; }
-  .left-panel { width: 240px; }
-}
+/* ---------- Escritorio ---------- */
+html[data-view="desktop"] .left-panel { width: 260px; }
+html[data-view="desktop"] .right-panel { width: 380px; }
+html[data-view="desktop"] .sym-pick-sub { max-width: 150px; }
 
-@media (max-width: 899px) {
-  .left-panel {
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    z-index: 90;
-    width: 250px;
-    box-shadow: var(--shadow);
-  }
-  .workspace { position: relative; }
-  .sym-pick-name { font-size: 14px; }
-  .topbar-actions .btn.ghost { padding: 0 7px; }
-  .brand-name { font-size: 14px; }
-  .conn .conn-label { display: none; }
-}
+/* ---------- Tableta ---------- */
+html[data-view="tablet"] .left-panel { width: 236px; }
+html[data-view="tablet"] .right-panel { width: 322px; }
+html[data-view="tablet"] .brand-tag { display: none; }
+html[data-view="tablet"] .sym-live .sym-price { font-size: 17px; }
+html[data-view="tablet"] .chart-toolbar { flex-wrap: wrap; row-gap: 4px; padding: 5px 8px; }
+html[data-view="tablet"] .toolbar-right { gap: 4px; }
+html[data-view="tablet"] #btnSnapshot { display: none; }
+html[data-view="tablet"] .tf-btn { min-width: 26px; padding: 0 5px; }
+html[data-view="tablet"] .chart-statusbar #stRange,
+html[data-view="tablet"] .chart-statusbar #stLatency,
+html[data-view="tablet"] .chart-statusbar .sep { display: none; }
+html[data-view="tablet"] .st-hint { display: none; }
+html[data-view="tablet"] .watch-head,
+html[data-view="tablet"] .watch-row { grid-template-columns: 1fr 76px 56px; }
+html[data-view="tablet"] .watch-price { font-size: 11.5px; }
+html[data-view="tablet"] .watch-chg { font-size: 10.5px; }
+html[data-view="tablet"] .sym-pick-sub { max-width: 120px; }
+html[data-view="tablet"] .pc-name { display: none; }
+html[data-view="tablet"] .profile-chip { padding: 0 4px; }
 
-@media (max-width: 767px) {
-  .right-panel {
-    position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    z-index: 91;
-    width: min(92vw, 360px);
-    box-shadow: var(--shadow);
-  }
-  .chart-wrap { padding-left: 0; }
-  .chart-host { inset: 0; }
-  .draw-toolbar { display: none; }
-  .chart-statusbar #stRange,
-  .chart-statusbar #stLatency { display: none; }
-  .topbar { padding: 0 8px; }
-  .sym-live .sym-chg { display: none; }
+/* ---------- Móvil ---------- */
+html[data-view="mobile"] .workspace { position: relative; }
+html[data-view="mobile"] .topbar { padding: 0 8px; gap: 8px; }
+html[data-view="mobile"] .brand-name { font-size: 14px; }
+html[data-view="mobile"] .brand-tag { display: none; }
+html[data-view="mobile"] .sym-pick-sub { display: none; }
+html[data-view="mobile"] .sym-pick-name { font-size: 14px; }
+html[data-view="mobile"] .sym-live .sym-chg { display: none; }
+html[data-view="mobile"] .sym-live .sym-price { font-size: 15px; }
+html[data-view="mobile"] .topbar-actions { gap: 3px; }
+html[data-view="mobile"] .topbar-actions .btn.ghost { padding: 0 7px; font-size: 11px; }
+html[data-view="mobile"] .conn .conn-label { display: none; }
+html[data-view="mobile"] .profile-chip { display: none; }
+html[data-view="mobile"] .left-panel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 90;
+  width: 250px;
+  box-shadow: var(--shadow);
 }
+html[data-view="mobile"] .right-panel {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 91;
+  width: min(92vw, 360px);
+  box-shadow: var(--shadow);
+}
+html[data-view="mobile"] .chart-wrap { padding-left: 0; }
+html[data-view="mobile"] .chart-host { inset: 0; }
+html[data-view="mobile"] .draw-toolbar { display: none; }
+html[data-view="mobile"] .chart-toolbar { flex-wrap: wrap; row-gap: 4px; padding: 4px 6px; gap: 6px; }
+html[data-view="mobile"] .tf-btn { min-width: 26px; padding: 0 4px; font-size: 11px; }
+html[data-view="mobile"] #btnSnapshot,
+html[data-view="mobile"] #btnFit { display: none; }
+html[data-view="mobile"] .chart-statusbar #stRange,
+html[data-view="mobile"] .chart-statusbar #stLatency,
+html[data-view="mobile"] .chart-statusbar .sep { display: none; }
+html[data-view="mobile"] .st-hint { display: none; }
+html[data-view="mobile"] .watch-head,
+html[data-view="mobile"] .watch-row { grid-template-columns: 1fr 76px 56px; }
+html[data-view="mobile"] .watch-price { font-size: 11.5px; }
+html[data-view="mobile"] .watch-chg { font-size: 10.5px; }
+html[data-view="mobile"] .left-panel .panel-head { min-height: 38px; }
+html[data-view="mobile"] .tab { height: 38px; font-size: 11px; padding: 0 7px; }
+html[data-view="mobile"] .right-head { min-height: 38px; }
+html[data-view="mobile"] .statusbar .sb-disclaimer,
+html[data-view="mobile"] .statusbar #sbTf { display: none; }
+html[data-view="mobile"] .modal-overlay { padding: 4vh 8px 10px; }
+html[data-view="mobile"] .edge-toggle { height: 48px; width: 20px; }
 
 /* ============================================================
    11. PERFILES DE USUARIO
@@ -1555,11 +1635,27 @@ html[data-theme="light"] .chart-msg.msg-demo { background: rgba(255, 255, 255, 0
 .choice-text b { font-size: 12px; }
 .choice-text small { font-size: 10.5px; color: var(--text-2); line-height: 1.35; }
 
-@media (max-width: 1279px) {
-  .pc-name { display: none; }
-  .profile-chip { padding: 0 4px; }
+/* Móvil: compactar barra superior y menús del gráfico */
+html[data-view="mobile"] .brand-name { display: none; }
+html[data-view="mobile"] #btnNewAlert,
+html[data-view="mobile"] #btnAI { display: none; }
+html[data-view="mobile"] .sym-pick { max-width: 150px; }
+html[data-view="mobile"] .chart-toolbar { gap: 4px; }
+html[data-view="mobile"] #btnIndicators,
+html[data-view="mobile"] #btnPane {
+  width: 30px;
+  min-width: 30px;
+  padding: 0;
+  font-size: 0;
 }
-
-@media (max-width: 767px) {
-  .profile-chip { display: none; }
+html[data-view="mobile"] #btnIndicators::after {
+  content: "\2261";
+  font-size: 16px;
+  line-height: 1;
 }
+html[data-view="mobile"] #btnPane::after {
+  content: "\2248";
+  font-size: 16px;
+  line-height: 1;
+}
+html[data-view="mobile"] .toolbar-right { gap: 3px; }
