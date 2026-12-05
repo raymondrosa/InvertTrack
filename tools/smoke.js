@@ -2097,6 +2097,334 @@ async function runTests() {
     return 'lastTouchT/label creados, eliminados al no venir y re-guardados · ' + events + ' eventos';
   });
 
+  /* ============================================================
+   * 5.19 Coinbase (SPEC §30) e IA gratuita / buscador de modelos (§29)
+   * ============================================================ */
+  await test('market: config Coinbase aceptada, catálogo y degradación offline', async function () {
+    const Market = IV('Market');
+    assert(Market && typeof Market.init === 'function', 'IV.Market.init no existe');
+    const prev = Market.getConfig();
+    try {
+      let threw = null;
+      try {
+        Market.init({
+          cryptoSource: 'coinbase',
+          stockProvider: 'coinbase',
+          corsProxies: ['https://proxy.example/raw?url={url}']
+        });
+      } catch (e) { threw = e; }
+      assert(!threw, 'Market.init({coinbase}) lanzó: ' + (threw && threw.message));
+      const cfg = Market.getConfig();
+      assert(cfg.cryptoSource === 'coinbase', 'getConfig().cryptoSource != "coinbase" (' + describe(cfg.cryptoSource) + ')');
+      assert(cfg.stockProvider === 'coinbase', 'getConfig().stockProvider != "coinbase" (' + describe(cfg.stockProvider) + ')');
+      assertArray(cfg.corsProxies, 'getConfig().corsProxies');
+      assert(cfg.corsProxies.length >= 1, 'corsProxies no se aplicó');
+      Market.init({ cryptoSource: 'bogus', stockProvider: 'bogus' });
+      const cfg2 = Market.getConfig();
+      assert(['auto', 'binance', 'coinbase'].indexOf(cfg2.cryptoSource) >= 0,
+        'cryptoSource inválido no saneado: ' + describe(cfg2.cryptoSource));
+      assert(cfg2.stockProvider !== 'bogus', 'stockProvider inválido no saneado: ' + describe(cfg2.stockProvider));
+      const btc = Market.byId('BTCUSDT');
+      assert(btc && btc.sources && typeof btc.sources.coinbase === 'string' && btc.sources.coinbase.length > 0,
+        'el spec BTCUSDT no tiene sources.coinbase');
+      assert(/^BTC-(USD|USDC)$/.test(btc.sources.coinbase),
+        'mapeo BTCUSDT→Coinbase inesperado: ' + btc.sources.coinbase);
+      const aapl = Market.byId('AAPL');
+      assert(aapl && aapl.sources && typeof aapl.sources.coinbase === 'string' && aapl.sources.coinbase.length > 0,
+        'el spec AAPL no tiene sources.coinbase');
+      assert(/^AAPL-(USD|USDC)$/i.test(aapl.sources.coinbase),
+        'mapeo AAPL→Coinbase inesperado: ' + aapl.sources.coinbase);
+      const status = Market.getStatus();
+      assert(status && typeof status === 'object', 'getStatus() no devuelve objeto');
+      assert(status.crypto && typeof status.crypto === 'object', 'getStatus().crypto ausente');
+      assert(status.stocks && typeof status.stocks === 'object', 'getStatus().stocks ausente');
+      Market.init({ cryptoSource: 'coinbase' });
+      const res = await withTimeout(Market.candles('BTCUSDT', '1h', { force: true }), 8000, 'candles Coinbase offline timeout');
+      assert(res && Array.isArray(res.candles), 'candles con Coinbase offline no devuelve velas');
+      assert(res.candles.length > 100, 'pocas velas con cryptoSource coinbase (' + res.candles.length + ')');
+      assert(res.demo === true, 'offline con Coinbase debería degradar a demo (demo=' + String(res.demo) + ')');
+      return 'config OK · BTC→' + btc.sources.coinbase + ' · AAPL→' + aapl.sources.coinbase +
+        ' · offline demo=' + res.candles.length + ' velas';
+    } finally {
+      try { Market.init(prev); } catch (_) { /* restauración best-effort */ }
+    }
+  });
+
+  await test('market: helpers puros Coinbase (parseo DESC→ASC, mapeo y agregación)', function () {
+    const Market = IV('Market');
+    const internal = Market._internal;
+    assert(internal && typeof internal === 'object', 'IV.Market._internal no existe');
+    ['parseCoinbaseCandles', 'coinbaseProductId', 'parseCoinbaseAdvancedCandles', 'parseCoinbaseProduct'].forEach(function (fn) {
+      assert(typeof internal[fn] === 'function', 'Market._internal.' + fn + ' no es función');
+    });
+    // 1) Velas Exchange: [t, low, high, open, close, volume] en orden DESC → ASC.
+    const rows = [
+      [1796000000, 100, 110, 105, 108, 12],
+      [1795996400, 95, 108, 100, 105, 10],
+      [1795992800, 90, 102, 96, 100, 8],
+      [null],
+      [1, 2],
+      ['x', 1, 2, 3, 4, 5]
+    ];
+    const candles = internal.parseCoinbaseCandles(rows);
+    assertArray(candles, 'parseCoinbaseCandles()');
+    assert(candles.length === 3, 'parseCoinbaseCandles() debería ignorar filas malformadas y devolver 3 (' + candles.length + ')');
+    assert(candles[0].t === 1795992800 && candles[2].t === 1796000000,
+      'velas Coinbase no ordenadas ASC (' + candles[0].t + '…' + candles[2].t + ')');
+    const last = candles[2];
+    assert(last.o === 105 && last.h === 110 && last.l === 100 && last.c === 108 && last.v === 12,
+      'mapeo OHLCV Coinbase incorrecto: ' + JSON.stringify(last));
+    // 2) Mapeo de productos.
+    assert(internal.coinbaseProductId('BTCUSDT') === 'BTC-USD', 'BTCUSDT → ' + internal.coinbaseProductId('BTCUSDT'));
+    assert(internal.coinbaseProductId('ETHUSDC') === 'ETH-USDC', 'ETHUSDC → ' + internal.coinbaseProductId('ETHUSDC'));
+    assert(internal.coinbaseProductId('BTC-USD') === 'BTC-USD', 'BTC-USD no se respeta');
+    assert(internal.coinbaseProductId('AAPL') === 'AAPL-USD', 'AAPL → ' + internal.coinbaseProductId('AAPL'));
+    // 3) Velas Advanced: [{start, low, high, open, close, volume}] DESC → ASC.
+    const adv = internal.parseCoinbaseAdvancedCandles([
+      { start: 1796000000, low: 100, high: 110, open: 105, close: 108, volume: 12 },
+      { start: 1795996400, low: 95, high: 108, open: 100, close: 105, volume: 10 }
+    ]);
+    assertArray(adv, 'parseCoinbaseAdvancedCandles()');
+    assert(adv.length === 2 && adv[0].t === 1795996400 && adv[1].t === 1796000000, 'Advanced DESC→ASC incorrecto');
+    assert(adv[1].o === 105 && adv[1].c === 108, 'mapeo OHLC Advanced incorrecto');
+    // 4) Producto Advanced → cotización normalizada.
+    const prod = internal.parseCoinbaseProduct({
+      price: '110', price_percentage_change_24h: '10',
+      high_24h: '120', low_24h: '100', volume_24h: '5000'
+    });
+    assert(prod && typeof prod === 'object', 'parseCoinbaseProduct() devolvió ' + describe(prod));
+    assert(prod.price === 110 && prod.changePct === 10, 'parseCoinbaseProduct price/pct incorrectos');
+    assert(Math.abs(prod.change - 10) < 1e-9, 'parseCoinbaseProduct change != 10 (' + prod.change + ')');
+    assert(prod.high === 120 && prod.low === 100 && prod.volume === 5000, 'parseCoinbaseProduct high/low/volume incorrectos');
+    // 5) Agregación 4h desde 1h (bucket y factor) y 1w desde 1d.
+    const aggFn = internal.aggregateCandlesByBucket;
+    const aggFactor = internal.aggregateCandles;
+    assert(typeof aggFn === 'function' && typeof aggFactor === 'function', 'helpers de agregación no expuestos');
+    const start = 1795996800; // alineado a 4h
+    const hourly = [];
+    for (let i = 0; i < 8; i++) {
+      hourly.push({ t: start + i * 3600, o: 100 + i, h: 102 + i, l: 99 + i, c: 101 + i, v: 10 + i });
+    }
+    const h4 = aggFn(hourly, 4 * 3600, 10);
+    assertArray(h4, 'aggregateCandlesByBucket(4h)');
+    assert(h4.length === 2, 'agregación 4h: ' + h4.length + ' velas (esperadas 2)');
+    assert(h4[0].t === start, 'agregación 4h: t del primer bucket incorrecto');
+    assert(h4[0].h === 105 && h4[0].l === 99 && h4[0].o === 100 && h4[0].c === 104, 'agregación 4h: OHLC incorrectos');
+    assert(h4[0].v === 10 + 11 + 12 + 13, 'agregación 4h: volumen incorrecto (' + h4[0].v + ')');
+    const h4f = aggFactor(hourly, 4);
+    assertArray(h4f, 'aggregateCandles(horas, factor 4)');
+    assert(h4f.length === 2 && h4f[0].h === 105, 'agregación por factor 4 incorrecta (' + h4f.length + ')');
+    const dayStart = 1795651200; // lunes alineado a semana
+    const daily = [];
+    for (let i = 0; i < 14; i++) {
+      daily.push({ t: dayStart + i * 86400, o: 100 + i, h: 101 + i, l: 99 + i, c: 100.5 + i, v: 1 });
+    }
+    const w1 = aggFn(daily, 7 * 86400, 10);
+    assertArray(w1, 'aggregateCandlesByBucket(1w)');
+    assert(w1.length === 2, 'agregación 1w: ' + w1.length + ' velas (esperadas 2)');
+    assert(w1[0].h === 107 && w1[0].l === 99 && Math.abs(w1[0].v - 7) < 1e-9, 'agregación 1w: OHLCV incorrectos');
+    const limited = aggFn(hourly, 3600, 2);
+    assert(limited.length === 2 && limited[1].t === start + 7 * 3600, 'límite de agregación no devuelve las últimas velas');
+    assert(internal.medianStepSec(hourly) === 3600, 'medianStepSec no detecta el paso de 1h');
+    return 'DESC→ASC + mapeo + agregación 4h (2) y 1w (2) OK';
+  });
+
+  await test('ai: PROVIDERS incluye Pollinations gratis, sin clave y con modelo "openai"', function () {
+    const AI = IV('AI');
+    assert(AI && Array.isArray(AI.PROVIDERS), 'IV.AI.PROVIDERS no es un array');
+    const pol = AI.PROVIDERS.filter(function (p) { return p && p.id === 'pollinations'; })[0];
+    assert(pol, 'IV.AI.PROVIDERS no incluye el proveedor pollinations');
+    assert(pol.noKey === true, 'pollinations.noKey != true (' + describe(pol.noKey) + ')');
+    assert(pol.tier === 'free', 'pollinations.tier != "free" (' + describe(pol.tier) + ')');
+    assert(pol.model === 'openai', 'pollinations.model != "openai" (' + describe(pol.model) + ')');
+    assert(typeof AI.listModels === 'function', 'IV.AI.listModels no es función');
+    const internal = AI._internal || {};
+    assert(typeof internal.normalizeOpenRouterModels === 'function', 'AI._internal.normalizeOpenRouterModels no existe');
+    assert(typeof internal.normalizePollinationsModels === 'function', 'AI._internal.normalizePollinationsModels no existe');
+    assert(typeof internal.clearModelCache === 'function', 'AI._internal.clearModelCache no existe');
+    return 'pollinations free/noKey/model=openai + listModels + normalizadores';
+  });
+
+  await test('ai: normalizeOpenRouterModels filtra texto, detecta gratis y ordena gratis→barato', function () {
+    const AI = IV('AI');
+    const norm = AI._internal.normalizeOpenRouterModels;
+    const payload = { data: [
+      { id: 'deepseek/deepseek-chat-v3-0324:free', name: 'DeepSeek V3 free', context_length: 64000, pricing: { prompt: '0', completion: '0' } },
+      { id: 'openai/gpt-4o-mini', name: 'GPT-4o mini', context_length: 128000, pricing: { prompt: '0.00000015', completion: '0.0000006' } },
+      { id: 'anthropic/claude-3.5-haiku', name: 'Claude 3.5 Haiku', context_length: 200000, pricing: { prompt: '0.0000008', completion: '0.000004' } },
+      { id: 'openai/text-embedding-3-small', name: 'Embedding', pricing: { prompt: '0.00000002', completion: '0' } },
+      { id: 'some/flux-image', name: 'Flux', architecture: { output_modalities: ['image'] }, pricing: { prompt: '0.000001', completion: '0.000002' } }
+    ] };
+    const models = norm(payload);
+    assertArray(models, 'normalizeOpenRouterModels()');
+    const ids = models.map(function (m) { return m.id; });
+    assert(models.length === 3, 'debería devolver 3 modelos de texto (' + models.length + '): ' + ids.join(', '));
+    assert(models[0].free === true, 'el primer modelo no es gratis (' + ids[0] + ')');
+    assert(models[0].pricePer1M === 0, 'gratis con pricePer1M != 0 (' + models[0].pricePer1M + ')');
+    assert(ids.indexOf('deepseek/deepseek-chat-v3-0324:free') >= 0, 'falta el modelo :free del payload');
+    assert(ids.indexOf('openai/text-embedding-3-small') < 0, 'no debe incluir embeddings');
+    assert(ids.indexOf('some/flux-image') < 0, 'no debe incluir modelos sin salida de texto');
+    const paid = models.filter(function (m) { return !m.free; });
+    assert(paid.length === 2, 'debería haber 2 modelos de pago (' + paid.length + ')');
+    paid.forEach(function (m) {
+      assertFinite(m.pricePer1M, 'pricePer1M de ' + m.id);
+      assert(typeof m.provider === 'string' && m.provider.length > 0, 'provider vacío en ' + m.id);
+    });
+    assert(paid[0].id === 'openai/gpt-4o-mini', 'orden de pago incorrecto: ' + paid[0].id);
+    assert(paid[0].pricePer1M < paid[1].pricePer1M,
+      'orden por precio incorrecto (' + paid[0].pricePer1M + ' !< ' + paid[1].pricePer1M + ')');
+    assert(Math.abs(paid[0].pricePer1M - 0.75) < 1e-6, 'pricePer1M de gpt-4o-mini != 0.75 (' + paid[0].pricePer1M + ')');
+    return 'free primero · gpt-4o-mini 0.75 $/1M · embeddings/imagen excluidos';
+  });
+
+  await test('ai: normalizePollinationsModels devuelve modelos gratuitos y alias', function () {
+    const norm = IV('AI')._internal.normalizePollinationsModels;
+    const payload = [
+      { name: 'openai', description: 'OpenAI GPT', context_length: 128000, aliases: ['gpt-4o-mini', 'openai-fast'] },
+      { name: 'mistral', description: 'Mistral' },
+      { name: 'flux', description: 'Image generator', output_modalities: ['image'] }
+    ];
+    const models = norm(payload);
+    assertArray(models, 'normalizePollinationsModels()');
+    const ids = models.map(function (m) { return m.id; });
+    assert(ids.indexOf('openai') >= 0, 'falta "openai"');
+    assert(ids.indexOf('gpt-4o-mini') >= 0, 'falta el alias gpt-4o-mini');
+    assert(ids.indexOf('mistral') >= 0, 'falta "mistral"');
+    assert(ids.indexOf('flux') < 0, 'no debe incluir modelos sin salida de texto (flux)');
+    models.forEach(function (m) {
+      assert(m.free === true, m.id + ': free != true');
+      assert(m.pricePer1M === 0, m.id + ': pricePer1M != 0');
+      assert(m.provider === 'pollinations', m.id + ': provider != pollinations');
+      assert(typeof m.name === 'string' && m.name.length > 0, m.id + ': name vacío');
+    });
+    return models.length + ' modelos Pollinations gratis (incluye alias)';
+  });
+
+  await test('ai: listModels("openrouter") con fetch simulado y caché', async function () {
+    const AI = IV('AI');
+    const internal = AI._internal;
+    assert(typeof internal.listModels === 'function', 'listModels interno no disponible');
+    internal.clearModelCache();
+    const payload = { data: [
+      { id: 'deepseek/deepseek-chat-v3-0324:free', name: 'DeepSeek free', pricing: { prompt: '0', completion: '0' } },
+      { id: 'openai/gpt-4o-mini', name: 'GPT-4o mini', pricing: { prompt: '0.00000015', completion: '0.0000006' } },
+      { id: 'anthropic/claude-3.5-haiku', name: 'Claude', pricing: { prompt: '0.0000008', completion: '0.000004' } }
+    ] };
+    let calls = 0;
+    const fakeFetch = function (url) {
+      calls++;
+      assert(String(url).indexOf('openrouter.ai/api/v1/models') >= 0, 'URL de modelos inesperada: ' + url);
+      return Promise.resolve({
+        ok: true, status: 200,
+        text: function () { return Promise.resolve(JSON.stringify(payload)); }
+      });
+    };
+    const cfg = { provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', apiKey: '', model: '' };
+    const r1 = await withTimeout(internal.listModels('openrouter', cfg, { force: true, fetchImpl: fakeFetch, timeoutMs: 3000 }), 8000, 'listModels openrouter timeout');
+    assert(r1 && r1.ok === true, 'listModels falló: ' + describe(r1 && r1.error));
+    assertArray(r1.models, 'listModels.models');
+    assert(r1.models.length === 3, 'listModels devolvió ' + r1.models.length + ' modelos');
+    assert(r1.cached === false, 'la primera llamada no debe ser cached');
+    assert(r1.source === 'openrouter', 'source != "openrouter" (' + describe(r1.source) + ')');
+    assert(calls === 1, 'fetch no se llamó exactamente una vez (' + calls + ')');
+    const r2 = await withTimeout(internal.listModels('openrouter', cfg, { fetchImpl: fakeFetch, timeoutMs: 3000 }), 8000, 'listModels cache timeout');
+    assert(r2.ok === true && r2.cached === true, 'la segunda llamada no usó caché (cached=' + describe(r2.cached) + ')');
+    assert(calls === 1, 'la caché volvió a llamar a fetch (' + calls + ')');
+    const r3 = await withTimeout(internal.listModels('openrouter', cfg, { force: true, fetchImpl: fakeFetch, timeoutMs: 3000 }), 8000, 'listModels force timeout');
+    assert(r3.ok === true && r3.cached === false, 'force no refrescó (cached=' + describe(r3.cached) + ')');
+    assert(calls === 2, 'force no volvió a llamar a fetch (' + calls + ')');
+    internal.clearModelCache();
+    return '3 modelos · cached=true en 2ª llamada · force recarga (fetch=' + calls + ')';
+  });
+
+  await test('ai: auto-fallback OpenRouter 404 → catálogo → reintento con texto', async function () {
+    const AI = IV('AI');
+    const internal = AI._internal;
+    assert(typeof internal.requestLLM === 'function', 'requestLLM interno no disponible');
+    internal.clearModelCache();
+    const freeModel = 'deepseek/deepseek-chat-v3-0324:free';
+    const modelsPayload = { data: [
+      { id: freeModel, name: 'DeepSeek free', pricing: { prompt: '0', completion: '0' } },
+      { id: 'openai/gpt-4o-mini', name: 'GPT-4o mini', pricing: { prompt: '0.00000015', completion: '0.0000006' } }
+    ] };
+    const calls = [];
+    const fakeFetch = function (url, options) {
+      const u = String(url);
+      calls.push({ url: u, method: options && options.method });
+      if (u.indexOf('/models') >= 0) {
+        return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify(modelsPayload)); } });
+      }
+      const chatCalls = calls.filter(function (c) { return c.url.indexOf('/chat/completions') >= 0; }).length;
+      if (chatCalls === 1) {
+        return Promise.resolve({ ok: false, status: 404, text: function () { return Promise.resolve('{"error":{"message":"model not found"}}'); } });
+      }
+      const sse = 'data: ' + JSON.stringify({ choices: [{ delta: { content: 'Hola desde el modelo gratuito.' } }] }) + '\n\ndata: [DONE]\n';
+      return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(sse); } });
+    };
+    const cfg = {
+      provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'sk-smoke-test',
+      model: 'modelo/inexistente-xyz', temperature: 0.4, maxTokens: 100
+    };
+    let deltas = '';
+    const res = await withTimeout(internal.requestLLM({
+      config: cfg,
+      messages: [{ role: 'user', content: 'Hola' }],
+      onDelta: function (piece) { deltas += piece; },
+      fetchImpl: fakeFetch,
+      timeoutMs: 5000
+    }), 10000, 'requestLLM fallback timeout');
+    assert(res && typeof res.text === 'string' && res.text.length > 0, 'el fallback no produjo texto: ' + describe(res && res.text));
+    assert(res.text.indexOf('Hola desde el modelo gratuito') >= 0, 'texto inesperado del reintento: ' + res.text);
+    assert(res.model === freeModel, 'model usado != fallback gratis (' + describe(res.model) + ')');
+    assert(res.provider === 'openrouter', 'provider != "openrouter"');
+    assert(deltas.indexOf('Hola desde el modelo gratuito') >= 0, 'onDelta no emitió el texto');
+    const chatCalls = calls.filter(function (c) { return c.url.indexOf('/chat/completions') >= 0; });
+    const modelCalls = calls.filter(function (c) { return c.url.indexOf('/models') >= 0; });
+    assert(chatCalls.length === 2, 'se esperaban 2 peticiones de chat (404 + retry), hubo ' + chatCalls.length);
+    assert(modelCalls.length === 1, 'se esperaba 1 consulta al catálogo, hubo ' + modelCalls.length);
+    internal.clearModelCache();
+    return '404 → catálogo (' + freeModel + ') → 200 · ' + res.text.length + ' chars';
+  });
+
+  await test('ui: Ajustes IA con Pollinations «sin clave» y #btnModelBrowser', function () {
+    const App = win.IV.App;
+    if (typeof App.openTab === 'function') App.openTab('settings');
+    const host = doc.getElementById('tab-settings');
+    assert(host, '#tab-settings no existe');
+    const text = host.textContent || '';
+    assert(/pollinations/i.test(text), 'Ajustes no menciona Pollinations');
+    assert(/sin\s+clave|gratis\s+sin/i.test(text), 'Ajustes no indica que Pollinations es gratis sin clave');
+    const browserBtn = doc.getElementById('btnModelBrowser');
+    assert(browserBtn, '#btnModelBrowser no existe (SPEC §29.3)');
+    assert(host.contains(browserBtn), '#btnModelBrowser no está dentro de Ajustes');
+    const freeBtn = doc.getElementById('btnFreeAi');
+    assert(freeBtn, '#btnFreeAi (tarjeta Pollinations) no existe');
+    if (typeof App.openTab === 'function') App.openTab('ai');
+    return 'Pollinations sin clave + #btnFreeAi + #btnModelBrowser en Ajustes';
+  });
+
+  await test('ui: Ajustes de mercado con #cryptoSel y opción Coinbase', function () {
+    const App = win.IV.App;
+    if (typeof App.openTab === 'function') App.openTab('settings');
+    const sel = doc.getElementById('cryptoSel');
+    assert(sel, '#cryptoSel no existe (SPEC §30.2)');
+    const options = sel.querySelectorAll('option');
+    assert(options.length >= 3, '#cryptoSel tiene ' + options.length + ' opciones (esperadas ≥3)');
+    const values = [];
+    options.forEach(function (o) {
+      const attr = typeof o.getAttribute === 'function' ? o.getAttribute('value') : null;
+      values.push(String(attr !== null && attr !== undefined ? attr : (o.value || '')));
+    });
+    assert(values.indexOf('coinbase') >= 0, '#cryptoSel no tiene la opción "coinbase" (' + values.join(',') + ')');
+    assert(values.indexOf('binance') >= 0, '#cryptoSel no tiene la opción "binance" (' + values.join(',') + ')');
+    const host = doc.getElementById('tab-settings');
+    const text = host.textContent || '';
+    assert(/coinbase/i.test(text), 'Ajustes no menciona Coinbase');
+    assert(/coinbase[^]*acciones/i.test(text), 'Ajustes no describe Coinbase para acciones');
+    if (typeof App.openTab === 'function') App.openTab('ai');
+    return 'cryptoSel opciones: ' + values.join(',');
+  });
+
   /* ---------- 5.14 Estado final ---------- */
   await delay(100);
   await test('final: sin excepciones/rechazos no capturados durante el smoke', function () {

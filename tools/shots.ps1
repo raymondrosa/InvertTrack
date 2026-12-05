@@ -125,6 +125,23 @@ $seed = @'
           { id: 'pt_eth', symbolId: 'ETHUSDT', qty: 3, avgPrice: 3000, openedAt: Date.now() - 86400000 * 30, note: '', showEntryRay: false }
         ]
       });
+    } else if (sc === 'coinbase') {
+      st.settings.viewMode = 'desktop';
+      st.settings.market = st.settings.market || {};
+      st.settings.market.cryptoSource = 'coinbase';
+      U.storage.set(KEY, st);
+    } else if (sc === 'ai-model-browser') {
+      st.settings.viewMode = 'desktop';
+      st.tab = 'settings';
+      U.storage.set(KEY, st);
+    } else if (sc === 'ai-free') {
+      st.settings.viewMode = 'desktop';
+      st.settings.ai = st.settings.ai || {};
+      st.settings.ai.provider = 'pollinations';
+      st.settings.ai.baseUrl = 'https://text.pollinations.ai/openai';
+      st.settings.ai.model = 'openai';
+      st.tab = 'settings';
+      U.storage.set(KEY, st);
     } else if (sc === 'notes') {
       st.tab = 'notes';
       U.storage.set(KEY, st);
@@ -385,6 +402,28 @@ $scenario = @'
         forcePaint();
         await sleep(500);
         forcePaint();
+      } else if (sc === 'coinbase') {
+        await waitFor(function () { return chart && chart.geometry && chart.geometry().candles > 100; }, 24000);
+        await sleep(1200);
+        forcePaint();
+        await sleep(500);
+        forcePaint();
+      } else if (sc === 'ai-model-browser') {
+        IV.App.openTab('settings');
+        await waitFor(function () { return document.querySelector('#tab-settings'); }, 5000);
+        await sleep(500);
+        try { IV.App.openModelBrowser('openrouter'); } catch (e) { /* ignore */ }
+        await waitFor(function () { return document.querySelectorAll('#mbList .mb-row').length > 0; }, 18000);
+        await sleep(900);
+      } else if (sc === 'ai-free') {
+        IV.App.openTab('settings');
+        await waitFor(function () { return document.querySelector('#tab-settings'); }, 5000);
+        await sleep(400);
+        var t3 = Array.prototype.slice.call(document.querySelectorAll('#tab-settings .section-title'));
+        for (var k3 = 0; k3 < t3.length; k3++) {
+          if ((t3[k3].textContent || '').indexOf('Inteligencia') >= 0) { t3[k3].scrollIntoView({ block: 'start' }); break; }
+        }
+        await sleep(800);
       } else if (sc === 'profiles') {
         IV.App.openProfiles();
         await sleep(700);
@@ -486,7 +525,10 @@ $all = @(
   @{ name = 'stock-providers'; hash = 'stock-providers'; w = 1600; h = 900; budget = 18000 },
   @{ name = 'scales';   hash = 'scales';   w = 1600; h = 900; budget = 24000 },
   @{ name = 'portfolio-math'; hash = 'portfolio-math'; w = 1600; h = 900; budget = 24000 },
-  @{ name = 'entry-touch'; hash = 'entry-touch'; w = 1600; h = 900; budget = 28000 }
+  @{ name = 'entry-touch'; hash = 'entry-touch'; w = 1600; h = 900; budget = 28000 },
+  @{ name = 'coinbase'; hash = 'coinbase'; w = 1600; h = 900; budget = 26000 },
+  @{ name = 'ai-model-browser'; hash = 'ai-model-browser'; w = 1600; h = 900; budget = 30000 },
+  @{ name = 'ai-free'; hash = 'ai-free'; w = 1600; h = 900; budget = 20000 }
 )
 
 if ($Only) {
