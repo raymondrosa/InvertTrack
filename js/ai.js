@@ -262,6 +262,40 @@
     '---\n\n> ' + DISCLAIMER;
 
   /* ============================================================
+   * Sub-pestañas internas de la IA (SPEC §33)
+   * ============================================================ */
+  const AI_TABS = [
+    { id: 'chat', label: 'Chat' },
+    { id: 'resumen', label: 'Resumen' },
+    { id: 'technical', label: 'Técnico' },
+    { id: 'fundamental', label: 'Fundamental' },
+    { id: 'portfolio', label: 'Cartera' }
+  ];
+  const AI_TAB_IDS = AI_TABS.map(function (t) { return t.id; });
+  const OUTPUT_KEYS = ['technical', 'fundamental', 'full', 'portfolio'];
+  const TAB_OUTPUT = { resumen: 'full', technical: 'technical', fundamental: 'fundamental', portfolio: 'portfolio' };
+  const OUTPUT_TAB = { full: 'resumen', technical: 'technical', fundamental: 'fundamental', portfolio: 'portfolio' };
+  /* Alias de compatibilidad para el id interno antiguo. */
+  const TAB_ALIASES = { summary: 'resumen' };
+  const OUTPUT_TITLE = {
+    technical: 'Informe técnico',
+    fundamental: 'Informe fundamental',
+    full: 'Informe completo',
+    portfolio: 'Análisis de cartera'
+  };
+  const OUTPUT_PLACEHOLDER = {
+    technical: 'Pulsa «Generar informe técnico» para ver aquí tendencia, momentum, volatilidad, niveles y plan educativo.',
+    fundamental: 'Pulsa «Generar informe fundamental» para ver aquí valoración, datos de mercado y riesgos.',
+    full: 'Pulsa «Informe completo» para combinar análisis técnico y fundamental en una sola salida.',
+    portfolio: 'Pulsa «Analizar cartera» para ver valor, P&L, distribución y concentración. Si está vacía, añade posiciones en la pestaña Cartera.'
+  };
+  const TAB_HELP = {
+    technical: 'Análisis técnico del gráfico: tendencia, momentum, volatilidad, niveles clave y un plan educativo con stop y objetivos.',
+    fundamental: 'Fundamentales y datos de mercado del activo: capitalización, valoración, rango de 52 semanas, rendimiento y riesgos.',
+    portfolio: 'Resumen de tu cartera: valor de mercado, P&L, exposición por activo y avisos de concentración.'
+  };
+
+  /* ============================================================
    * Estilos (se inyectan una sola vez en <style id="ai-css">)
    * ============================================================ */
   const CSS = [
@@ -281,6 +315,16 @@
     '.ai-reco strong{color:var(--up,#26a69a);font-weight:650}',
     '.ai-actions{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:5px}',
     '.ai-actions .btn{white-space:nowrap;height:22px;padding:0 7px;font-size:10.5px}',
+    '.ai-subtabs{flex:0 0 auto;display:flex;gap:1px;overflow-x:auto;overflow-y:hidden;border-bottom:1px solid var(--border,#242a36);scrollbar-width:thin}',
+    '.ai-subtab{flex:0 0 auto;border:0;background:transparent;color:var(--text-2,#9aa3b2);font:600 11px/1 inherit;font-family:inherit;padding:6px 9px;border-bottom:2px solid transparent;cursor:pointer;white-space:nowrap}',
+    '.ai-subtab:hover{color:var(--text,#e6e9ef)}',
+    '.ai-subtab.active{color:var(--text,#e6e9ef);border-bottom-color:var(--accent,#2962ff);background:var(--bg-2,rgba(255,255,255,.04))}',
+    '.ai-panel{flex:1 1 auto;min-height:0;display:none;flex-direction:column;gap:6px;overflow:hidden}',
+    '.ai-panel.active{display:flex}',
+    '.ai-out-host{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}',
+    '.ai-tab-help{flex:0 0 auto;font-size:10.5px;line-height:1.4;color:var(--text-2,#9aa3b2);background:var(--bg-1,rgba(255,255,255,.03));border:1px solid var(--border,#242a36);border-radius:var(--radius-sm,8px);padding:5px 8px}',
+    '.ai-tab-action{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:5px}',
+    '.ai-tab-action .btn{height:22px;padding:0 8px;font-size:10.5px}',
     '.ai-cards{flex:0 0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}',
     '.ai-card{display:flex;flex-direction:column;gap:1px;min-width:0;background:var(--bg-2,#1a1f2b);border:1px solid var(--border,#242a36);border-radius:var(--radius-sm,8px);padding:3px 7px}',
     '.ai-card-label{font-size:9px;line-height:1.15;text-transform:uppercase;letter-spacing:.03em;color:var(--text-3,#68707f);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
@@ -315,6 +359,7 @@
     '.ai-chat{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}',
     '.ai-chat-expand{height:20px;padding:0 6px;font-size:10px}',
     '.ai-root.ai-chat-focus .ai-cards,.ai-root.ai-chat-focus .ai-output,.ai-root.ai-chat-focus .ai-hint,.ai-root.ai-chat-focus .ai-reco{display:none}',
+    '.ai-root.ai-chat-focus .ai-head,.ai-root.ai-chat-focus .ai-subtabs{display:none}',
     '.ai-root.ai-chat-focus .ai-chat{flex:1 1 auto}',
     '.ai-chat .card-head{flex:0 0 auto;padding:6px 9px}',
     '.ai-chat-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:6px 9px 7px}',
@@ -360,7 +405,8 @@
     keyTarget: null,
     abortCtl: null,
     chatHistory: [],
-    lastMarkdown: '',
+    aiTab: 'chat',
+    outputs: { technical: '', fundamental: '', full: '', portfolio: '' },
     candles: [],
     analysis: null,
     dailyAnalysis: null,
@@ -3189,13 +3235,67 @@
     }
   }
 
-  /** Pinta la salida markdown. `follow` autoscrollea solo si el usuario ya está abajo. */
+  /** Normaliza el id de una sub-pestaña (acepta el alias antiguo «summary»). */
+  function normalizeTabId(name) {
+    let id = String(name == null ? '' : name).trim();
+    if (TAB_ALIASES[id]) id = TAB_ALIASES[id];
+    return AI_TAB_IDS.indexOf(id) >= 0 ? id : 'chat';
+  }
+
+  /** Pestaña interna activa (siempre un id válido). */
+  function activeTabId() {
+    return normalizeTabId(state.aiTab);
+  }
+
+  /** Clave de salida de la pestaña activa ('' en Chat). */
+  function activeOutputKey() {
+    return TAB_OUTPUT[activeTabId()] || '';
+  }
+
+  function getOutput(key) {
+    return (state.outputs && state.outputs[key]) || '';
+  }
+
+  function emptyOutputs() {
+    const out = {};
+    OUTPUT_KEYS.forEach(function (k) { out[k] = ''; });
+    return out;
+  }
+
+  /** Guarda el markdown de una pestaña y lo pinta solo si está activa. */
+  function setOutput(key, markdown) {
+    if (!state.outputs) state.outputs = emptyOutputs();
+    state.outputs[key] = String(markdown == null ? '' : markdown);
+    if (activeOutputKey() === key) renderMarkdown(false);
+  }
+
+  function appendOutput(key, piece) {
+    if (!state.outputs) state.outputs = emptyOutputs();
+    state.outputs[key] = (state.outputs[key] || '') + String(piece == null ? '' : piece);
+    if (activeOutputKey() === key) scheduleRender();
+  }
+
+  function clearOutputKey(key) {
+    cancelRenderTimer();
+    if (!state.outputs) state.outputs = emptyOutputs();
+    state.outputs[key] = '';
+    if (activeOutputKey() === key) renderMarkdown(false);
+  }
+
+  function clearAllOutputs() {
+    cancelRenderTimer();
+    state.outputs = emptyOutputs();
+    if (state.mounted) renderMarkdown(false);
+  }
+
+  /** Pinta la salida de la pestaña activa. `follow` autoscrollea si ya estaba abajo. */
   function renderMarkdown(follow) {
     const refs = state.refs || {};
     if (!refs.out) return;
+    const key = activeOutputKey();
     const stick = follow === true && nearBottom(refs.out);
     try {
-      refs.out.innerHTML = mdToHtml(state.lastMarkdown);
+      refs.out.innerHTML = mdToHtml(key ? getOutput(key) : '');
       if (stick) refs.out.scrollTop = refs.out.scrollHeight;
     } catch (_) { /* ignore */ }
     syncOutputState();
@@ -3215,37 +3315,70 @@
   }
 
   /**
-   * Fin de generación: pinta la salida y la deja SIEMPRE al principio,
-   * de modo que el informe se lea desde el resumen (local o LLM).
+   * Fin de generación: deja la salida activa al principio (se lee desde arriba).
+   * Si terminó en otra pestaña, solo sincroniza su estado.
    */
-  function finishOutput() {
+  function finishOutput(key) {
     cancelRenderTimer();
-    renderMarkdown(false);
-    if (state.refs && state.refs.out) {
-      try { state.refs.out.scrollTop = 0; } catch (_) { /* ignore */ }
+    if (!key || activeOutputKey() === key) {
+      renderMarkdown(false);
+      const out = state.refs && state.refs.out;
+      if (out) { try { out.scrollTop = 0; } catch (_) { /* ignore */ } }
+    } else {
+      syncOutputState();
     }
   }
 
-  /** Sincroniza el estado vacío/contenido de la tarjeta de salida. */
+  /** Sincroniza título, placeholder y estado vacío de la salida activa. */
   function syncOutputState() {
     const refs = state.refs || {};
-    const empty = !state.lastMarkdown;
+    const key = activeOutputKey();
+    const text = key ? getOutput(key) : '';
+    const empty = !text;
     if (refs.outCard) refs.outCard.classList.toggle('ai-out-empty', empty);
-    if (refs.outEmpty) refs.outEmpty.classList.toggle('hidden', !empty);
-  }
-
-  function clearOutput() {
-    cancelRenderTimer();
-    state.lastMarkdown = '';
-    const refs = state.refs || {};
-    if (refs.out) {
-      try { refs.out.innerHTML = ''; refs.out.scrollTop = 0; } catch (_) { /* ignore */ }
+    if (refs.outEmpty) {
+      refs.outEmpty.textContent = key ? (OUTPUT_PLACEHOLDER[key] || '') : '';
+      refs.outEmpty.classList.toggle('hidden', !empty);
     }
-    syncOutputState();
+    if (refs.outTitle) refs.outTitle.textContent = key ? (OUTPUT_TITLE[key] || 'Salida') : 'Salida del análisis';
+    if (refs.btnCopy) refs.btnCopy.disabled = empty;
   }
 
-  function setOutputTitle(title) {
-    if (state.refs && state.refs.outTitle) state.refs.outTitle.textContent = title;
+  /**
+   * Cambia de sub-pestaña: Chat, Resumen, Técnico, Fundamental o Cartera.
+   * Mueve la tarjeta de salida a la pestaña correspondiente y pinta su markdown.
+   */
+  function setAiTab(name) {
+    const id = normalizeTabId(name);
+    state.aiTab = id;
+    if (!state.mounted) return id;
+    if (state.chatFocus) setChatFocus(false);
+    const refs = state.refs || {};
+    if (refs.tabBtns) {
+      AI_TAB_IDS.forEach(function (tabId) {
+        const btn = refs.tabBtns[tabId];
+        if (!btn) return;
+        const on = tabId === id;
+        try { btn.classList.toggle('active', on); btn.setAttribute('aria-selected', on ? 'true' : 'false'); } catch (_) { /* ignore */ }
+      });
+    }
+    if (refs.panels) {
+      AI_TAB_IDS.forEach(function (tabId) {
+        const panel = refs.panels[tabId];
+        if (panel) panel.classList.toggle('active', tabId === id);
+      });
+    }
+    const key = TAB_OUTPUT[id];
+    if (key && refs.outCard && refs.outHosts && refs.outHosts[id]) {
+      try { refs.outHosts[id].appendChild(refs.outCard); } catch (_) { /* ignore */ }
+    }
+    if (id === 'chat') {
+      scrollChat();
+    } else {
+      syncOutputState();
+      renderMarkdown(false);
+    }
+    return id;
   }
 
   function setBusy(busy) {
@@ -3253,9 +3386,8 @@
     const refs = state.refs || {};
     if (refs.btnStop) refs.btnStop.classList.toggle('hidden', !state.busy);
     if (refs.send) refs.send.disabled = state.busy;
-    if (refs.actionBtns) {
-      Object.keys(refs.actionBtns).forEach(function (key) {
-        const b = refs.actionBtns[key];
+    if (refs.tabActions) {
+      refs.tabActions.forEach(function (b) {
         if (b) b.disabled = state.busy;
       });
     }
@@ -3274,6 +3406,7 @@
    */
   function setChatFocus(focus) {
     const refs = state.refs || {};
+    if (focus && state.aiTab !== 'chat') setAiTab('chat');
     state.chatFocus = !!focus;
     if (refs.root) refs.root.classList.toggle('ai-chat-focus', state.chatFocus);
     if (refs.btnExpand) {
@@ -3388,7 +3521,6 @@
     if (!refs.btnPortfolio) return;
     const snap = portfolioSnapshot();
     const has = !!(snap && snap.positions && snap.positions.length);
-    refs.btnPortfolio.classList.toggle('hidden', !has);
     refs.btnPortfolio.title = has ? 'Analizar la cartera con la IA' : 'Añade posiciones en la pestaña Cartera';
   }
 
@@ -3616,22 +3748,21 @@
       role: 'user',
       content: 'Contexto actual del símbolo (JSON):\n' + context + '\n\n' + instruction
     }];
+    const key = mode;
     const controller = new AbortController();
     state.abortCtl = controller;
-    /* Se conserva el spinner visible hasta el primer token (evita que la
-       tarjeta de salida se colapse mientras el LLM responde). */
-    state.lastMarkdown = '';
+    /* El spinner de runReport sigue visible hasta el primer token. El texto se
+       guarda SIEMPRE en su salida y solo se pinta si su pestaña está activa. */
     await requestLLM({
       config: data.cfg,
       system: SYSTEM_PROMPT,
       messages,
       controller,
       onDelta: function (piece) {
-        state.lastMarkdown += piece;
-        scheduleRender();
+        appendOutput(key, piece);
       }
     });
-    flushRender();
+    if (activeOutputKey() === key) flushRender();
     if (state.mounted && state.analysis) renderCards(state.analysis);
   }
 
@@ -3642,41 +3773,42 @@
       toast('Espera a que termine el análisis actual.', 'warn');
       return null;
     }
+    const key = mode;
+    const tabId = OUTPUT_TAB[key] || 'resumen';
+    setAiTab(tabId);
     const symbol = safeSymbol();
     const interval = safeInterval();
     const candles = safeCandles();
     const portfolio = portfolioSnapshot();
-    setOutputTitle(reportTitle(mode) + ' · ' + (symbol.label || symbol.id || ''));
 
     if (mode === 'portfolio' && (!portfolio || !portfolio.positions || !portfolio.positions.length)) {
-      clearOutput();
-      state.lastMarkdown = EMPTY_PORTFOLIO_MD;
-      finishOutput();
+      setOutput(key, EMPTY_PORTFOLIO_MD);
+      finishOutput(key);
       return null;
     }
 
     setBusy(true);
     cancelRenderTimer();
-    state.lastMarkdown = '_⏳ Generando ' + reportTitle(mode).toLowerCase() + '…_';
-    renderMarkdown(false);
+    setOutput(key, '_⏳ Generando ' + reportTitle(mode).toLowerCase() + '…_');
+    finishOutput(key);
 
     const cfg = getAIConfig();
     try {
       if (cfg.provider !== 'none' && providerReady(cfg)) {
         try {
           await streamLLMReport(mode, { symbol, interval, candles, cfg });
-          finishOutput();
+          finishOutput(key);
         } catch (err) {
           if (err && err.ivKind === 'abort') {
-            state.lastMarkdown += '\n\n_Generación detenida por el usuario._';
-            finishOutput();
+            setOutput(key, getOutput(key) + '\n\n_Generación detenida por el usuario._');
+            finishOutput(key);
           } else {
-            state.lastMarkdown = llmErrorMarkdown(err);
-            finishOutput();
+            setOutput(key, llmErrorMarkdown(err));
+            finishOutput(key);
             toast('La IA no respondió; se muestra el informe del motor local.', 'warn');
             const report = await buildLocalReport(mode, { symbol, interval, candles, portfolio });
-            state.lastMarkdown += '\n\n---\n\n' + report.markdown;
-            finishOutput();
+            setOutput(key, getOutput(key) + '\n\n---\n\n' + report.markdown);
+            finishOutput(key);
           }
         }
       } else {
@@ -3684,12 +3816,12 @@
           toast('IA sin configurar del todo: informe del motor local. Revisa Ajustes → IA.', 'info');
         }
         const report = await buildLocalReport(mode, { symbol, interval, candles, portfolio });
-        state.lastMarkdown = report.markdown;
-        finishOutput();
+        setOutput(key, report.markdown);
+        finishOutput(key);
       }
     } catch (err) {
-      state.lastMarkdown = '**No se pudo generar el informe.**\n\n' + llmErrorMarkdown(err);
-      finishOutput();
+      setOutput(key, '**No se pudo generar el informe.**\n\n' + llmErrorMarkdown(err));
+      finishOutput(key);
       toast('Error al generar el informe.', 'error');
     } finally {
       state.abortCtl = null;
@@ -3702,9 +3834,10 @@
    * Acciones de la barra de salida
    * ============================================================ */
   function copyOutput() {
-    const text = state.lastMarkdown || '';
-    if (!text) {
-      toast('No hay salida que copiar todavía.', 'warn');
+    const key = activeOutputKey();
+    const text = key ? getOutput(key) : '';
+    if (!key || !text) {
+      toast('Esta pestaña no tiene una salida que copiar todavía.', 'warn');
       return;
     }
     const task = (U && typeof U.copyText === 'function')
@@ -3748,10 +3881,7 @@
       }
       scheduleCardsRefresh();
       refreshPortfolioButton();
-      if (!state.busy) {
-        setOutputTitle(reportTitle('technical') + ' · ' + (symbol.label || symbol.id || ''));
-        clearOutput();
-      }
+      if (!state.busy) clearAllOutputs();
     });
     add('app:settings', function () { refreshStatus(); });
     add('app:quotes', function () { refreshPortfolioButton(); });
@@ -3784,7 +3914,8 @@
     state.refs = {};
     state.api = null;
     state.chatHistory = [];
-    state.lastMarkdown = '';
+    state.outputs = emptyOutputs();
+    state.aiTab = 'chat';
     state.candles = [];
     state.analysis = null;
     state.dailyAnalysis = null;
@@ -3792,17 +3923,6 @@
     state.portfolioData = null;
     state.cacheSymbolId = '';
     state.busy = false;
-  }
-
-  function buildActionButton(label, mode, kind) {
-    const btn = mk('button', {
-      class: 'btn ' + (kind || 'sm ghost'),
-      attrs: { type: 'button' },
-      title: 'Generar ' + reportTitle(mode).toLowerCase(),
-      on: { click: function () { runReport(mode); } }
-    }, label);
-    if (btn) btn.dataset.mode = mode;
-    return btn;
   }
 
   /**
@@ -3832,7 +3952,7 @@
       if (typeof U.clear === 'function') U.clear(el);
     } catch (_) { /* ignore */ }
 
-    const refs = { actionBtns: {} };
+    const refs = { tabBtns: {}, panels: {}, outHosts: {}, tabActions: [] };
     state.refs = refs;
 
     const root = mk('div', { class: 'ai-root' });
@@ -3866,23 +3986,25 @@
       }, 'Ver opciones'));
     root.appendChild(refs.reco);
 
-    /* --- Acciones --- */
-    const actions = mk('div', { class: 'ai-actions' });
-    refs.actionBtns.technical = buildActionButton('Informe técnico', 'technical', 'sm primary');
-    refs.actionBtns.fundamental = buildActionButton('Fundamental', 'fundamental', 'sm ghost');
-    refs.actionBtns.full = buildActionButton('Informe completo', 'full', 'sm ghost');
-    refs.btnPortfolio = buildActionButton('Analizar cartera', 'portfolio', 'sm ghost');
-    refs.actionBtns.portfolio = refs.btnPortfolio;
-    [refs.actionBtns.technical, refs.actionBtns.fundamental, refs.actionBtns.full, refs.btnPortfolio].forEach(function (b) {
-      if (b) actions.appendChild(b);
+    /* --- Barra de sub-pestañas (SPEC §33) --- */
+    refs.tabBar = mk('div', { class: 'ai-subtabs', attrs: { role: 'tablist', 'aria-label': 'Secciones de la IA' } });
+    AI_TABS.forEach(function (tab) {
+      const btn = mk('button', {
+        class: 'ai-subtab' + (tab.id === 'chat' ? ' active' : ''),
+        attrs: {
+          type: 'button', role: 'tab', id: 'aiTab-' + tab.id,
+          'data-ai-tab': tab.id,
+          'aria-selected': tab.id === 'chat' ? 'true' : 'false',
+          'aria-controls': 'ai-panel-' + tab.id
+        },
+        on: { click: function () { setAiTab(tab.id); } }
+      }, tab.label);
+      refs.tabBtns[tab.id] = btn;
+      refs.tabBar.appendChild(btn);
     });
-    root.appendChild(actions);
+    root.appendChild(refs.tabBar);
 
-    /* --- Tarjetas de resumen --- */
-    refs.cards = mk('div', { class: 'ai-cards' });
-    root.appendChild(refs.cards);
-
-    /* --- Salida markdown --- */
+    /* --- Tarjeta de salida compartida (se mueve a la pestaña activa) --- */
     refs.outTitle = mk('div', { class: 'card-title', text: 'Salida del análisis' });
     refs.btnStop = mk('button', {
       class: 'btn sm danger hidden',
@@ -3893,21 +4015,46 @@
     refs.btnCopy = mk('button', {
       class: 'btn sm ghost',
       attrs: { type: 'button' },
-      title: 'Copiar la salida en markdown',
+      title: 'Copiar la salida de esta pestaña en markdown',
       on: { click: copyOutput }
     }, 'Copiar');
     refs.out = mk('div', { class: 'md ai-md', attrs: { 'aria-live': 'polite' } });
-    refs.outEmpty = mk('div', {
-      class: 'ai-placeholder small muted',
-      text: 'Elige un informe o pregunta en el chat. El motor local funciona sin conexión y sin configurar nada.'
-    });
-    const outCard = mk('div', { class: 'card ai-output ai-out-empty' },
+    refs.outEmpty = mk('div', { class: 'ai-placeholder small muted' });
+    refs.outCard = mk('div', { class: 'card ai-output ai-out-empty' },
       mk('div', { class: 'card-head row between center' },
         refs.outTitle,
         mk('div', { class: 'ai-row' }, refs.btnStop, refs.btnCopy)),
       mk('div', { class: 'card-body' }, refs.outEmpty, refs.out));
-    refs.outCard = outCard;
-    root.appendChild(outCard);
+
+    function makePanel(id) {
+      const panel = mk('div', {
+        class: 'ai-panel' + (id === 'chat' ? ' active' : ''),
+        attrs: {
+          id: 'ai-panel-' + id, role: 'tabpanel',
+          'data-ai-panel': id, 'aria-labelledby': 'aiTab-' + id
+        }
+      });
+      refs.panels[id] = panel;
+      return panel;
+    }
+
+    function makeOutHost(id) {
+      const host = mk('div', { class: 'ai-out-host' });
+      refs.outHosts[id] = host;
+      return host;
+    }
+
+    function tabActionButton(label, mode, kind) {
+      const btn = mk('button', {
+        class: 'btn ' + (kind || 'sm ghost'),
+        attrs: { type: 'button' },
+        title: label,
+        on: { click: function () { runReport(mode); } }
+      }, label);
+      if (btn) btn.dataset.mode = mode;
+      refs.tabActions.push(btn);
+      return btn;
+    }
 
     /* --- Chat --- */
     refs.chatLog = mk('div', { class: 'ai-chat-log scroll', attrs: { role: 'log', 'aria-live': 'polite' } });
@@ -3962,7 +4109,45 @@
         suggestRow,
         mk('div', { class: 'ai-input-row' }, refs.input, refs.send),
         mk('div', { class: 'ai-help', text: 'Enter envía · Shift+Enter salto de línea' })));
-    root.appendChild(chatCard);
+    const chatPanel = makePanel('chat');
+    chatPanel.appendChild(chatCard);
+    root.appendChild(chatPanel);
+
+    /* --- Resumen: tarjetas + informe completo --- */
+    refs.cards = mk('div', { class: 'ai-cards' });
+    const summaryPanel = makePanel('resumen');
+    summaryPanel.appendChild(refs.cards);
+    summaryPanel.appendChild(mk('div', { class: 'ai-tab-action' },
+      tabActionButton('Informe completo', 'full', 'sm primary')));
+    summaryPanel.appendChild(makeOutHost('resumen'));
+    root.appendChild(summaryPanel);
+
+    /* --- Técnico --- */
+    const technicalPanel = makePanel('technical');
+    technicalPanel.appendChild(mk('div', { class: 'ai-tab-help', text: TAB_HELP.technical }));
+    technicalPanel.appendChild(mk('div', { class: 'ai-tab-action' },
+      tabActionButton('Generar informe técnico', 'technical', 'sm primary')));
+    technicalPanel.appendChild(makeOutHost('technical'));
+    root.appendChild(technicalPanel);
+
+    /* --- Fundamental --- */
+    const fundamentalPanel = makePanel('fundamental');
+    fundamentalPanel.appendChild(mk('div', { class: 'ai-tab-help', text: TAB_HELP.fundamental }));
+    fundamentalPanel.appendChild(mk('div', { class: 'ai-tab-action' },
+      tabActionButton('Generar informe fundamental', 'fundamental', 'sm primary')));
+    fundamentalPanel.appendChild(makeOutHost('fundamental'));
+    root.appendChild(fundamentalPanel);
+
+    /* --- Cartera --- */
+    refs.btnPortfolio = tabActionButton('Analizar cartera', 'portfolio', 'sm primary');
+    const portfolioPanel = makePanel('portfolio');
+    portfolioPanel.appendChild(mk('div', { class: 'ai-tab-help', text: TAB_HELP.portfolio }));
+    portfolioPanel.appendChild(mk('div', { class: 'ai-tab-action' }, refs.btnPortfolio));
+    portfolioPanel.appendChild(makeOutHost('portfolio'));
+    root.appendChild(portfolioPanel);
+
+    /* La salida compartida vive inicialmente en Resumen (oculta hasta cambiar). */
+    refs.outHosts.resumen.appendChild(refs.outCard);
 
     /* --- Aviso siempre visible --- */
     root.appendChild(mk('div', { class: 'ai-disclaimer small' },
@@ -3984,6 +4169,7 @@
         return sendChat();
       },
       focusChat: setChatFocus,
+      setTab: function (name) { return setAiTab(name); },
       destroy: destroy
     };
     state.api = api;
@@ -3992,7 +4178,8 @@
     refreshCards();
     refreshPortfolioButton();
     renderCards(state.analysis);
-    clearOutput();
+    clearAllOutputs();
+    setAiTab('chat');
     setBusy(false);
     bindBus();
     bindEscKey();
@@ -4015,7 +4202,7 @@
    * API pública
    * ============================================================ */
   IV.AI = {
-    VERSION: '1.3.0',
+    VERSION: '1.4.0',
     /** Catálogo ordenado de proveedores (gratis/local → pago barato → premium). */
     PROVIDERS: PROVIDERS,
     /** Entrada del catálogo para un id (con alias y fallback). */
@@ -4036,6 +4223,18 @@
       THINKING_HTML: THINKING_HTML,
       setChatFocus: setChatFocus,
       toggleChatFocus: toggleChatFocus,
+      setAiTab: setAiTab,
+      activeTabId: activeTabId,
+      activeOutputKey: activeOutputKey,
+      getOutput: getOutput,
+      setOutput: setOutput,
+      clearAllOutputs: clearAllOutputs,
+      AI_TABS: AI_TABS,
+      AI_TAB_IDS: AI_TAB_IDS,
+      OUTPUT_KEYS: OUTPUT_KEYS,
+      OUTPUT_TAB: OUTPUT_TAB,
+      TAB_OUTPUT: TAB_OUTPUT,
+      OUTPUT_PLACEHOLDER: OUTPUT_PLACEHOLDER,
       LLM_TIMEOUT_MS: LLM_TIMEOUT_MS,
       PROBE_TIMEOUT_MS: PROBE_TIMEOUT_MS,
       ANTHROPIC_VERSION: ANTHROPIC_VERSION,
