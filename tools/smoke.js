@@ -2425,6 +2425,183 @@ async function runTests() {
     return 'cryptoSel opciones: ' + values.join(',');
   });
 
+  /* ============================================================
+   * 5.20 Parseo fraccionario de cartera y chat IA (SPEC §31–§32)
+   * ============================================================ */
+  await test('portfolio calc: toNum acepta formatos es/en y fracciones', function () {
+    const calc = IV('Portfolio').calc;
+    assert(typeof calc.toNum === 'function', 'Portfolio.calc.toNum no existe');
+    const cases = [
+      ['49.000', 49000], ['49,000', 49000],
+      ['1.234,56', 1234.56], ['1,234.56', 1234.56],
+      ['.00005', 0.00005], ['0,00005', 0.00005],
+      ['0.001', 0.001], ['0,001', 0.001],
+      ['49000.5', 49000.5], ['0', 0], ['0,5', 0.5], ['-49.000', -49000]
+    ];
+    cases.forEach(function (pair) {
+      const got = calc.toNum(pair[0]);
+      assertFinite(got, 'toNum("' + pair[0] + '")');
+      const expected = pair[1];
+      assert(Math.abs(got - expected) <= Math.max(Math.abs(expected) * 1e-12, 1e-12),
+        'toNum("' + pair[0] + '") = ' + got + ' (esperado ' + expected + ')');
+    });
+    ['', '   ', 'abc', '1,2,3', '1.2.3', '--1'].forEach(function (bad) {
+      assert(isNaN(calc.toNum(bad)), 'toNum("' + bad + '") debería ser NaN (' + calc.toNum(bad) + ')');
+    });
+    assert(isNaN(calc.toNum(NaN)), 'toNum(NaN) debería ser NaN');
+    assert(isNaN(calc.toNum(Infinity)), 'toNum(Infinity) debería ser NaN');
+    assert(isNaN(calc.toNum(null)), 'toNum(null) debería ser NaN');
+    assert(calc.toNum(12.5) === 12.5, 'toNum(numérico) debe devolver el número tal cual');
+    return '12 formatos válidos y 9 inválidos verificados';
+  });
+
+  await test('portfolio calc: fracción qty 0.00005 @ 49000 y precio 42000', function () {
+    const calc = IV('Portfolio').calc;
+    const pos = { id: 'frac', symbolId: 'BTCUSDT', qty: 0.00005, avgPrice: 49000 };
+    const row = calc.positionMetrics(pos, { price: 42000 });
+    assertFinite(row.value, 'value');
+    assert(Math.abs(row.value - 2.1) < 1e-9, 'value != 2.1 (' + row.value + ')');
+    assert(Math.abs(row.invested - 2.45) < 1e-9, 'invested != 2.45 (' + row.invested + ')');
+    assert(Math.abs(row.pnl - (-0.35)) < 1e-9, 'pnl != -0.35 (' + row.pnl + ')');
+    assert(row.pnl < 0, 'pnl debería ser negativo con precio 42000 < 49000 (' + row.pnl + ')');
+    const expectedPct = ((42000 - 49000) / 49000) * 100;
+    assert(Math.abs(row.pnlPct - expectedPct) < 1e-9, 'pnlPct != ' + expectedPct + ' (' + row.pnlPct + ')');
+    assert(row.pnlPct < 0, 'pnlPct debería ser negativo (' + row.pnlPct + ')');
+    const tot = calc.totals([pos], { BTCUSDT: { price: 42000 } });
+    assert(Math.abs(tot.marketValue - 2.1) < 1e-9 && Math.abs(tot.invested - 2.45) < 1e-9,
+      'totales fraccionarios incorrectos (' + tot.marketValue + '/' + tot.invested + ')');
+    assert(Math.abs(tot.pnl - (-0.35)) < 1e-9, 'total pnl != -0.35 (' + tot.pnl + ')');
+    const sanitized = calc.sanitizePosition({
+      id: 'frac2', symbolId: 'BTCUSDT', qty: '0,00005', avgPrice: '49.000', showEntryRay: true
+    });
+    assert(sanitized, 'sanitizePosition con fracción/localizado devolvió null');
+    assert(Math.abs(sanitized.qty - 0.00005) < 1e-12, 'qty sanitizada != 0.00005 (' + sanitized.qty + ')');
+    assert(Math.abs(sanitized.avgPrice - 49000) < 1e-9, 'avgPrice sanitizado != 49000 (' + sanitized.avgPrice + ')');
+    const lines = calc.buildEntryLines([sanitized], { BTCUSDT: { price: 42000 } }, 'BTCUSDT');
+    assertArray(lines, 'buildEntryLines()');
+    assert(lines.length === 1, 'buildEntryLines() devolvió ' + lines.length + ' líneas');
+    assert(lines[0].price === 49000, 'entryLine.price != 49000 (' + describe(lines[0].price) + ')');
+    assert(Math.abs(lines[0].qty - 0.00005) < 1e-12, 'entryLine.qty != 0.00005 (' + lines[0].qty + ')');
+    assert(typeof lines[0].label === 'string' && /0[.,]00005/.test(lines[0].label),
+      'la etiqueta no contiene la cantidad fraccionaria: ' + lines[0].label);
+    const label = calc.entryLabel(sanitized);
+    assert(/0[.,]00005/.test(label), 'entryLabel no incluye la cantidad: ' + label);
+    return 'pnl=' + row.pnl + ' · pnlPct=' + round(row.pnlPct) + ' % · entryLine.price=' + lines[0].price +
+      ' · label="' + label + '"';
+  });
+
+  await test('ui: formulario de posición con pista de formato y aviso no bloqueante', async function () {
+    const App = win.IV.App;
+    const P = IV('Portfolio');
+    if (typeof App.openTab === 'function') App.openTab('portfolio');
+    if (typeof P.refresh === 'function') {
+      await withTimeout(Promise.resolve(P.refresh()), 5000, 'Portfolio.refresh timeout');
+    }
+    await delay(250); // deja llegar una cotización demo para el aviso de precio
+    const pane = doc.getElementById('tab-portfolio');
+    assert(pane, '#tab-portfolio no existe');
+    let addBtn = null;
+    pane.querySelectorAll('button').forEach(function (b) {
+      const t = (b.textContent || '').replace(/\s+/g, ' ');
+      if (!addBtn && /a(ñ|n)adir|posici[oó]n/i.test(t)) addBtn = b;
+    });
+    assert(addBtn, 'no se encontró el botón de añadir posición en la cartera');
+    addBtn.click();
+    await delay(30);
+    const modal = doc.querySelector('#modalRoot .modal');
+    assert(modal, 'el formulario de posición no se abrió');
+    const body = modal.querySelector('.pf-form') || modal;
+    const hintText = body.textContent || '';
+    assert(/formato/i.test(hintText), 'falta la pista de formato («Formato: …»)');
+    assert(/49\.000 o 49000/i.test(hintText), 'la pista no incluye «49.000 o 49000»');
+    assert(/0,00005 o \.00005/i.test(hintText), 'la pista no incluye «0,00005 o .00005»');
+    const gridFields = body.querySelectorAll('.pf-form-grid .field');
+    assert(gridFields.length >= 2, 'no se encontraron los campos cantidad/precio medio');
+    const qtyInput = gridFields[0].querySelector('input');
+    const avgInput = gridFields[1].querySelector('input');
+    assert(qtyInput && avgInput, 'faltan los inputs de cantidad o precio medio');
+    qtyInput.value = '0.00005';
+    avgInput.value = '49';
+    avgInput.dispatchEvent(new globalThis.Event('input', { bubbles: true }));
+    await delay(30);
+    const warn = modal.querySelector('.pf-avg-warn');
+    assert(warn, 'no existe el aviso de precio sospechoso (.pf-avg-warn)');
+    assert(!warn.classList.contains('hidden'), 'el aviso de precio sospechoso no se mostró');
+    assert(/demasiado bajo|49\.000|formato/i.test(warn.textContent || ''),
+      'texto del aviso inesperado: ' + warn.textContent);
+    assert(!avgInput.classList.contains('pf-invalid'),
+      'el aviso de precio marcó el campo como inválido (sería bloqueante)');
+    let saveBtn = null;
+    modal.querySelectorAll('.modal-foot button').forEach(function (b) {
+      if (!saveBtn && /a(ñ|n)adir|guardar/i.test(b.textContent || '')) saveBtn = b;
+    });
+    assert(saveBtn, 'no se encontró el botón de guardar del formulario');
+    assert(!saveBtn.disabled && !saveBtn.hasAttribute('disabled'),
+      'el aviso de precio bloqueó el botón de guardar');
+    const before = P.positions().length;
+    saveBtn.click();
+    await delay(60);
+    assert(P.positions().length === before + 1, 'el aviso bloqueó el guardado de la posición');
+    try {
+      win.IV.util.storage.set('portfolio.v1', { cash: 0, currency: 'USD', positions: [] });
+      await withTimeout(Promise.resolve(P.refresh()), 5000, 'Portfolio.refresh cleanup timeout');
+    } catch (_) { /* limpieza best-effort */ }
+    if (typeof App.openTab === 'function') App.openTab('ai');
+    return 'pista «49.000 o 49000 · 0,00005 o .00005» + aviso no bloqueante';
+  });
+
+  await test('ui: chat IA ampliable, prompt natural/anti-JSON y 4 sugerencias', async function () {
+    // Cierra cualquier modal pendiente del test anterior y espera a que el
+    // overlay desaparezca (ai.js ignora Esc mientras hay un modal abierto).
+    const pendingOverlay = doc.querySelector('.modal-overlay');
+    if (pendingOverlay) {
+      const closeX = pendingOverlay.querySelector('.modal-x');
+      if (closeX) closeX.click();
+    }
+    await delay(250);
+    const AI = IV('AI');
+    const App = win.IV.App;
+    if (typeof App.openTab === 'function') App.openTab('ai');
+    const btn = doc.getElementById('aiChatExpand');
+    assert(btn, '#aiChatExpand no existe (SPEC §32)');
+    const root = (btn.closest && btn.closest('.ai-root')) || doc.querySelector('.ai-root');
+    assert(root, 'no se encontró el contenedor .ai-root');
+    assert(root.classList.contains('ai-root'), 'el contenedor no tiene la clase ai-root');
+    assert(!root.classList.contains('ai-chat-focus'), 'ai-chat-focus está activo por defecto');
+    btn.click();
+    assert(root.classList.contains('ai-chat-focus'), 'el clic en #aiChatExpand no activó ai-chat-focus');
+    assert(btn.getAttribute('aria-pressed') === 'true',
+      'aria-pressed != "true" tras ampliar (' + describe(btn.getAttribute('aria-pressed')) + ')');
+    btn.click();
+    assert(!root.classList.contains('ai-chat-focus'), 'el segundo clic no salió del modo ampliado');
+    assert(btn.getAttribute('aria-pressed') !== 'true', 'aria-pressed sigue "true" tras salir');
+    btn.click();
+    doc.dispatchEvent(new globalThis.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert(!root.classList.contains('ai-chat-focus'), 'Escape no salió del modo ampliado');
+    const internal = AI._internal || {};
+    assert(typeof internal.CHAT_SYSTEM_PROMPT === 'string', 'AI._internal.CHAT_SYSTEM_PROMPT no existe');
+    const prompt = internal.CHAT_SYSTEM_PROMPT;
+    assert(prompt.length > 100, 'CHAT_SYSTEM_PROMPT demasiado corto (' + prompt.length + ')');
+    assert(/espa(ñ|n)ol/i.test(prompt), 'CHAT_SYSTEM_PROMPT no indica español');
+    assert(/natural|conversaci[oó]n|cercan|clara/i.test(prompt),
+      'CHAT_SYSTEM_PROMPT sin instrucciones de naturalidad');
+    assert(/json/i.test(prompt), 'CHAT_SYSTEM_PROMPT no menciona JSON (anti-JSON)');
+    assert(/(no|evita|sin|nunca)/i.test(prompt), 'CHAT_SYSTEM_PROMPT no incluye una prohibición (anti-JSON)');
+    const chips = doc.querySelectorAll('.ai-suggest .ai-chip');
+    assert(chips.length >= 4, 'se esperaban ≥4 sugerencias, hay ' + chips.length);
+    const texts = [];
+    chips.forEach(function (c, i) {
+      const t = (c.textContent || '').trim();
+      assert(t.length > 0, 'chip de sugerencia vacío en posición ' + i);
+      texts.push(t);
+    });
+    let threw = null;
+    try { chips[0].click(); } catch (e) { threw = e; }
+    assert(!threw, 'pulsar una sugerencia lanzó: ' + (threw && threw.message));
+    return 'ai-chat-focus + aria-pressed + Esc · prompt natural/anti-JSON · ' + chips.length +
+      ' chips ("' + texts.slice(0, 2).join('" | "') + '"…)';
+  });
+
   /* ---------- 5.14 Estado final ---------- */
   await delay(100);
   await test('final: sin excepciones/rechazos no capturados durante el smoke', function () {

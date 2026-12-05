@@ -142,6 +142,24 @@ $seed = @'
       st.settings.ai.model = 'openai';
       st.tab = 'settings';
       U.storage.set(KEY, st);
+    } else if (sc === 'fractional') {
+      st.settings.viewMode = 'desktop';
+      st.tab = 'portfolio';
+      U.storage.set(KEY, st);
+      U.storage.set('portfolio.v1', {
+        cash: 200,
+        currency: 'USD',
+        positions: [
+          { id: 'frac_btc', symbolId: 'BTCUSDT', qty: 0.00005, avgPrice: 49000, openedAt: Date.now() - 86400000 * 3, note: 'Compra fraccionaria', showEntryRay: true },
+          { id: 'frac_eth', symbolId: 'ETHUSDT', qty: 0.5, avgPrice: 3500, openedAt: Date.now() - 86400000 * 10, note: '', showEntryRay: false }
+        ]
+      });
+    } else if (sc === 'ai-chat') {
+      st.settings.viewMode = 'desktop';
+      st.tab = 'ai';
+      st.settings.ai = st.settings.ai || {};
+      st.settings.ai.provider = 'none';
+      U.storage.set(KEY, st);
     } else if (sc === 'notes') {
       st.tab = 'notes';
       U.storage.set(KEY, st);
@@ -424,6 +442,29 @@ $scenario = @'
           if ((t3[k3].textContent || '').indexOf('Inteligencia') >= 0) { t3[k3].scrollIntoView({ block: 'start' }); break; }
         }
         await sleep(800);
+      } else if (sc === 'fractional') {
+        await waitFor(function () { return chart && chart.geometry && chart.geometry().candles > 100; }, 24000);
+        await waitFor(function () {
+          var D = IV.Drawings;
+          var ds = D && D.getDrawings ? D.getDrawings() : [];
+          return ds.some(function (d) { return d.source === 'position'; });
+        }, 10000);
+        IV.App.openTab('portfolio');
+        await sleep(1200);
+        forcePaint();
+        await sleep(500);
+        forcePaint();
+      } else if (sc === 'ai-chat') {
+        IV.App.openTab('ai');
+        await waitFor(function () { return document.querySelector('.ai-chip'); }, 8000);
+        await sleep(600);
+        var chip = document.querySelector('.ai-chip');
+        if (chip) chip.click();
+        await waitFor(function () { return document.querySelectorAll('.ai-msg-bot').length >= 2; }, 8000);
+        await sleep(800);
+        var exp = document.querySelector('#aiChatExpand');
+        if (exp) exp.click();
+        await sleep(800);
       } else if (sc === 'profiles') {
         IV.App.openProfiles();
         await sleep(700);
@@ -528,7 +569,9 @@ $all = @(
   @{ name = 'entry-touch'; hash = 'entry-touch'; w = 1600; h = 900; budget = 28000 },
   @{ name = 'coinbase'; hash = 'coinbase'; w = 1600; h = 900; budget = 26000 },
   @{ name = 'ai-model-browser'; hash = 'ai-model-browser'; w = 1600; h = 900; budget = 30000 },
-  @{ name = 'ai-free'; hash = 'ai-free'; w = 1600; h = 900; budget = 20000 }
+  @{ name = 'ai-free'; hash = 'ai-free'; w = 1600; h = 900; budget = 20000 },
+  @{ name = 'fractional'; hash = 'fractional'; w = 1600; h = 900; budget = 26000 },
+  @{ name = 'ai-chat'; hash = 'ai-chat'; w = 1600; h = 900; budget = 18000 }
 )
 
 if ($Only) {
