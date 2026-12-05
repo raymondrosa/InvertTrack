@@ -269,8 +269,18 @@ function makeDom() {
       return found;
     },
     querySelector: function () { return null; },
-    addEventListener: function () {},
-    removeEventListener: function () {}
+    listeners: Object.create(null),
+    addEventListener: function (type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+    removeEventListener: function (type, fn) {
+      const arr = this.listeners[type] || [];
+      const i = arr.indexOf(fn);
+      if (i >= 0) arr.splice(i, 1);
+    },
+    dispatch: function (type, event) {
+      (this.listeners[type] || []).slice().forEach(function (fn) { fn(event); });
+    }
   };
   return { document, El };
 }
@@ -1411,6 +1421,128 @@ function findButton(node, label) {
     assert.strictEqual(I.isFreeLimitMessage('La cuenta no tiene saldo (HTTP 402).'), false);
     const generic = I.llmErrorMarkdown({ ivKind: 'http', status: 402, message: 'La cuenta del proveedor no tiene saldo o crédito (HTTP 402).' });
     assert.ok(/saldo|facturación|gratuita/i.test(generic), generic);
+  });
+
+  await test('CHAT_SYSTEM_PROMPT: natural, directo y anti-JSON', function () {
+    const prompt = I.CHAT_SYSTEM_PROMPT;
+    assert.strictEqual(typeof prompt, 'string');
+    assert.ok(prompt.length > 300, 'prompt demasiado corto');
+    assert.ok(/español/i.test(prompt));
+    assert.ok(/natural/i.test(prompt));
+    assert.ok(/cercano/i.test(prompt));
+    assert.ok(/frases cortas/i.test(prompt));
+    assert.ok(/jerga/i.test(prompt));
+    assert.ok(/no vuelques el json/i.test(prompt), 'debe prohibir volcar el JSON');
+    assert.ok(/tablas/i.test(prompt), 'debe prohibir tablas salvo petición');
+    assert.ok(/pocas cifras/i.test(prompt));
+    assert.ok(/si faltan datos/i.test(prompt));
+    assert.ok(/educativo/i.test(prompt));
+    assert.ok(/asesoría financiera/i.test(prompt));
+    assert.notStrictEqual(prompt, I.SYSTEM_PROMPT, 'el chat no debe usar el prompt de informes');
+    assert.ok(/markdown/i.test(I.SYSTEM_PROMPT), 'SYSTEM_PROMPT (informes) se mantiene');
+    assert.ok(I.THINKING_HTML.indexOf('ai-thinking') >= 0, 'Pensando animado');
+  });
+
+  await test('chat: #aiChatExpand alterna ai-chat-focus y Esc restaura', function () {
+    const dom = makeDom();
+    global.document = dom.document;
+    try {
+      const host = dom.document.createElement('div');
+      const settings = { ai: { provider: 'none' } };
+      const ctx = {
+        getSymbol: function () { return BTC_SPEC; },
+        getSymbolId: function () { return 'BTCUSDT'; },
+        getInterval: function () { return '1h'; },
+        getCandles: function () { return makeCandles(80, 1700000000, 90000); },
+        getSettings: function () { return settings; },
+        toast: function () {}, openTab: function () {},
+        bus: { on: function () { return function () {}; }, emit: function () {} },
+        util: U
+      };
+      const api = AI.mount(host, ctx);
+      assert.ok(api, 'mount');
+      const btn = I.state.refs.btnExpand;
+      assert.ok(btn, 'refs.btnExpand');
+      assert.strictEqual(btn.attrs.id, 'aiChatExpand');
+      assert.strictEqual(btn.attrs['aria-pressed'], 'false');
+      assert.ok(/Ampliar/.test(textOf(btn)));
+      assert.ok(btn.title.indexOf('Ampliar') >= 0);
+
+      btn.click();
+      assert.ok(I.state.refs.root.classList.contains('ai-chat-focus'), 'clase ai-chat-focus activa');
+      assert.strictEqual(btn.attrs['aria-pressed'], 'true');
+      assert.ok(/Restaurar/.test(textOf(btn)));
+
+      btn.click();
+      assert.ok(!I.state.refs.root.classList.contains('ai-chat-focus'), 'segundo clic restaura');
+      assert.strictEqual(btn.attrs['aria-pressed'], 'false');
+
+      btn.click();
+      assert.ok(I.state.refs.root.classList.contains('ai-chat-focus'));
+      dom.document.dispatch('keydown', { key: 'Escape' });
+      assert.ok(!I.state.refs.root.classList.contains('ai-chat-focus'), 'Esc restaura');
+
+      const css = dom.document.getElementById('ai-css').textContent;
+      assert.ok(css.indexOf('flex:1 1 auto;min-height:140px;max-height:none') >= 0, 'chat log crece');
+      assert.ok(css.indexOf('font-size:13px;line-height:1.55') >= 0, 'burbujas 13px/1.55');
+      assert.ok(css.indexOf('.ai-root.ai-chat-focus .ai-cards') >= 0, 'CSS focus oculta tarjetas');
+      assert.ok(css.indexOf('.ai-root.ai-chat-focus .ai-output') >= 0, 'CSS focus oculta informe');
+      assert.ok(css.indexOf('@keyframes ai-think') >= 0, 'puntos animados');
+      const shell = textOf(I.state.refs.root);
+      assert.ok(shell.indexOf('¿Qué está pasando con BTC/USDT?') >= 0, 'sugerencia natural');
+      assert.ok(shell.indexOf('Explícamelo como si empezara') >= 0);
+      assert.ok(shell.indexOf('¿Qué riesgo ves?') >= 0);
+      assert.ok(shell.indexOf('Resumen en 3 frases') >= 0);
+      AI.destroy();
+    } finally {
+      delete global.document;
+    }
+  });
+
+  await test('sendChat usa CHAT_SYSTEM_PROMPT (no SYSTEM_PROMPT)', async function () {
+    const dom = makeDom();
+    const originalFetch = global.fetch;
+    const encoder = new TextEncoder();
+    const sse = 'data: {"choices":[{"delta":{"content":"Hola, todo tranquilo."}}]}\n\ndata: [DONE]\n\n';
+    let captured = null;
+    global.fetch = async function (url, init) {
+      captured = { url: url, init: init };
+      const stream = new ReadableStream({ start: function (c) { c.enqueue(encoder.encode(sse)); c.close(); } });
+      return new Response(stream, { status: 200 });
+    };
+    global.document = dom.document;
+    try {
+      const host = dom.document.createElement('div');
+      const settings = { ai: { provider: 'openai', apiKey: 'k', model: 'gpt-4o-mini' } };
+      const ctx = {
+        getSymbol: function () { return BTC_SPEC; },
+        getSymbolId: function () { return 'BTCUSDT'; },
+        getInterval: function () { return '1h'; },
+        getCandles: function () { return makeCandles(80, 1700000000, 90000); },
+        getSettings: function () { return settings; },
+        toast: function () {}, openTab: function () {},
+        bus: { on: function () { return function () {}; }, emit: function () {} },
+        util: U
+      };
+      const api = AI.mount(host, ctx);
+      await api.send('¿Qué está pasando?');
+      assert.ok(captured, 'debe llamar al proveedor');
+      const body = JSON.parse(captured.init.body);
+      assert.strictEqual(body.messages[0].role, 'system');
+      assert.strictEqual(body.messages[0].content, I.CHAT_SYSTEM_PROMPT, 'usa el prompt del chat');
+      assert.notStrictEqual(body.messages[0].content, I.SYSTEM_PROMPT);
+      assert.ok(/no vuelques el json/i.test(body.messages[0].content));
+      const last = body.messages[body.messages.length - 1];
+      assert.strictEqual(last.role, 'user');
+      assert.ok(last.content.indexOf('Pregunta del usuario: ¿Qué está pasando?') >= 0);
+      assert.strictEqual(I.state.chatHistory.length, 2, 'historial user+assistant');
+      assert.strictEqual(I.state.chatHistory[0].role, 'user');
+      assert.strictEqual(I.state.chatHistory[1].role, 'assistant');
+      AI.destroy();
+    } finally {
+      delete global.document;
+      global.fetch = originalFetch;
+    }
   });
 
   console.log('');

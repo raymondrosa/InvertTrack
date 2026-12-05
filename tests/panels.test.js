@@ -76,6 +76,103 @@ test('toNum acepta números, decimales con coma y rechaza basura', function () {
   assert.ok(Number.isNaN(pc.toNum(Infinity)));
 });
 
+test('toNum interpreta formatos es/en, miles y fracciones (SPEC §31)', function () {
+  const cases = [
+    ['49.000', 49000],
+    ['49,000', 49000],
+    ['1.234.567', 1234567],
+    ['1,234,567', 1234567],
+    ['1.234,56', 1234.56],
+    ['1,234.56', 1234.56],
+    ['49.000,00', 49000],
+    ['.00005', 0.00005],
+    ['0,00005', 0.00005],
+    ['0.00005', 0.00005],
+    ['0,001', 0.001],
+    ['0.001', 0.001],
+    ['49000.5', 49000.5],
+    ['1234,567', 1234.567],
+    ['-1.500', -1500],
+    ['+49.000', 49000],
+    ['1e-5', 0.00001],
+    ['0', 0],
+    ['000.123', 0.123],
+    ['1 234,56', 1234.56]
+  ];
+  cases.forEach(function (entry) {
+    assert.strictEqual(pc.toNum(entry[0]), entry[1], 'toNum(' + JSON.stringify(entry[0]) + ')');
+  });
+  [NaN, Infinity, 'Infinity', 'abc', '5%', '', '   ', null, undefined, {}, []].forEach(function (bad) {
+    assert.ok(Number.isNaN(pc.toNum(bad)), 'debe ser NaN: ' + String(bad));
+  });
+});
+
+test('P&L firmado con fracciones y entryLines a 49.000 (bug SPEC §31)', function () {
+  const qty = pc.toNum('.00005');
+  const avg = pc.toNum('49.000');
+  assert.strictEqual(qty, 0.00005);
+  assert.strictEqual(avg, 49000);
+  const position = {
+    id: 'btc-frac', symbolId: 'BTCUSDT', qty: qty, avgPrice: avg,
+    openedAt: 1773300000000, note: '', showEntryRay: true
+  };
+  const metrics = pc.positionMetrics(position, { price: 42000 });
+  assert.strictEqual(metrics.estimated, false);
+  assert.ok(near(metrics.invested, 2.45, 1e-9), 'invertido 2,45');
+  assert.ok(near(metrics.value, 2.1, 1e-9), 'valor 2,10');
+  assert.ok(near(metrics.pnl, -0.35, 1e-9), 'pnl -0,35: ' + metrics.pnl);
+  assert.ok(near(metrics.pnlPct, -14.2857142857, 1e-6), 'pnlPct ~ -14,2857: ' + metrics.pnlPct);
+  const lines = pc.buildEntryLines([position], { BTCUSDT: { price: 42000 } });
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].price, 49000, 'el rayo va a 49.000, no a 49');
+  assert.strictEqual(lines[0].t, 1773300000);
+  assert.strictEqual(lines[0].qty, 0.00005);
+  assert.ok(lines[0].label.indexOf('0,00005') >= 0, lines[0].label);
+  assert.ok(lines[0].label.indexOf('49.000,00') >= 0, lines[0].label);
+  assert.strictEqual(lines[0].color, '#ef5350');
+  const validated = pc.validatePosition({ symbolId: 'BTCUSDT', qty: '.00005', avgPrice: '49.000' });
+  assert.strictEqual(validated.ok, true);
+});
+
+test('stocks y precios enteros no tienen regresión con el nuevo toNum', function () {
+  assert.strictEqual(pc.toNum('214.00'), 214);
+  assert.strictEqual(pc.toNum('214,00'), 214);
+  assert.strictEqual(pc.toNum('1,234.56'), 1234.56);
+  const metrics = pc.positionMetrics({
+    id: 'aapl', symbolId: 'AAPL', qty: pc.toNum('12'),
+    avgPrice: pc.toNum('214.00'), openedAt: Date.now()
+  }, { price: 220 });
+  assert.ok(near(metrics.invested, 2568, 1e-9));
+  assert.ok(near(metrics.pnl, 72, 1e-9));
+  assert.ok(near(metrics.pnlPct, (6 / 214) * 100, 1e-9));
+});
+
+test('cash e import no se rompen con el nuevo toNum', function () {
+  assert.strictEqual(pc.sanitizeData({ cash: '1.234,56', positions: [] }).cash, 1234.56);
+  assert.strictEqual(pc.sanitizeData({ cash: '49.000', positions: [] }).cash, 49000);
+  assert.strictEqual(pc.sanitizeData({ cash: '-500', positions: [] }).cash, 0);
+  const imported = pc.parseImport([
+    { symbolId: 'BTCUSDT', qty: '.00005', avgPrice: '49.000', showEntryRay: true }
+  ]);
+  assert.strictEqual(imported.ok, true);
+  assert.strictEqual(imported.data.positions[0].qty, 0.00005);
+  assert.strictEqual(imported.data.positions[0].avgPrice, 49000);
+});
+
+test('priceScaleWarning avisa en cripto con precio medio sospechosamente bajo', function () {
+  const warning = pc.priceScaleWarning(49, 97000, 'crypto');
+  assert.ok(typeof warning === 'string' && warning, 'debe avisar con 49 frente a 97.000');
+  assert.ok(/precio medio/i.test(warning), warning);
+  assert.ok(/49\.000|49,000|49000/.test(warning), 'sugiere el valor con miles: ' + warning);
+  assert.ok(pc.priceScaleWarning(0.00005, 49000, 'crypto'), 'avisa con fracción diminuta');
+  assert.strictEqual(pc.priceScaleWarning(49000, 97000, 'crypto'), null);
+  assert.strictEqual(pc.priceScaleWarning(49, 97000, 'stock'), null, 'solo cripto');
+  assert.strictEqual(pc.priceScaleWarning(49, null, 'crypto'), null);
+  assert.strictEqual(pc.priceScaleWarning(49, 0, 'crypto'), null);
+  assert.strictEqual(pc.priceScaleWarning(NaN, 97000, 'crypto'), null);
+  assert.strictEqual(pc.priceScaleWarning(-5, 97000, 'crypto'), null);
+});
+
 /* ============================================================
  * 3. P&L por posición
  * ============================================================ */
