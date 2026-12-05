@@ -833,10 +833,10 @@ function findButton(node, label) {
   await test('IV.AI.PROVIDERS: catálogo ordenado de gratis/local a pago', function () {
     const P = AI.PROVIDERS;
     assert.ok(Array.isArray(P));
-    assert.ok(P.length >= 13, 'entradas: ' + P.length);
+    assert.ok(P.length >= 14, 'entradas: ' + P.length);
     const ids = P.map(function (x) { return x.id; });
     assert.strictEqual(new Set(ids).size, ids.length, 'ids duplicados');
-    ['none', 'ollama', 'openrouter', 'groq', 'gemini', 'github', 'mistral', 'cerebras', 'deepseek', 'openai', 'xai', 'anthropic', 'custom'].forEach(function (id) {
+    ['none', 'pollinations', 'ollama', 'openrouter', 'groq', 'gemini', 'github', 'mistral', 'cerebras', 'deepseek', 'openai', 'xai', 'anthropic', 'custom'].forEach(function (id) {
       assert.ok(ids.indexOf(id) >= 0, 'falta ' + id);
     });
     const tiers = { local: 0, free: 1, cheap: 2, paid: 3, custom: 4 };
@@ -845,7 +845,7 @@ function findButton(node, label) {
     P.forEach(function (item) {
       assert.strictEqual(typeof item.id, 'string');
       assert.ok(item.label && typeof item.label === 'string', 'label en ' + item.id);
-      assert.ok(['openai', 'gemini', 'anthropic', 'local'].indexOf(item.kind) >= 0, 'kind en ' + item.id);
+      assert.ok(['openai', 'gemini', 'anthropic', 'pollinations', 'local'].indexOf(item.kind) >= 0, 'kind en ' + item.id);
       assert.ok(Object.prototype.hasOwnProperty.call(tiers, item.tier), 'tier en ' + item.id);
       assert.strictEqual(typeof item.rank, 'number');
       assert.strictEqual(typeof item.baseUrl, 'string');
@@ -864,14 +864,23 @@ function findButton(node, label) {
     const byId = {};
     P.forEach(function (item) { byId[item.id] = item; });
     assert.strictEqual(byId.none.tier, 'local');
+    assert.strictEqual(P[1].id, 'pollinations', 'Pollinations es la primera opción gratuita');
+    assert.strictEqual(byId.pollinations.kind, 'pollinations');
+    assert.strictEqual(byId.pollinations.tier, 'free');
+    assert.strictEqual(byId.pollinations.noKey, true);
+    assert.ok(byId.pollinations.baseUrl.indexOf('text.pollinations.ai/openai') >= 0);
+    assert.strictEqual(byId.pollinations.model, 'openai');
+    assert.ok(byId.pollinations.models.length > 0);
+    assert.ok(/45 s/.test(byId.pollinations.priceLabel), 'priceLabel indica el límite de 45 s: ' + byId.pollinations.priceLabel);
     assert.strictEqual(byId.ollama.tier, 'free');
     assert.strictEqual(byId.ollama.noKey, true);
     assert.ok(byId.ollama.baseUrl.indexOf('localhost:11434') >= 0);
     assert.ok(/OLLAMA_ORIGINS/.test(byId.ollama.corsHint));
     assert.ok(byId.openrouter.baseUrl.indexOf('openrouter.ai/api/v1') >= 0);
     assert.ok(byId.openrouter.models.some(function (m) { return /:free$/.test(m); }), 'modelos :free de OpenRouter');
-    assert.ok(byId.openrouter.models.indexOf('meta-llama/llama-3.3-70b-instruct:free') >= 0);
-    assert.ok(byId.openrouter.models.indexOf('google/gemini-2.0-flash-exp:free') >= 0);
+    assert.ok(byId.openrouter.model.indexOf(':free') >= 0, 'modelo por defecto gratis: ' + byId.openrouter.model);
+    assert.ok(byId.openrouter.models.indexOf('baidu/ernie-5.5-flash-preview:free') >= 0);
+    assert.ok(byId.openrouter.models.indexOf('liquid/lfm-3-1.7b:free') >= 0);
     assert.ok(byId.groq.baseUrl.indexOf('api.groq.com/openai/v1') >= 0);
     assert.strictEqual(byId.groq.model, 'llama-3.3-70b-versatile');
     assert.strictEqual(byId.gemini.kind, 'gemini');
@@ -1100,6 +1109,7 @@ function findButton(node, label) {
       const shell = textOf(host.children[0]);
       assert.ok(/Empieza gratis/.test(shell));
       assert.ok(shell.indexOf('OpenRouter') >= 0 && shell.indexOf('Gemini') >= 0 && shell.indexOf('Groq') >= 0);
+      assert.ok(shell.indexOf('Pollinations') >= 0, 'recomendación incluye Pollinations');
       assert.ok(shell.indexOf('Ver opciones') >= 0);
 
       settings.ai = { provider: 'openai', apiKey: 'k', model: 'gpt-4o-mini' };
@@ -1117,6 +1127,290 @@ function findButton(node, label) {
     } finally {
       delete global.document;
     }
+  });
+
+  await test('Pollinations: gratis sin clave, transporte NO streaming y probe', async function () {
+    assert.strictEqual(AI.providerMeta('pollinations').noKey, true);
+    assert.strictEqual(AI.providerMeta('pollinations').model, 'openai');
+    assert.strictEqual(I.pollinationsUrl('https://text.pollinations.ai/openai'), 'https://text.pollinations.ai/openai');
+    assert.strictEqual(I.pollinationsUrl('https://text.pollinations.ai'), 'https://text.pollinations.ai/openai');
+    assert.strictEqual(I.pollinationsUrl(''), 'https://text.pollinations.ai/openai');
+
+    let captured = null;
+    const deltas = [];
+    const out = await I.requestLLM({
+      config: { provider: 'pollinations' },
+      messages: [{ role: 'user', content: 'Analiza BTC' }],
+      system: 'Sistema',
+      fetchImpl: async function (url, init) {
+        captured = { url: url, init: init };
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'Hola desde Pollinations' } }] }), { status: 200 });
+      },
+      onDelta: function (piece) { deltas.push(piece); }
+    });
+    assert.strictEqual(out.text, 'Hola desde Pollinations');
+    assert.deepStrictEqual(deltas, ['Hola desde Pollinations'], 'emite un único delta');
+    assert.strictEqual(out.provider, 'pollinations');
+    assert.strictEqual(out.model, 'openai');
+    assert.strictEqual(captured.url, 'https://text.pollinations.ai/openai');
+    assert.strictEqual(captured.init.method, 'POST');
+    assert.strictEqual(captured.init.headers.Authorization, undefined);
+    const body = JSON.parse(captured.init.body);
+    assert.strictEqual(body.stream, false);
+    assert.strictEqual(body.model, 'openai');
+    assert.strictEqual(body.messages[0].role, 'system');
+    assert.strictEqual(body.messages[0].content, 'Sistema');
+
+    let httpErr = null;
+    try {
+      await I.requestLLM({
+        config: { provider: 'pollinations' },
+        messages: [{ role: 'user', content: 'x' }],
+        fetchImpl: async function () { return new Response('fail', { status: 500 }); }
+      });
+    } catch (e) { httpErr = e; }
+    assert.ok(httpErr && httpErr.ivKind === 'http', 'HTTP 500 debe rechazar');
+    assert.strictEqual(httpErr.status, 500);
+
+    let emptyErr = null;
+    try {
+      await I.requestLLM({
+        config: { provider: 'pollinations' },
+        messages: [{ role: 'user', content: 'x' }],
+        fetchImpl: async function () { return new Response(JSON.stringify({ choices: [] }), { status: 200 }); }
+      });
+    } catch (e) { emptyErr = e; }
+    assert.ok(emptyErr && /vac[ií]a/i.test(emptyErr.message), 'respuesta vacía con mensaje claro');
+
+    let probeSeen = null;
+    const probe = await AI.probeProvider('pollinations', null, {
+      fetchImpl: async function (url, init) {
+        probeSeen = { url: url, init: init };
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }), { status: 200 });
+      }
+    });
+    assert.strictEqual(probe.ok, true);
+    assert.strictEqual(probe.provider, 'pollinations');
+    assert.strictEqual(probeSeen.url, 'https://text.pollinations.ai/openai');
+    assert.strictEqual(JSON.parse(probeSeen.init.body).stream, false);
+    assert.ok(/Conexión correcta/.test(probe.message));
+
+    const limited = await AI.probeProvider('pollinations', null, {
+      fetchImpl: async function () {
+        return new Response(JSON.stringify({ code: 'FREE_LIMIT', message: 'Free limit reached: 1 reply every 45 seconds per IP.' }), { status: 402 });
+      }
+    });
+    assert.strictEqual(limited.ok, false);
+    assert.strictEqual(limited.status, 402);
+    assert.ok(/45 s/i.test(limited.message), limited.message);
+    assert.ok(/Pollinations/.test(limited.message), limited.message);
+  });
+
+  await test('normalizadores de modelos: OpenRouter (gratis/precio/orden/filtro) y Pollinations', function () {
+    const payload = {
+      data: [
+        { id: 'paid/expensive', name: 'Caro', context_length: 1000, architecture: { modality: 'text->text' }, pricing: { prompt: '0.00001', completion: '0.00002' } },
+        { id: 'free/one:free', name: 'Gratis A', context_length: 2000, architecture: { modality: 'text->text' }, pricing: { prompt: '0', completion: '0' } },
+        { id: 'paid/cheap', name: 'Barato', context_length: 500, architecture: { modality: 'text->text' }, pricing: { prompt: '0.0000005', completion: '0.0000015' } },
+        { id: 'image/gen', name: 'Imagen', architecture: { modality: 'text->image', output_modalities: ['image'] }, pricing: { prompt: '0', completion: '0' } },
+        { id: 'noprice/free:free', name: 'Sin precio', architecture: { modality: 'text->text' } },
+        { id: 'openai/text-embedding-3-small', name: 'Embedding', pricing: { prompt: '0.00000002', completion: '0' } }
+      ]
+    };
+    const models = I.normalizeOpenRouterModels(payload);
+    assert.ok(models.length >= 4, 'modelos: ' + models.length);
+    assert.ok(!models.some(function (m) { return m.id === 'image/gen'; }), 'filtra modelos que no devuelven texto');
+    assert.ok(!models.some(function (m) { return m.id === 'openai/text-embedding-3-small'; }), 'filtra embeddings por id');
+    assert.strictEqual(models[0].id, 'free/one:free');
+    assert.strictEqual(models[0].free, true);
+    assert.strictEqual(models[0].pricePer1M, 0);
+    assert.strictEqual(models[0].provider, 'free');
+    assert.strictEqual(models[0].context, 2000);
+    const cheap = models.filter(function (m) { return m.id === 'paid/cheap'; })[0];
+    assert.ok(cheap && cheap.free === false);
+    assert.ok(Math.abs(cheap.pricePer1M - 2) < 1e-9, 'pricePer1M=' + cheap.pricePer1M);
+    assert.ok(Math.abs(cheap.promptPrice - 0.0000005) < 1e-15);
+    assert.strictEqual(models[models.length - 1].id, 'paid/expensive', 'los más caros al final');
+    assert.ok(models.some(function (m) { return m.id === 'noprice/free:free' && m.free === true && m.pricePer1M === null; }));
+
+    const poll = I.normalizePollinationsModels([
+      { name: 'openai-fast', description: 'GPT', context_length: 1000, output_modalities: ['text'], aliases: ['openai'] },
+      { name: 'flux', output_modalities: ['image'] }
+    ]);
+    assert.ok(poll.some(function (m) { return m.id === 'openai-fast' && m.free && m.pricePer1M === 0; }));
+    assert.ok(poll.some(function (m) { return m.id === 'openai'; }), 'incluye el alias openai');
+    assert.ok(!poll.some(function (m) { return m.id === 'flux'; }), 'excluye modelos de imagen');
+
+    const gem = I.normalizeGeminiModels({
+      models: [
+        { name: 'models/gemini-2.0-flash', displayName: 'Gemini Flash', supportedGenerationMethods: ['generateContent'], inputTokenLimit: 1000 },
+        { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] }
+      ]
+    });
+    assert.strictEqual(gem.length, 1);
+    assert.strictEqual(gem[0].id, 'gemini-2.0-flash');
+    assert.strictEqual(gem[0].provider, 'gemini');
+
+    const gen = I.normalizeGenericModels({ data: [{ id: 'gpt-4o-mini' }, { id: 'text-embedding-3-small' }] }, 'openai');
+    assert.strictEqual(gen.length, 1);
+    assert.strictEqual(gen[0].id, 'gpt-4o-mini');
+    assert.strictEqual(gen[0].pricePer1M, null);
+  });
+
+  await test('listModels: catálogo público, caché 10 min, force y errores claros', async function () {
+    I.clearModelCache();
+    const openrouterPayload = {
+      data: [
+        { id: 'free/a:free', name: 'A', context_length: 1000, architecture: { modality: 'text->text' }, pricing: { prompt: '0', completion: '0' } },
+        { id: 'paid/b', name: 'B', context_length: 1000, architecture: { modality: 'text->text' }, pricing: { prompt: '0.000001', completion: '0.000002' } }
+      ]
+    };
+    let calls = 0;
+    const fake = async function (url, init) {
+      calls++;
+      assert.strictEqual(init.method, 'GET');
+      assert.strictEqual(url, 'https://openrouter.ai/api/v1/models');
+      return new Response(JSON.stringify(openrouterPayload), { status: 200 });
+    };
+    const first = await AI.listModels('openrouter', { provider: 'openrouter' }, { fetchImpl: fake });
+    assert.strictEqual(first.ok, true);
+    assert.strictEqual(first.cached, false);
+    assert.strictEqual(first.source, 'openrouter');
+    assert.strictEqual(first.models.length, 2);
+    assert.strictEqual(first.models[0].free, true);
+    assert.ok(typeof first.note === 'string' && first.note.length > 10);
+    const second = await AI.listModels('openrouter', { provider: 'openrouter' }, { fetchImpl: fake });
+    assert.strictEqual(second.ok, true);
+    assert.strictEqual(second.cached, true, 'la segunda consulta sale de caché');
+    assert.strictEqual(calls, 1);
+    await AI.listModels('openrouter', { provider: 'openrouter' }, { fetchImpl: fake, force: true });
+    assert.strictEqual(calls, 2, 'force ignora la caché');
+
+    I.clearModelCache();
+    const noKey = await AI.listModels('groq', { provider: 'groq' }, { fetchImpl: async function () { throw new Error('no debería llamarse'); } });
+    assert.strictEqual(noKey.ok, false);
+    assert.ok(/clave de API/.test(noKey.error), noKey.error);
+
+    const httpErr = await AI.listModels('openrouter', { provider: 'openrouter' }, { fetchImpl: async function () { return new Response('boom', { status: 500 }); }, force: true });
+    assert.strictEqual(httpErr.ok, false);
+    assert.ok(/HTTP 500/.test(httpErr.error), httpErr.error);
+
+    const netErr = await AI.listModels('openrouter', { provider: 'openrouter' }, { fetchImpl: async function () { throw new TypeError('Failed to fetch'); }, force: true });
+    assert.strictEqual(netErr.ok, false);
+    assert.ok(/CORS|red/i.test(netErr.error), netErr.error);
+
+    const local = await AI.listModels('none');
+    assert.strictEqual(local.ok, true);
+    assert.deepStrictEqual(local.models, []);
+    assert.strictEqual(local.source, 'local');
+
+    I.clearModelCache();
+    const poll = await AI.listModels('pollinations', { provider: 'pollinations' }, {
+      fetchImpl: async function (url) {
+        assert.ok(url.indexOf('text.pollinations.ai/models') >= 0, url);
+        return new Response(JSON.stringify([{ name: 'openai-fast', aliases: ['openai'], output_modalities: ['text'] }]), { status: 200 });
+      }
+    });
+    assert.strictEqual(poll.ok, true);
+    assert.ok(poll.models.some(function (m) { return m.id === 'openai' && m.free; }));
+
+    I.clearModelCache();
+    let gemUrl = '';
+    const gem = await AI.listModels('gemini', { provider: 'gemini', apiKey: 'gk' }, {
+      fetchImpl: async function (url) {
+        gemUrl = url;
+        return new Response(JSON.stringify({ models: [{ name: 'models/gemini-2.0-flash', supportedGenerationMethods: ['generateContent'] }] }), { status: 200 });
+      }
+    });
+    assert.strictEqual(gem.ok, true);
+    assert.ok(gemUrl.indexOf('key=gk') >= 0, gemUrl);
+    assert.strictEqual(gem.models[0].id, 'gemini-2.0-flash');
+  });
+
+  await test('auto-fallback OpenRouter: 404 de modelo → catálogo gratis → reintento único', async function () {
+    I.clearModelCache();
+    const encoder = new TextEncoder();
+    const calls = { models: 0, post: [] };
+    const catalog = {
+      data: [
+        { id: 'free/best:free', name: 'Best free', architecture: { modality: 'text->text' }, pricing: { prompt: '0', completion: '0' } },
+        { id: 'paid/x', name: 'Paid', architecture: { modality: 'text->text' }, pricing: { prompt: '0.000001', completion: '0.000002' } }
+      ]
+    };
+    const sse = 'data: {"choices":[{"delta":{"content":"respuesta ok"}}]}\n\ndata: [DONE]\n\n';
+    const fake = async function (url, init) {
+      if (init && init.method === 'GET') {
+        calls.models++;
+        return new Response(JSON.stringify(catalog), { status: 200 });
+      }
+      const body = JSON.parse(init.body);
+      calls.post.push(body.model);
+      if (calls.post.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'model not found' } }), { status: 404 });
+      }
+      const stream = new ReadableStream({ start: function (c) { c.enqueue(encoder.encode(sse)); c.close(); } });
+      return new Response(stream, { status: 200 });
+    };
+    const out = await I.requestLLM({
+      config: { provider: 'openrouter', apiKey: 'k', model: 'gone/model' },
+      messages: [{ role: 'user', content: 'Hola' }],
+      fetchImpl: fake
+    });
+    assert.strictEqual(out.text, 'respuesta ok');
+    assert.strictEqual(out.model, 'free/best:free', 'devuelve el modelo gratis usado');
+    assert.strictEqual(calls.models, 1, 'consulta el catálogo una vez');
+    assert.deepStrictEqual(calls.post, ['gone/model', 'free/best:free']);
+
+    I.clearModelCache();
+    let postCount = 0;
+    const fake2 = async function (url, init) {
+      if (init && init.method === 'GET') return new Response(JSON.stringify(catalog), { status: 200 });
+      postCount++;
+      return new Response('not found', { status: 404 });
+    };
+    let err = null;
+    try {
+      await I.requestLLM({
+        config: { provider: 'openrouter', apiKey: 'k', model: 'gone/model' },
+        messages: [{ role: 'user', content: 'x' }],
+        fetchImpl: fake2
+      });
+    } catch (e) { err = e; }
+    assert.ok(err && err.ivKind === 'http', 'si el fallback también falla, se rechaza');
+    assert.strictEqual(postCount, 2, 'solo se reintenta una vez');
+  });
+
+  await test('hints accionables en llmErrorMarkdown (CORS, modelo, clave)', function () {
+    const net = I.llmErrorMarkdown({ ivKind: 'network', message: 'Failed to fetch' });
+    assert.ok(/Pollinations/.test(net));
+    assert.ok(/OpenRouter/.test(net));
+    assert.ok(/CORS/.test(net));
+    const notFound = I.llmErrorMarkdown({ ivKind: 'http', status: 404, message: 'Modelo o URL no encontrados (HTTP 404).' });
+    assert.ok(/Buscar modelos/.test(notFound));
+    assert.ok(/gratis/i.test(notFound));
+    const auth = I.llmErrorMarkdown({ ivKind: 'http', status: 401, message: 'Clave inválida' });
+    assert.ok(/clave/i.test(auth));
+    assert.ok(/Pollinations/.test(auth));
+    const timeout = I.llmErrorMarkdown({ ivKind: 'timeout', message: 'timeout' });
+    assert.ok(/Pollinations|OpenRouter/.test(timeout));
+  });
+
+  await test('hint 402 FREE_LIMIT de Pollinations (1 respuesta/45 s)', function () {
+    const err = {
+      ivKind: 'http',
+      status: 402,
+      message: 'El proveedor limita las peticiones gratuitas (HTTP 402): has alcanzado el cupo temporal. Detalle: {"code":"FREE_LIMIT","message":"Free limit reached: 1 reply every 45 seconds per IP..."}'
+    };
+    const md = I.llmErrorMarkdown(err);
+    assert.ok(/45 s/.test(md), md);
+    assert.ok(/Pollinations/.test(md), md);
+    assert.ok(/OpenRouter/.test(md), md);
+    assert.ok(/Ollama/.test(md), md);
+    assert.strictEqual(I.isFreeLimitMessage('{"code":"FREE_LIMIT","message":"Free limit reached: 1 reply every 45 seconds per IP."}'), true);
+    assert.strictEqual(I.isFreeLimitMessage('rate limit exceeded'), true);
+    assert.strictEqual(I.isFreeLimitMessage('La cuenta no tiene saldo (HTTP 402).'), false);
+    const generic = I.llmErrorMarkdown({ ivKind: 'http', status: 402, message: 'La cuenta del proveedor no tiene saldo o crédito (HTTP 402).' });
+    assert.ok(/saldo|facturación|gratuita/i.test(generic), generic);
   });
 
   console.log('');

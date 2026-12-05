@@ -182,9 +182,11 @@ const T0 = 1700000000;
     // sources correctas por familia
     const btc = M.catalog.find(function (s) { return s.id === 'BTCUSDT'; });
     ok(btc && btc.sources.binance === 'BTCUSDT' && btc.sources.coingecko === 'bitcoin', 'catálogo: sources de BTCUSDT');
+    ok(btc.sources.coinbase === 'BTC-USD', 'catálogo: BTCUSDT con sources.coinbase BTC-USD');
     const aapl = M.catalog.find(function (s) { return s.id === 'AAPL'; });
     ok(aapl && aapl.sources.twelvedata === 'AAPL' && aapl.sources.yahoo === 'AAPL', 'catálogo: sources de AAPL');
     ok(aapl.sources.finnhub === 'AAPL' && aapl.sources.alphavantage === 'AAPL', 'catálogo: AAPL con sources finnhub/alphavantage');
+    ok(aapl.sources.coinbase === 'AAPL-USD', 'catálogo: AAPL con sources.coinbase');
     const spx = M.catalog.find(function (s) { return s.id === 'SPX'; });
     ok(spx && spx.sources.yahoo === '^GSPC' && spx.sources.twelvedata === 'SPX', 'catálogo: índices con yahoo ^GSPC / twelvedata SPX');
     ok(spx.sources.finnhub === '^GSPC', 'catálogo: índices con sources.finnhub');
@@ -196,6 +198,7 @@ const T0 = 1700000000;
     const spy = M.catalog.find(function (s) { return s.id === 'SPY'; });
     ok(spy && spy.basePrice === 580 && spy.type === 'etf', 'catálogo: ETF con basePrice correcto');
     ok(spy.sources.finnhub === 'SPY' && spy.sources.alphavantage === 'SPY', 'catálogo: ETF con sources finnhub/alphavantage');
+    ok(spy.sources.coinbase === 'SPY-USD', 'catálogo: ETF con sources.coinbase');
   })();
 
   /* ----------------------------------------------------------------
@@ -244,6 +247,16 @@ const T0 = 1700000000;
     eq(M.intervalMap.alphavantage['1w'], 'TIME_SERIES_WEEKLY', 'mapeo alphavantage 1w');
     eq(M.intervalMap.alphavantage['1h'], '60min', 'mapeo alphavantage 1h');
     eq(M.intervalMap.frankfurter['1d'], 'daily', 'mapeo frankfurter 1d');
+    eq(M.intervalMap.coinbase['1m'], 60, 'mapeo coinbase 1m');
+    eq(M.intervalMap.coinbase['5m'], 300, 'mapeo coinbase 5m');
+    eq(M.intervalMap.coinbase['15m'], 900, 'mapeo coinbase 15m');
+    eq(M.intervalMap.coinbase['30m'], 900, 'mapeo coinbase 30m (agrega 15m)');
+    eq(M.intervalMap.coinbase['1h'], 3600, 'mapeo coinbase 1h');
+    eq(M.intervalMap.coinbase['4h'], 3600, 'mapeo coinbase 4h (agrega 1h)');
+    eq(M.intervalMap.coinbase['1d'], 86400, 'mapeo coinbase 1d');
+    eq(M.intervalMap.coinbase['1w'], 86400, 'mapeo coinbase 1w (agrega 1d)');
+    eq(M.intervalMap.coinbaseAdvanced['1d'], 'ONE_DAY', 'mapeo coinbase advanced 1d');
+    eq(M.intervalMap.coinbaseAdvanced['1h'], 'ONE_HOUR', 'mapeo coinbase advanced 1h');
   })();
 
   /* ----------------------------------------------------------------
@@ -348,7 +361,7 @@ const T0 = 1700000000;
     eq(r.demo, true, 'degradación: cripto cae a demo');
     ok(r.candles.length > 0, 'degradación: demo trae velas');
     ok(typeof r.error === 'string' && r.error.length > 0, 'degradación: incluye el motivo del fallo');
-    ok(fetchCalls.length <= 4, 'degradación: nº de intentos acotado (' + fetchCalls.length + ')');
+    ok(fetchCalls.length <= 8, 'degradación: nº de intentos acotado (' + fetchCalls.length + ')');
     await wait(250);
     const after = fetchCalls.length;
     await wait(150);
@@ -775,10 +788,14 @@ const T0 = 1700000000;
     const cfg = M.getConfig();
     eq(cfg.finnhubKey, '', 'getConfig: expone finnhubKey');
     eq(typeof cfg.alphaVantageKey, 'string', 'getConfig: expone alphaVantageKey');
-    M.init({ demo: true, finnhubKey: 'FH_CFG', alphaVantageKey: 'AV_CFG' });
+    eq(cfg.cryptoSource, 'auto', 'getConfig: cryptoSource auto por defecto');
+    M.init({ demo: true, finnhubKey: 'FH_CFG', alphaVantageKey: 'AV_CFG', cryptoSource: 'coinbase' });
     const cfg2 = M.getConfig();
     eq(cfg2.finnhubKey, 'FH_CFG', 'getConfig: devuelve finnhubKey configurada');
     eq(cfg2.alphaVantageKey, 'AV_CFG', 'getConfig: devuelve alphaVantageKey configurada');
+    eq(cfg2.cryptoSource, 'coinbase', 'getConfig: devuelve cryptoSource configurada');
+    M.init({ demo: true, cryptoSource: 'invalido' });
+    eq(M.getConfig().cryptoSource, 'auto', 'getConfig: cryptoSource inválida → auto');
   }
 
   /* ----------------------------------------------------------------
@@ -804,6 +821,281 @@ const T0 = 1700000000;
     eq(r.error, null, 'twelvedata límite: histórico corto no es error');
     const call = fetchCalls.find(function (u) { return u.indexOf('/time_series') >= 0; });
     ok(call && call.indexOf('outputsize=5000') >= 0, 'twelvedata límite: outputsize máximo 5000');
+  }
+
+  /* ----------------------------------------------------------------
+   * 8g. Coinbase: funciones puras de _internal (sin red) — SPEC §30
+   * ---------------------------------------------------------------- */
+  {
+    const CB = M._internal;
+    ok(CB && typeof CB.coinbaseProductId === 'function', 'internal: _internal.coinbaseProductId');
+    ok(typeof CB.parseCoinbaseCandles === 'function', 'internal: _internal.parseCoinbaseCandles');
+    ok(typeof CB.aggregateCandles === 'function', 'internal: _internal.aggregateCandles');
+    eq(CB.coinbaseProductId('BTCUSDT'), 'BTC-USD', 'coinbaseProductId: BTCUSDT → BTC-USD');
+    eq(CB.coinbaseProductId('ethusdt'), 'ETH-USD', 'coinbaseProductId: tolera minúsculas');
+    eq(CB.coinbaseProductId('BTC-USD'), 'BTC-USD', 'coinbaseProductId: respeta guion');
+    eq(CB.coinbaseProductId('BTC/USD'), 'BTC-USD', 'coinbaseProductId: barra → guion');
+    eq(CB.coinbaseProductId('SOLUSDC'), 'SOL-USDC', 'coinbaseProductId: pares USDC');
+    eq(CB.coinbaseProductId('DOGE'), 'DOGE-USD', 'coinbaseProductId: base sola → -USD');
+    eq(CB.coinbaseProductId(null), '', 'coinbaseProductId: null → cadena vacía');
+
+    // parseCoinbaseCandles: DESC → ASC, [t,low,high,open,close,volume] y filtrado.
+    const parsed = CB.parseCoinbaseCandles([
+      [T0 + 7200, '90', '95', '91', '94', '3'],
+      ['no', 1, 2, 3, 4, 5],
+      [T0, '100', '110', '105', '108', '10'],
+      [T0 + 3600, '95', '105', '100', '101', '7'],
+      [T0, '100', '110', '105', '109', '11'] // duplicado de t: gana el último
+    ]);
+    eq(parsed.length, 3, 'parseCoinbaseCandles: descarta inválidas y deduplica');
+    eq(parsed[0].t, T0, 'parseCoinbaseCandles: ascendente');
+    eq(parsed[0].c, 109, 'parseCoinbaseCandles: dedupe conserva el último');
+    eq(parsed[1].t, T0 + 3600, 'parseCoinbaseCandles: segundo ascendente');
+    eq(parsed[0].o, 105, 'parseCoinbaseCandles: open desde índice 3');
+    eq(parsed[0].h, 110, 'parseCoinbaseCandles: high desde índice 2');
+    eq(parsed[0].l, 100, 'parseCoinbaseCandles: low desde índice 1');
+    eq(parsed[0].v, 11, 'parseCoinbaseCandles: volume numérico');
+    eq(CB.parseCoinbaseCandles(null).length, 0, 'parseCoinbaseCandles: null → []');
+
+    // aggregateCandles(candles, factor): 4h desde 1h.
+    const hourly = [];
+    for (let i = 0; i < 8; i++) {
+      hourly.push({ t: 1700006400 + i * 3600, o: 100 + i, h: 101 + i, l: 99 + i, c: 100.5 + i, v: 10 + i });
+    }
+    const four = CB.aggregateCandles(hourly, 4);
+    eq(four.length, 2, 'aggregateCandles: 4h desde 1h → 2 velas');
+    eq(four[0].o, 100, 'aggregateCandles: open del primer bloque');
+    eq(four[0].h, 104, 'aggregateCandles: high máximo del bloque');
+    eq(four[0].l, 99, 'aggregateCandles: low mínimo del bloque');
+    eq(four[0].c, 103.5, 'aggregateCandles: close del último 1h');
+    eq(four[0].v, 46, 'aggregateCandles: volumen sumado');
+    eq(four[1].c, 107.5, 'aggregateCandles: close del segundo bloque');
+    // aggregateCandles(candles, factor): 1w desde 1d.
+    const daily = [];
+    for (let i = 0; i < 14; i++) {
+      daily.push({ t: 1699488000 + i * 86400, o: 50 + i, h: 51 + i, l: 49 + i, c: 50.5 + i, v: 5 });
+    }
+    const weekly = CB.aggregateCandles(daily, 7);
+    eq(weekly.length, 2, 'aggregateCandles: 1w desde 1d → 2 velas');
+    eq(weekly[0].o, 50, 'aggregateCandles: open de la semana');
+    eq(weekly[0].h, 57, 'aggregateCandles: high de la semana');
+    eq(weekly[0].l, 49, 'aggregateCandles: low de la semana');
+    eq(weekly[0].c, 56.5, 'aggregateCandles: close de la semana');
+    eq(weekly[0].v, 35, 'aggregateCandles: volumen semanal');
+
+    // parseCoinbaseProduct (Advanced) y velas advanced.
+    const prod = CB.parseCoinbaseProduct({ price: '100', price_percentage_change_24h: '5', volume_24h: '1000' });
+    eq(prod.price, 100, 'parseCoinbaseProduct: price');
+    eq(prod.changePct, 5, 'parseCoinbaseProduct: changePct');
+    near(prod.change, (100 * 5) / 105, 1e-9, 'parseCoinbaseProduct: change implícito');
+    eq(prod.volume, 1000, 'parseCoinbaseProduct: volume');
+    eq(CB.parseCoinbaseProduct({}), null, 'parseCoinbaseProduct: sin precio → null');
+    const advParsed = CB.parseCoinbaseAdvancedCandles([
+      { start: T0 + 86400, low: '90', high: '95', open: '91', close: '94', volume: '3' },
+      { start: T0, low: '80', high: '85', open: '81', close: '84', volume: '2' }
+    ]);
+    eq(advParsed.length, 2, 'parseCoinbaseAdvancedCandles: parsea');
+    eq(advParsed[0].t, T0, 'parseCoinbaseAdvancedCandles: ascendente');
+    eq(advParsed[0].h, 85, 'parseCoinbaseAdvancedCandles: high');
+  }
+
+  /* ----------------------------------------------------------------
+   * 8h. Coinbase Exchange: velas/quotes cripto (mapeo, paginación, agregación)
+   * ---------------------------------------------------------------- */
+  function coinbaseRowsForUrl(url) {
+    const u = decodeURIComponent(String(url));
+    const granM = /granularity=(\d+)/.exec(u);
+    const startM = /[?&]start=([^&]+)/.exec(u);
+    const endM = /[?&]end=([^&]+)/.exec(u);
+    if (!granM || !startM || !endM) return [];
+    const gran = Number(granM[1]);
+    const start = Math.floor(Date.parse(decodeURIComponent(startM[1])) / 1000);
+    const end = Math.floor(Date.parse(decodeURIComponent(endM[1])) / 1000);
+    const rows = [];
+    let i = 0;
+    for (let t = end - gran; t >= start; t -= gran) {
+      rows.push([t, 100 + i, 110 + i, 105 + i, 108 + i, 10 + i]); // DESC [t,low,high,open,close,vol]
+      i++;
+    }
+    return rows;
+  }
+  await setup({ demo: true, cryptoSource: 'coinbase', corsProxies: [] }, {
+    fetch: function (url) {
+      if (/\/products\/[A-Z0-9]+-[A-Z0-9]+\/candles/.test(url)) return jsonRes(coinbaseRowsForUrl(url));
+      if (/\/products\/[A-Z0-9]+-[A-Z0-9]+\/stats/.test(url)) return jsonRes({ open: 100, high: 110, low: 95, volume: 1234, last: 108 });
+      if (/\/products\/[A-Z0-9]+-[A-Z0-9]+\/ticker/.test(url)) return jsonRes({ price: 105, volume: 2000, time: '2025-01-02T03:04:05Z' });
+      if (url.indexOf('/products') >= 0) return jsonRes([{ id: 'BTC-USD' }, { id: 'ETH-USD' }]);
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    let r = await M.candles('BTCUSDT', '1h', { limit: 5, force: true });
+    eq(r.source, 'coinbase', 'coinbase cripto: source');
+    eq(r.demo, false, 'coinbase cripto: demo=false');
+    eq(r.candles.length, 5, 'coinbase cripto: limit 5');
+    eq(r.candles[4].t - r.candles[0].t, 4 * 3600, 'coinbase cripto: velas ASC');
+    near(r.candles[4].o, 105, 1e-9, 'coinbase cripto: open mapeado de [t,low,high,open,close,vol]');
+    near(r.candles[4].h, 110, 1e-9, 'coinbase cripto: high');
+    near(r.candles[4].l, 100, 1e-9, 'coinbase cripto: low');
+    near(r.candles[4].c, 108, 1e-9, 'coinbase cripto: close');
+    const cUrl = decodeURIComponent(fetchCalls.find(function (u) { return u.indexOf('/candles') >= 0; }) || '');
+    ok(cUrl.indexOf('/products/BTC-USD/candles') >= 0, 'coinbase cripto: producto BTC-USD');
+    ok(cUrl.indexOf('granularity=3600') >= 0, 'coinbase cripto: granularity 1h=3600');
+    ok(cUrl.indexOf('start=') >= 0 && cUrl.indexOf('end=') >= 0, 'coinbase cripto: ventana start/end');
+
+    // Paginación hacia atrás: 700 velas 1h → 300+300+100.
+    fetchCalls = [];
+    r = await M.candles('ETHUSDT', '1h', { limit: 700, force: true });
+    eq(r.candles.length, 700, 'coinbase paginación: 700 velas');
+    const candleCalls = fetchCalls.filter(function (u) { return u.indexOf('/candles') >= 0; });
+    eq(candleCalls.length, 3, 'coinbase paginación: 3 peticiones de ~300');
+    ok(r.candles.every(function (c, i) { return i === 0 || c.t > r.candles[i - 1].t; }), 'coinbase paginación: únicas y ordenadas');
+
+    // 4h agregando desde 1h (el mínimo de candles() es 5).
+    r = await M.candles('BTCUSDT', '4h', { limit: 5, force: true });
+    eq(r.candles.length, 5, 'coinbase 4h: 5 velas desde 1h');
+    eq(r.candles[4].t % 14400, 0, 'coinbase 4h: alineadas a 4 h');
+    // 30m agregando desde 15m.
+    r = await M.candles('BTCUSDT', '30m', { limit: 5, force: true });
+    eq(r.candles.length, 5, 'coinbase 30m: 5 velas desde 15m');
+    // 1w agregando desde 1d.
+    r = await M.candles('BTCUSDT', '1w', { limit: 5, force: true });
+    eq(r.candles.length, 5, 'coinbase 1w: 5 velas desde 1d');
+
+    // Cotización: ticker (precio) + stats (open/high/low/vol).
+    const q = await M.quote('BTCUSDT');
+    ok(q && q.source === 'coinbase', 'coinbase cripto: quote source');
+    near(q.price, 105, 1e-9, 'coinbase cripto: quote price del ticker');
+    near(q.change, 5, 1e-9, 'coinbase cripto: change = last - open');
+    near(q.changePct, 5, 1e-9, 'coinbase cripto: changePct');
+    near(q.high, 110, 1e-9, 'coinbase cripto: quote high');
+    near(q.low, 95, 1e-9, 'coinbase cripto: quote low');
+    near(q.volume, 1234, 1e-9, 'coinbase cripto: quote volume de stats');
+    eq(q.demo, false, 'coinbase cripto: quote demo=false');
+    eq(M.getStatus().provider, 'coinbase', 'coinbase cripto: getStatus provider');
+    eq(M.getStatus().crypto.source, 'coinbase', 'coinbase cripto: getStatus crypto.source');
+  }
+  // cryptoSource 'auto': Binance falla y cae a Coinbase.
+  await setup({ demo: true, cryptoSource: 'auto' }, {
+    fetch: function (url) {
+      if (url.indexOf('api.binance.com') >= 0) return jsonRes({}, 500);
+      if (/\/products\/[A-Z0-9]+-[A-Z0-9]+\/candles/.test(url)) return jsonRes(coinbaseRowsForUrl(url));
+      if (url.indexOf('/products') >= 0) return jsonRes([{ id: 'BTC-USD' }]);
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    fetchCalls = [];
+    const r = await M.candles('BTCUSDT', '1h', { limit: 5, force: true });
+    eq(r.source, 'coinbase', 'auto cripto: Binance falla → Coinbase');
+    ok(fetchCalls[0].indexOf('api.binance.com') >= 0, 'auto cripto: intenta Binance primero');
+    ok(fetchCalls.some(function (u) { return u.indexOf('exchange.coinbase.com') >= 0; }), 'auto cripto: cae a Coinbase Exchange');
+    eq(M.getStatus().provider, 'coinbase', 'auto cripto: provider coinbase');
+  }
+  // cryptoSource 'binance': no usa Coinbase.
+  await setup({ demo: true, cryptoSource: 'binance' }, { fetch: function () { return jsonRes({}, 500); } });
+  {
+    fetchCalls = [];
+    const r = await M.candles('BTCUSDT', '1h', { limit: 5, force: true });
+    eq(r.demo, true, 'cryptoSource binance: degrada a demo');
+    ok(!fetchCalls.some(function (u) { return u.indexOf('coinbase') >= 0; }), 'cryptoSource binance: no llama a Coinbase');
+  }
+  // cryptoSource 'coinbase': no usa Binance.
+  await setup({ demo: true, cryptoSource: 'coinbase' }, {
+    fetch: function (url) {
+      if (/\/products\/[A-Z0-9]+-[A-Z0-9]+\/candles/.test(url)) return jsonRes(coinbaseRowsForUrl(url));
+      if (url.indexOf('/products') >= 0) return jsonRes([{ id: 'BTC-USD' }]);
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    fetchCalls = [];
+    const r = await M.candles('BTCUSDT', '1h', { limit: 3, force: true });
+    eq(r.source, 'coinbase', 'cryptoSource coinbase: source');
+    ok(!fetchCalls.some(function (u) { return u.indexOf('binance') >= 0; }), 'cryptoSource coinbase: no llama a Binance');
+  }
+  // /products elige BTC-USDC cuando BTC-USD no está.
+  await setup({ demo: true, cryptoSource: 'coinbase' }, {
+    fetch: function (url) {
+      if (/\/products\/[A-Z0-9]+-[A-Z0-9]+\/candles/.test(url)) return jsonRes(coinbaseRowsForUrl(url));
+      if (url.indexOf('/products') >= 0) return jsonRes([{ id: 'BTC-USDC' }]);
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    const r = await M.candles('BTCUSDT', '1h', { limit: 3, force: true });
+    eq(r.source, 'coinbase', 'coinbase /products: source');
+    eq(r.meta.providerMeta.product, 'BTC-USDC', 'coinbase /products: elige BTC-USDC');
+  }
+
+  /* ----------------------------------------------------------------
+   * 8i. Coinbase Advanced: acciones/ETF (proxy, 404→fallback, quote)
+   * ---------------------------------------------------------------- */
+  function coinbaseAdvancedRowsForUrl(url) {
+    const u = decodeURIComponent(String(url));
+    const startM = /[?&]start=([^&]+)/.exec(u);
+    const endM = /[?&]end=([^&]+)/.exec(u);
+    const granM = /granularity=(ONE_[A-Z]+)/.exec(u);
+    if (!startM || !endM) return [];
+    const step = granM && granM[1] === 'ONE_DAY' ? 86400 : 3600;
+    const start = Math.floor(Date.parse(decodeURIComponent(startM[1])) / 1000);
+    const end = Math.floor(Date.parse(decodeURIComponent(endM[1])) / 1000);
+    const rows = [];
+    let i = 0;
+    for (let t = end - step; t >= start; t -= step) {
+      rows.push({ start: t, low: String(100 + i), high: String(110 + i), open: String(105 + i), close: String(108 + i), volume: String(10 + i) });
+      i++;
+    }
+    return rows;
+  }
+  const advProxies = ['https://proxy.test/?u={url}'];
+  await setup({ demo: true, stockProvider: 'coinbase', corsProxies: advProxies }, {
+    fetch: function (url) {
+      const u = decodeURIComponent(url);
+      if (u.indexOf('AAPL-USDC/candles') >= 0) return jsonRes({ candles: coinbaseAdvancedRowsForUrl(url) });
+      if (u.indexOf('AAPL-USDC') >= 0 && u.indexOf('/candles') < 0) {
+        return jsonRes({ product_id: 'AAPL-USDC', price: '100', price_percentage_change_24h: '5', volume_24h: '50000' });
+      }
+      if (u.indexOf('AAPL-USD') >= 0) return jsonRes({}, 404); // equities no disponibles para -USD
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    fetchCalls = [];
+    const r = await M.candles('AAPL', '1d', { limit: 10, force: true });
+    eq(r.source, 'coinbase', 'coinbase acciones: source');
+    eq(r.candles.length, 10, 'coinbase acciones: velas parseadas');
+    eq(r.candles[9].t - r.candles[0].t, 9 * 86400, 'coinbase acciones: ascendentes');
+    near(r.candles[9].c, 108, 1e-9, 'coinbase acciones: close');
+    const candleCalls = fetchCalls.filter(function (u) { return decodeURIComponent(u).indexOf('/candles') >= 0; });
+    ok(candleCalls.some(function (u) { return decodeURIComponent(u).indexOf('AAPL-USDC') >= 0; }), 'coinbase acciones: candidato USDC tras 404 de -USD');
+    ok(decodeURIComponent(candleCalls[0]).indexOf('granularity=ONE_DAY') >= 0, 'coinbase acciones: granularity ONE_DAY');
+    ok(candleCalls.some(function (u) { return decodeURIComponent(u).indexOf('limit=10') >= 0; }), 'coinbase acciones: limit en la URL');
+
+    const q = await M.quote('AAPL');
+    ok(q && q.source === 'coinbase', 'coinbase acciones: quote source');
+    near(q.price, 100, 1e-9, 'coinbase acciones: quote price');
+    near(q.changePct, 5, 1e-9, 'coinbase acciones: quote changePct');
+    near(q.change, (100 * 5) / 105, 1e-9, 'coinbase acciones: quote change implícito');
+    near(q.volume, 50000, 1, 'coinbase acciones: quote volume_24h');
+
+    const w = await M.candles('AAPL', '1w', { limit: 5, force: true });
+    eq(w.candles.length, 5, 'coinbase acciones: 1w agregando desde 1d');
+  }
+  // 404/403: error claro y degradación a demo.
+  await setup({ demo: true, stockProvider: 'coinbase' }, { fetch: function () { return jsonRes({}, 404); } });
+  {
+    const r = await M.candles('AAPL', '1d', { limit: 10 });
+    eq(r.demo, true, 'coinbase acciones 404: degrada a demo');
+    ok(/no expone acciones|región\/cuenta|region/i.test(r.error || ''), 'coinbase acciones 404: mensaje «no expone acciones en tu región/cuenta»');
+  }
+  // Sin proxy CORS: ni se intenta, mensaje claro.
+  await setup({ demo: true, stockProvider: 'coinbase', corsProxies: [] }, { fetch: function () { return jsonRes({}, 404); } });
+  {
+    const r = await M.candles('AAPL', '1d', { limit: 10 });
+    eq(r.demo, true, 'coinbase acciones sin proxy: degrada a demo');
+    ok(/proxy CORS/i.test(r.error || ''), 'coinbase acciones sin proxy: mensaje pide proxy CORS');
+    eq(fetchCalls.length, 0, 'coinbase acciones sin proxy: no hace peticiones');
   }
 
   /* ----------------------------------------------------------------
