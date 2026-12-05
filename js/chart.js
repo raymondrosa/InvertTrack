@@ -33,6 +33,8 @@
   const PANE_RATIO_MIN = 0.12;
   const PANE_RATIO_MAX = 0.5;
   const PANE_DIVIDER_HIT = 5;            /* ±5 px del divisor precio/oscilador */
+  const PRICE_DRAG_SENSITIVITY = 180;    /* px por e-fold del zoom vertical (SPEC §26) */
+  const TIME_DRAG_SENSITIVITY = 180;     /* px por e-fold del zoom horizontal (SPEC §26) */
 
   const FALLBACK_COLORS = {
     dark: {
@@ -653,6 +655,76 @@
     return { high: high, low: low, close: close, open: open, volume: volume, buckets: bc, first: a, last: b };
   }
 
+  /* ============================================================
+   * 5.b Escalas ajustables con barras de eje (SPEC §26)
+   * ============================================================ */
+
+  /* Valida/normaliza un rango de precio manual. Devuelve null si no es usable
+   * (no finito, o min === max); si vienen invertidos los ordena. */
+  function clampPriceScale(min, max) {
+    let lo = Number(min);
+    let hi = Number(max);
+    if (!isFinite(lo) || !isFinite(hi) || lo === hi) return null;
+    if (lo > hi) { const tmp = lo; lo = hi; hi = tmp; }
+    return { min: lo, max: hi };
+  }
+
+  /* Escala de precio tras arrastrar la barra del eje vertical `dy` píxeles:
+   * estira/comprime verticalmente (dy>0 comprime => zoom in) manteniendo el
+   * precio anclado (`anchorPrice`) a la misma altura. Pura y defensiva. */
+  function priceScaleForDrag(startScale, anchorPrice, dy) {
+    const scale = clampPriceScale(startScale && startScale.min, startScale && startScale.max);
+    if (!scale) return null;
+    const span = scale.max - scale.min;
+    const factor = clamp(Math.exp(-numOr(Number(dy), 0) / PRICE_DRAG_SENSITIVITY), 0.05, 20);
+    const anchor = clamp(numOr(Number(anchorPrice), (scale.min + scale.max) / 2), scale.min, scale.max);
+    const newSpan = span * factor;
+    if (!(newSpan > 0) || !isFinite(newSpan)) return null;
+    const newMax = anchor + (scale.max - anchor) * factor;
+    const newMin = newMax - newSpan;
+    if (!isFinite(newMin) || !isFinite(newMax) || !(newMax > newMin)) return null;
+    return { min: newMin, max: newMax };
+  }
+
+  /* barSpacing resultante de arrastrar la barra del eje temporal `dx` px.
+   * dx>0 separa más las velas (zoom horizontal in). Acotado a [min,max]. */
+  function barSpacingForAxisDrag(startBarSpacing, dx, minSpacing, maxSpacing) {
+    const start = Math.max(1e-6, numOr(Number(startBarSpacing), 1));
+    const lo = Math.max(1e-6, numOr(Number(minSpacing), 1e-6));
+    const hi = Math.max(lo, numOr(Number(maxSpacing), 1e6));
+    const factor = Math.exp(numOr(Number(dx), 0) / TIME_DRAG_SENSITIVITY);
+    let bs = start * factor;
+    if (bs === Infinity) bs = hi;
+    else if (!(bs > 0)) bs = lo;
+    else if (!isFinite(bs)) bs = start;
+    return clamp(bs, lo, hi);
+  }
+
+  /* Vista temporal resultante del arrastre horizontal del eje, con el índice
+   * anclado (misma posición de píxel) y el zoom acotado a [minSpan,maxSpan]. */
+  function timeViewForAxisDrag(view, anchor, startBarSpacing, dx, minSpan, maxSpan) {
+    const base = view || { from: 0, to: 1 };
+    const startBS = Math.max(1e-6, numOr(Number(startBarSpacing), 1));
+    const minS = Math.max(1, numOr(Number(minSpan), MIN_BARS));
+    const maxS = Math.max(minS, numOr(Number(maxSpan), MAX_BARS));
+    const targetBS = barSpacingForAxisDrag(startBS, dx, 1e-6, 1e9);
+    const factor = targetBS > 0 ? startBS / targetBS : 1;
+    const span = Math.max(1e-9, barsSpan(base));
+    const clampedFactor = clamp(factor, minS / span, maxS / span);
+    return zoomView(base, anchor, clampedFactor, minS, maxS);
+  }
+
+  /* Zona de eje bajo el puntero: 'price' (barra derecha), 'time' (barra
+   * inferior) o null. En la esquina inferior derecha gana el eje temporal. */
+  function axisAt(g, pos) {
+    if (!g || !pos) return null;
+    const ta = g.timeAxis;
+    if (ta && ta.h > 0 && pos.y >= ta.y && pos.y <= ta.y + ta.h) return 'time';
+    const ax = g.priceAxis;
+    if (ax && ax.w > 0 && pos.x >= ax.x && pos.x <= ax.x + ax.w && pos.y >= ax.y && pos.y <= ax.y + ax.h) return 'price';
+    return null;
+  }
+
   function visibleRangeIndices(view, n) {
     if (!(n > 0)) return { from: 0, to: -1, count: 0 };
     let a = clamp(Math.floor(numOr(view && view.from, 0)), 0, n - 1);
@@ -937,6 +1009,8 @@
     this._paneSeries = null;
     this._paneScale = { min: 0, max: 100 };
     this._priceLines = [];
+    this._priceScaleMode = 'auto';
+    this._manualScale = null;
     this._view = { from: 0, to: this.opts.initialBars };
     this._scale = { min: 0, max: 1 };
     this._volMax = 1;
@@ -959,6 +1033,11 @@
     this._paneDrag = null;
     this._paneHover = false;
     this._paneRatioTimer = 0;
+    this._priceDrag = null;
+    this._timeAxisDrag = null;
+    this._priceAxisHover = false;
+    this._timeAxisHover = false;
+    this._priceScaleEmitTimer = 0;
     this._suppressClick = false;
     this._suppressTimer = 0;
     this._cursor = '';
@@ -1198,8 +1277,16 @@
       try { clearTimeout(this._paneRatioTimer); } catch (_) { /* ignore */ }
       this._paneRatioTimer = 0;
     }
+    if (this._priceScaleEmitTimer) {
+      try { clearTimeout(this._priceScaleEmitTimer); } catch (_) { /* ignore */ }
+      this._priceScaleEmitTimer = 0;
+    }
     this._paneDrag = null;
     this._paneHover = false;
+    this._priceDrag = null;
+    this._timeAxisDrag = null;
+    this._priceAxisHover = false;
+    this._timeAxisHover = false;
     this._unbindEvents();
     if (this.el && this.el.parentNode) {
       try { this.el.parentNode.removeChild(this.el); } catch (_) { /* ignore */ }
@@ -1238,6 +1325,13 @@
     if (this._destroyed) return;
     const o = options || {};
     const reset = o.resetView !== false;
+    /* SPEC §26: el rango manual de precio se resetea al cambiar datos/símbolo/intervalo. */
+    const wasManualScale = this._priceScaleMode === 'manual';
+    if (wasManualScale) {
+      this._priceScaleMode = 'auto';
+      this._manualScale = null;
+      this._scaleDirty = true;
+    }
     const prevN = this._candles.length;
     this._candles = normalizeSeries(candles);
     const n = this._candles.length;
@@ -1247,6 +1341,7 @@
     this._renderFails = 0;
     if (reset || prevN === 0 || n === 0) {
       this.fitContent();
+      if (wasManualScale) this._emitPriceScale(true);
       return;
     }
     const growth = n - prevN;
@@ -1260,6 +1355,7 @@
       this._emitVisible();
       this.requestDraw();
     }
+    if (wasManualScale) this._emitPriceScale(true);
   };
 
   Chart.prototype.updateLast = function (candle) {
@@ -1289,6 +1385,13 @@
 
   Chart.prototype.setTimeframe = function (tf) {
     if (this._destroyed) return;
+    /* SPEC §26: cambiar de marco temporal resetea la escala manual de precio. */
+    const wasManualScale = this._priceScaleMode === 'manual';
+    if (wasManualScale) {
+      this._priceScaleMode = 'auto';
+      this._manualScale = null;
+      this._scaleDirty = true;
+    }
     const next = typeof tf === 'string' && tf ? tf : '1h';
     this._timeframe = next;
     let ms = 3600000;
@@ -1297,6 +1400,7 @@
     }
     this._intervalSec = ms / 1000;
     this._ticksDirty = true;
+    if (wasManualScale) this._emitPriceScale(true);
     this.requestDraw();
   };
 
@@ -1363,6 +1467,126 @@
       }, 120);
     }
     emit('chart:paneRatio', { ratio: this.opts.paneRatio });
+  };
+
+  /* ============================================================
+   * 8.b Escalas ajustables con barras de eje (SPEC §26)
+   * ============================================================ */
+
+  /* Fija la escala vertical: 'auto' (autoscale) o 'manual' con {min,max}.
+   * En manual sin rango se congela el rango actual. Emite chart:priceScale. */
+  Chart.prototype.setPriceScaleMode = function (mode, range) {
+    if (this._destroyed) return false;
+    const nextMode = mode === 'manual' ? 'manual' : mode === 'auto' ? 'auto' : null;
+    if (!nextMode) return false;
+    if (nextMode === 'manual') {
+      this._ensureScale();
+      let next = null;
+      if (range && typeof range === 'object') {
+        next = clampPriceScale(range.min, range.max);
+        if (!next) return false;
+      } else {
+        next = clampPriceScale(this._scale.min, this._scale.max);
+      }
+      if (!next) return false;
+      this._manualScale = next;
+      this._priceScaleMode = 'manual';
+    } else {
+      this._priceScaleMode = 'auto';
+      this._manualScale = null;
+    }
+    this._scaleDirty = true;
+    this._ticksDirty = true;
+    this.requestDraw();
+    this._emitPriceScale(true);
+    return true;
+  };
+
+  /* SPEC §26: resetea ambas escalas (autoscale de precio + fitContent). */
+  Chart.prototype.resetScales = function () {
+    if (this._destroyed) return false;
+    this._priceScaleMode = 'auto';
+    this._manualScale = null;
+    this._scaleDirty = true;
+    this._ticksDirty = true;
+    this.fitContent();
+    this._emitPriceScale(true);
+    this.requestDraw();
+    return true;
+  };
+
+  /* Emite chart:priceScale {mode,min,max}. Durante el arrastre se limita a
+   * ~8/s; al soltar se fuerza el valor final. */
+  Chart.prototype._emitPriceScale = function (force) {
+    if (!force) {
+      if (this._priceScaleEmitTimer) return;
+      const self = this;
+      this._priceScaleEmitTimer = setTimeout(function () {
+        self._priceScaleEmitTimer = 0;
+      }, 120);
+    }
+    this._ensureScale();
+    emit('chart:priceScale', {
+      mode: this._priceScaleMode,
+      min: this._scale.min,
+      max: this._scale.max
+    });
+  };
+
+  /* Arranca el arrastre de la barra del eje de precio (escala vertical). */
+  Chart.prototype._beginPriceDrag = function (e, pos, g) {
+    this._ensureScale();
+    /* El modo manual solo se fija cuando el arrastre supera el umbral: un clic
+     * simple en el eje no debe congelar la autoescala. */
+    this._priceDrag = {
+      id: e.pointerId,
+      startY: pos.y,
+      startScale: { min: this._scale.min, max: this._scale.max },
+      anchorPrice: priceForY(g, pos.y),
+      moved: false
+    };
+    this._hideCrosshair(true);
+    try {
+      if (this.container.setPointerCapture && e.pointerId !== undefined) {
+        this.container.setPointerCapture(e.pointerId);
+      }
+    } catch (_) { /* sin captura */ }
+    try { e.preventDefault(); } catch (_) { /* ignore */ }
+    this._suppressClick = false;
+    if (this._suppressTimer) {
+      try { clearTimeout(this._suppressTimer); } catch (_) { /* ignore */ }
+      this._suppressTimer = 0;
+    }
+    this._setCursor('ns-resize');
+  };
+
+  /* Arranca el arrastre de la barra del eje temporal (zoom horizontal). */
+  Chart.prototype._beginTimeAxisDrag = function (e, pos, g) {
+    const cap = this._spanCap();
+    const plotW = Math.max(1, g.plot.w);
+    this._timeAxisDrag = {
+      id: e.pointerId,
+      startX: pos.x,
+      startView: { from: this._view.from, to: this._view.to },
+      startBarSpacing: g.barSpacing,
+      anchor: clamp(indexForX(g, pos.x), g.visible.from, Math.max(g.visible.from, g.visible.to - 1)),
+      minBarSpacing: plotW / Math.max(MIN_BARS, cap),
+      maxBarSpacing: plotW / MIN_BARS,
+      moved: false
+    };
+    this._hideCrosshair(true);
+    try {
+      if (this.container.setPointerCapture && e.pointerId !== undefined) {
+        this.container.setPointerCapture(e.pointerId);
+      }
+    } catch (_) { /* sin captura */ }
+    try { e.preventDefault(); } catch (_) { /* ignore */ }
+    this._suppressClick = false;
+    if (this._suppressTimer) {
+      try { clearTimeout(this._suppressTimer); } catch (_) { /* ignore */ }
+      this._suppressTimer = 0;
+    }
+    this._setCursor('ew-resize');
   };
 
   Chart.prototype.setPriceLines = function (lines) {
@@ -1460,8 +1684,20 @@
       }
     }
     const s = buildScale(this._candles, this._view, extras);
-    this._scale.min = s.min;
-    this._scale.max = s.max;
+    const manual = this._priceScaleMode === 'manual'
+      ? clampPriceScale(this._manualScale && this._manualScale.min, this._manualScale && this._manualScale.max)
+      : null;
+    if (manual) {
+      this._scale.min = manual.min;
+      this._scale.max = manual.max;
+    } else {
+      if (this._priceScaleMode === 'manual') {
+        this._priceScaleMode = 'auto';
+        this._manualScale = null;
+      }
+      this._scale.min = s.min;
+      this._scale.max = s.max;
+    }
     this._volMax = s.volMax;
     this._ensurePaneScale();
     this._ticksDirty = true;
@@ -2335,6 +2571,33 @@
     const ta = g.timeAxis;
     if (!(g.width > 0) || !(g.height > 0)) return;
 
+    /* SPEC §26: realce y grip de las barras de ajuste de escala. */
+    const priceAxisActive = !!this._priceDrag || !!this._priceAxisHover;
+    const timeAxisActive = !!this._timeAxisDrag || !!this._timeAxisHover;
+    if (priceAxisActive || timeAxisActive) {
+      ctx.save();
+      ctx.fillStyle = col.grid;
+      if (priceAxisActive && ax.w > 0 && ax.h > 0) ctx.fillRect(ax.x, ax.y, ax.w, ax.h);
+      if (timeAxisActive && ta.h > 0) ctx.fillRect(0, ta.y, g.width, ta.h);
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.globalAlpha = priceAxisActive ? 0.9 : 0.35;
+    ctx.fillStyle = priceAxisActive ? col.text2 : col.text;
+    if (ax.w > 0) {
+      const gx = Math.round(ax.x + ax.w / 2);
+      const gy = Math.round(plot.h * 0.5);
+      for (let i = -1; i <= 1; i++) ctx.fillRect(gx - 5, gy + i * 3 - 1, 10, 1);
+    }
+    if (ta.h > 0) {
+      ctx.globalAlpha = timeAxisActive ? 0.9 : 0.35;
+      ctx.fillStyle = timeAxisActive ? col.text2 : col.text;
+      const gx2 = Math.round(plot.w * 0.5);
+      const gy2 = Math.round(ta.y + ta.h / 2);
+      for (let i = -1; i <= 1; i++) ctx.fillRect(gx2 + i * 3 - 1, gy2 - 5, 1, 10);
+    }
+    ctx.restore();
+
     ctx.save();
     ctx.strokeStyle = col.grid;
     ctx.lineWidth = 1;
@@ -2731,7 +2994,7 @@
     try { this.el.style.cursor = next; } catch (_) { /* ignore */ }
   };
 
-  Chart.prototype._hideCrosshair = function () {
+  Chart.prototype._hideCrosshair = function (silent) {
     const ch = this._crosshair;
     if (!ch.inside) return;
     ch.inside = false;
@@ -2740,6 +3003,7 @@
     ch.price = null;
     ch.time = null;
     this.requestDraw();
+    if (silent) return;
     emit('chart:crosshair', {
       x: ch.x, y: ch.y, index: null, time: null, price: null,
       inside: false, candle: null
@@ -2767,9 +3031,21 @@
 
   Chart.prototype._syncCursor = function (pos) {
     if (!this.el) return;
+    if (this._priceDrag) { this._setCursor('ns-resize'); return; }
+    if (this._timeAxisDrag) { this._setCursor('ew-resize'); return; }
     if (this._paneDrag) { this._setCursor('row-resize'); return; }
     if (this._drag) { this._setCursor('grabbing'); return; }
     const g = this._geoOrZero();
+    const axis = axisAt(g, pos);
+    const priceHover = axis === 'price';
+    const timeHover = axis === 'time';
+    if (priceHover !== this._priceAxisHover || timeHover !== this._timeAxisHover) {
+      this._priceAxisHover = priceHover;
+      this._timeAxisHover = timeHover;
+      this.requestDraw();
+    }
+    if (priceHover) { this._setCursor('ns-resize'); return; }
+    if (timeHover) { this._setCursor('ew-resize'); return; }
     const near = this._nearPaneDivider(g, pos);
     if (near !== this._paneHover) {
       this._paneHover = near;
@@ -2783,6 +3059,11 @@
     if (e.button !== 0 && e.button !== 1) return;
     const pos = this._eventPos(e);
     const g = this._syncGeometry();
+    /* SPEC §26: las barras de los ejes tienen prioridad y no inician pan ni
+     * crosshair. Se comprueban antes del divisor del oscilador y del pan. */
+    const axis = axisAt(g, pos);
+    if (axis === 'price') { this._beginPriceDrag(e, pos, g); return; }
+    if (axis === 'time') { this._beginTimeAxisDrag(e, pos, g); return; }
     /* SPEC §22.2: arrastrar el divisor del oscilador (±5 px) redimensiona el
      * panel y NO inicia pan. Se comprueba antes que cualquier otro arrastre. */
     if (this._nearPaneDivider(g, pos)) {
@@ -2833,6 +3114,47 @@
   Chart.prototype._handlePointerMove = function (e) {
     if (this._destroyed) return;
     const pos = this._eventPos(e);
+    if (this._priceDrag) {
+      /* Escala vertical (SPEC §26): estira/comprime manteniendo el precio
+       * anclado bajo el cursor. El modo manual se activa al primer movimiento. */
+      const priceDrag = this._priceDrag;
+      const dy = pos.y - priceDrag.startY;
+      if (!priceDrag.moved && Math.abs(dy) > 1) priceDrag.moved = true;
+      if (priceDrag.moved) {
+        if (this._priceScaleMode !== 'manual') {
+          this._manualScale = { min: priceDrag.startScale.min, max: priceDrag.startScale.max };
+          this._priceScaleMode = 'manual';
+          this._scaleDirty = true;
+          this._ticksDirty = true;
+          this._emitPriceScale(true);
+        }
+        const next = priceScaleForDrag(priceDrag.startScale, priceDrag.anchorPrice, dy);
+        if (next) {
+          this._manualScale = next;
+          this._scaleDirty = true;
+          this._ticksDirty = true;
+          this._emitPriceScale(false);
+          this.requestDraw();
+        }
+      }
+      this._syncCursor(pos);
+      return;
+    }
+    if (this._timeAxisDrag) {
+      /* Zoom horizontal (SPEC §26) anclado al punto de arrastre. */
+      const timeDrag = this._timeAxisDrag;
+      const dx = pos.x - timeDrag.startX;
+      if (!timeDrag.moved && Math.abs(dx) > 1) timeDrag.moved = true;
+      if (timeDrag.moved) {
+        const next = timeViewForAxisDrag(
+          timeDrag.startView, timeDrag.anchor, timeDrag.startBarSpacing, dx, MIN_BARS, this._spanCap()
+        );
+        const clamped = clampViewPosition(next, this._candles.length);
+        this._applyView(clamped.from, clamped.to);
+      }
+      this._syncCursor(pos);
+      return;
+    }
     if (this._paneDrag) {
       const usableH = this._paneDrag.usableH > 0 ? this._paneDrag.usableH : 1;
       const ratio = (usableH - pos.y) / usableH;
@@ -2893,6 +3215,31 @@
   };
 
   Chart.prototype._handlePointerUp = function (e) {
+    if (this._priceDrag) {
+      const priceDrag = this._priceDrag;
+      this._priceDrag = null;
+      try {
+        if (this.container.releasePointerCapture && priceDrag.id !== undefined) {
+          this.container.releasePointerCapture(priceDrag.id);
+        }
+      } catch (_) { /* sin captura */ }
+      this._emitPriceScale(true);
+      if (priceDrag.moved) this._suppressNextClick();
+      this._syncCursor(this._eventPos(e));
+      return;
+    }
+    if (this._timeAxisDrag) {
+      const timeDrag = this._timeAxisDrag;
+      this._timeAxisDrag = null;
+      try {
+        if (this.container.releasePointerCapture && timeDrag.id !== undefined) {
+          this.container.releasePointerCapture(timeDrag.id);
+        }
+      } catch (_) { /* sin captura */ }
+      if (timeDrag.moved) this._suppressNextClick();
+      this._syncCursor(this._eventPos(e));
+      return;
+    }
     if (this._paneDrag) {
       const paneDrag = this._paneDrag;
       this._paneDrag = null;
@@ -2920,6 +3267,29 @@
   };
 
   Chart.prototype._handlePointerCancel = function () {
+    if (this._priceDrag) {
+      const priceDrag = this._priceDrag;
+      this._priceDrag = null;
+      try {
+        if (this.container.releasePointerCapture && priceDrag.id !== undefined) {
+          this.container.releasePointerCapture(priceDrag.id);
+        }
+      } catch (_) { /* sin captura */ }
+      this._emitPriceScale(true);
+      this._setCursor('crosshair');
+      return;
+    }
+    if (this._timeAxisDrag) {
+      const timeDrag = this._timeAxisDrag;
+      this._timeAxisDrag = null;
+      try {
+        if (this.container.releasePointerCapture && timeDrag.id !== undefined) {
+          this.container.releasePointerCapture(timeDrag.id);
+        }
+      } catch (_) { /* sin captura */ }
+      this._setCursor('crosshair');
+      return;
+    }
     if (this._paneDrag) {
       const paneDrag = this._paneDrag;
       this._paneDrag = null;
@@ -2939,15 +3309,17 @@
 
   Chart.prototype._handlePointerLeave = function () {
     if (this._destroyed) return;
-    if (this._paneHover) {
-      this._paneHover = false;
-      this.requestDraw();
-    }
+    let redraw = false;
+    if (this._paneHover) { this._paneHover = false; redraw = true; }
+    if (this._priceAxisHover) { this._priceAxisHover = false; redraw = true; }
+    if (this._timeAxisHover) { this._timeAxisHover = false; redraw = true; }
+    if (redraw) this.requestDraw();
     this._hideCrosshair();
   };
 
   Chart.prototype._handleWheel = function (e) {
-    if (this._destroyed || !this._candles.length || this._paneDrag) return;
+    if (this._destroyed || !this._candles.length) return;
+    if (this._paneDrag || this._priceDrag || this._timeAxisDrag) return;
     try { e.preventDefault(); } catch (_) { /* ignore */ }
     const g = this._syncGeometry();
     const pos = this._eventPos(e);
@@ -2984,9 +3356,20 @@
 
   Chart.prototype._handleDblClick = function (e) {
     if (this._destroyed) return;
-    const info = this._pointInfo(this._eventPos(e));
+    const pos = this._eventPos(e);
+    const g = this._syncGeometry();
+    const info = this._pointInfo(pos);
+    const axis = axisAt(g, pos);
+    const payload = { x: info.x, y: info.y, index: info.index, price: info.price, axis: axis, event: e };
+    /* SPEC §26: doble clic en el eje de precio => autoescala; en el de tiempo
+     * => fitContent. En el área de velas se mantiene el comportamiento previo. */
+    if (axis === 'price') {
+      this.setPriceScaleMode('auto');
+      emit('chart:dblclick', payload);
+      return;
+    }
     this.fitContent();
-    emit('chart:dblclick', { x: info.x, y: info.y, index: info.index, price: info.price, event: e });
+    emit('chart:dblclick', payload);
   };
 
   Chart.prototype._handleContextMenu = function (e) {
@@ -3059,6 +3442,11 @@
     clampPaneRatio: clampPaneRatio,
     shouldCompress: shouldCompress,
     compressCandles: compressCandles,
+    clampPriceScale: clampPriceScale,
+    priceScaleForDrag: priceScaleForDrag,
+    barSpacingForAxisDrag: barSpacingForAxisDrag,
+    timeViewForAxisDrag: timeViewForAxisDrag,
+    axisAt: axisAt,
     zoomView: zoomView,
     panView: panView,
     clampViewPosition: clampViewPosition,
@@ -3086,3 +3474,5 @@
   Chart.DEFAULTS = DEFAULTS;
   Chart.version = '1.0.0';
 })(typeof window !== 'undefined' ? window : globalThis);
+
+

@@ -2264,6 +2264,7 @@
       ['Selección', 'Coordenadas exactas (fecha/hora/precio) y nota del dibujo'],
       ['Supr', 'Eliminar el dibujo seleccionado'],
       ['Esc', 'Cancelar / cerrar menús'],
+      ['Ejes', 'Arrastra el eje de precio (vertical) o de tiempo (horizontal); doble clic restablece'],
       ['Rueda', 'Zoom del gráfico'],
       ['Arrastrar', 'Desplazar el gráfico'],
       ['Doble clic', 'Reiniciar la vista']
@@ -2309,6 +2310,20 @@
       if (!chart) return;
       if (state.range !== 'auto' && typeof chart.fitAll === 'function') chart.fitAll();
       else if (chart.fitContent) chart.fitContent();
+    });
+    on('#btnResetScales', 'click', function () {
+      if (!chart) return;
+      if (state.range !== 'auto') {
+        state.range = 'auto';
+        saveState();
+        updateRangeButtons();
+        loadSymbol({ force: true });
+        U.toast('Vista y escalas restablecidas.', 'info', 2000);
+        return;
+      }
+      if (typeof chart.resetScales === 'function') chart.resetScales();
+      else if (chart.fitContent) chart.fitContent();
+      U.toast('Escalas restablecidas.', 'info', 2000);
     });
     on('#btnSnapshot', 'click', snapshotChart);
     on('#btnCollapseLeft', 'click', function () { toggleCollapse('left'); });

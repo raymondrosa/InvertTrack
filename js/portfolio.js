@@ -152,18 +152,26 @@
   /* ============================================================
    * Lógica pura (testeable en node)
    * ============================================================ */
+  /** Normaliza `openedAt`: acepta segundos Unix (10 dígitos) o milisegundos. */
+  function openedAtMs(value) {
+    if (!isNum(value) || value <= 0) return null;
+    if (value > 1e8 && value < 1e12) return value * 1000;
+    return value;
+  }
+
   function sanitizePosition(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const symbolId = typeof raw.symbolId === 'string' ? raw.symbolId.trim() : '';
     const qty = toNum(raw.qty);
     const avgPrice = toNum(raw.avgPrice);
     if (!symbolId || !isNum(qty) || qty <= 0 || !isNum(avgPrice) || avgPrice <= 0) return null;
+    const openedAt = openedAtMs(raw.openedAt);
     return {
       id: (typeof raw.id === 'string' && raw.id) ? raw.id : U.uid('pos'),
       symbolId: symbolId,
       qty: qty,
       avgPrice: avgPrice,
-      openedAt: isNum(raw.openedAt) ? raw.openedAt : Date.now(),
+      openedAt: openedAt === null ? Date.now() : openedAt,
       note: typeof raw.note === 'string' ? raw.note.slice(0, 200) : '',
       showEntryRay: raw.showEntryRay === true
     };
@@ -173,7 +181,7 @@
     const out = { cash: 0, currency: 'USD', positions: [] };
     if (!raw || typeof raw !== 'object') return out;
     const cash = toNum(raw.cash);
-    if (isNum(cash)) out.cash = cash;
+    if (isNum(cash)) out.cash = Math.max(0, cash);
     if (typeof raw.currency === 'string' && /^[A-Za-z]{2,4}$/.test(raw.currency.trim())) {
       out.currency = raw.currency.trim().toUpperCase();
     }
@@ -187,17 +195,49 @@
 
   function positionMetrics(position, quote) {
     const p = position || {};
-    const qty = toNum(p.qty);
-    const avg = toNum(p.avgPrice);
-    const invested = isNum(qty) && isNum(avg) ? qty * avg : 0;
-    const quotedPrice = quote && isNum(quote.price) ? quote.price : null;
+    const qtyRaw = toNum(p.qty);
+    const avgRaw = toNum(p.avgPrice);
+    const qty = isNum(qtyRaw) ? qtyRaw : 0;
+    const avg = isNum(avgRaw) ? avgRaw : 0;
+    const invested = qty * avg;
+    // Una cotización solo es válida si el precio es finito y positivo.
+    const quotedPrice = quote && isNum(quote.price) && quote.price > 0 ? quote.price : null;
     const estimated = quotedPrice === null;
-    const mark = estimated ? (isNum(avg) ? avg : 0) : quotedPrice;
-    const value = isNum(qty) ? qty * mark : 0;
-    const pnl = estimated ? 0 : qty * (quotedPrice - avg);
-    const pnlPct = (estimated || !(avg > 0)) ? 0 : ((quotedPrice - avg) / avg) * 100;
-    const dayPnl = (!estimated && isNum(quote.change)) ? quote.change * qty : 0;
-    const dayPct = (!estimated && isNum(quote.changePct)) ? quote.changePct : null;
+    const mark = estimated ? avg : quotedPrice;
+    const value = qty * mark;
+    const pnl = estimated ? 0 : value - invested;
+    const pnlPct = invested > 0 ? (pnl / invested) * 100 : 0;
+
+    /* P&L del día: usar change/changePct y derivar el que falte (SPEC §27). */
+    let dayPnl = 0;
+    let dayPct = null;
+    if (!estimated) {
+      const changeRaw = toNum(quote.change);
+      const pctRaw = toNum(quote.changePct);
+      const hasChange = isNum(changeRaw);
+      const hasPct = isNum(pctRaw);
+      if (hasChange) {
+        dayPnl = changeRaw * qty;
+        if (hasPct) {
+          dayPct = pctRaw;
+        } else {
+          const previous = quotedPrice - changeRaw;
+          dayPct = previous > 0 ? (changeRaw / previous) * 100 : null;
+        }
+      } else if (hasPct) {
+        const denom = 1 + pctRaw / 100;
+        if (denom > 0) {
+          const previous = quotedPrice / denom;
+          if (isNum(previous) && previous > 0) {
+            dayPnl = (quotedPrice - previous) * qty;
+            dayPct = pctRaw;
+          }
+        }
+      }
+    }
+    if (!isNum(dayPnl)) dayPnl = 0;
+    if (!isNum(dayPct)) dayPct = null;
+
     return {
       id: p.id,
       symbolId: p.symbolId,
@@ -205,7 +245,7 @@
       note: p.note || '',
       qty: qty,
       avgPrice: avg,
-      openedAt: isNum(p.openedAt) ? p.openedAt : null,
+      openedAt: openedAtMs(p.openedAt),
       showEntryRay: p.showEntryRay === true,
       invested: invested,
       price: estimated ? null : quotedPrice,
@@ -260,19 +300,42 @@
     };
   }
 
-  /** Asignación por activo (peso % sobre el valor de mercado de las posiciones). */
+  /** Asignación por activo: agrupa por symbolId y suma su valor (SPEC §27). */
   function allocation(input) {
     const rows = Array.isArray(input) ? input : (input && Array.isArray(input.rows) ? input.rows : []);
-    let total = 0;
-    rows.forEach(function (r) { total += isNum(r.value) ? r.value : 0; });
-    const out = rows.map(function (r) {
+    const groups = Object.create(null);
+    const order = [];
+    rows.forEach(function (r) {
+      if (!r) return;
+      const symbolId = r.symbolId === null || r.symbolId === undefined ? '' : String(r.symbolId);
       const value = isNum(r.value) ? r.value : 0;
+      let group = groups[symbolId];
+      if (!group) {
+        group = groups[symbolId] = {
+          id: r.id,
+          symbolId: symbolId,
+          symbolLabel: r.symbolLabel || symbolLabel(symbolId),
+          value: 0,
+          ids: [],
+          count: 0
+        };
+        order.push(group);
+      }
+      group.value += value;
+      if (r.id && group.ids.indexOf(r.id) < 0) group.ids.push(r.id);
+      group.count++;
+    });
+    let total = 0;
+    order.forEach(function (g) { total += g.value; });
+    const out = order.map(function (g) {
       return {
-        id: r.id,
-        symbolId: r.symbolId,
-        symbolLabel: r.symbolLabel || symbolLabel(r.symbolId),
-        value: value,
-        weight: total > 0 ? (value / total) * 100 : 0
+        id: g.id,
+        symbolId: g.symbolId,
+        symbolLabel: g.symbolLabel,
+        value: g.value,
+        weight: total > 0 ? (g.value / total) * 100 : 0,
+        ids: g.ids.slice(),
+        count: g.count
       };
     });
     out.sort(function (a, b) { return b.value - a.value; });
@@ -355,7 +418,8 @@
     const p = position || {};
     const qty = toNum(p.qty);
     const avg = toNum(p.avgPrice);
-    const date = shortEntryDate(isNum(p.openedAt) ? p.openedAt : 0);
+    const opened = openedAtMs(p.openedAt);
+    const date = shortEntryDate(opened === null ? 0 : opened);
     let label = 'Compra ' + (isNum(qty) ? U.fmt.qty(qty) : '—') +
       ' @ ' + (isNum(avg) ? U.fmt.price(avg) : '—');
     if (date) label += ' · ' + date;
@@ -381,11 +445,12 @@
       if (!p || p.showEntryRay !== true) return;
       if (filter && String(p.symbolId) !== filter) return;
       const quote = map[p.symbolId];
-      const quotePrice = quote && isNum(quote.price) ? quote.price : null;
+      const quotePrice = quote && isNum(quote.price) && quote.price > 0 ? quote.price : null;
+      const opened = openedAtMs(p.openedAt);
       out.push({
         positionId: p.id,
         symbolId: p.symbolId,
-        t: (isNum(p.openedAt) ? p.openedAt : 0) / 1000,
+        t: (opened === null ? 0 : opened) / 1000,
         price: p.avgPrice,
         qty: p.qty,
         label: entryLabel(p),
@@ -804,7 +869,8 @@
     node.appendChild(U.el('span', {},
       'Concentración: ',
       U.el('b', {}, c.symbolLabel || c.symbolId || '—'),
-      ' representa ' + U.fmt.pct(c.weight, 1, false) + ' del valor de la cartera (más del ' + CONCENTRATION_LIMIT + ' %). ',
+      ' representa ' + U.fmt.pct(c.weight, 1, false) +
+      ' del valor de las posiciones (sin efectivo; más del ' + CONCENTRATION_LIMIT + ' %). ',
       'Diversificar reduce el riesgo por activo.'));
     node.classList.remove('hidden');
   }
