@@ -1675,3 +1675,69 @@ html[data-view="mobile"] .toolbar-right { gap: 3px; }
   color: var(--text-3);
   margin-bottom: 6px;
 }
+
+/* ============================================================
+   12. RANGOS HISTÓRICOS Y DIVISORES REDIMENSIONABLES
+   ============================================================ */
+.range-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  flex: none;
+}
+.range-btn {
+  height: 26px;
+  min-width: 28px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.range-btn:hover { background: var(--bg-2); color: var(--text); }
+.range-btn.active {
+  background: rgba(245, 166, 35, 0.14);
+  border-color: rgba(245, 166, 35, 0.45);
+  color: var(--warn);
+}
+
+html[data-view="tablet"] .range-bar { margin-left: 0; border-left: 0; padding-left: 0; flex-wrap: wrap; }
+html[data-view="mobile"] .range-bar { margin-left: 0; border-left: 0; padding-left: 0; flex-wrap: wrap; width: 100%; order: 5; }
+html[data-view="mobile"] .range-btn { font-size: 10px; height: 24px; padding: 0 6px; }
+
+/* Divisores para cambiar el ancho de los paneles (horizontal) */
+.resizer {
+  flex: 0 0 5px;
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  z-index: 70;
+  touch-action: none;
+}
+.resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--border);
+  transition: background 0.12s;
+}
+.resizer:hover::after,
+.resizer.dragging::after { background: var(--accent); }
+.app.left-collapsed .resizer-left { display: none; }
+.app.right-collapsed .resizer-right { display: none; }
+html[data-view="mobile"] .resizer { display: none; }
+
+/* En móvil los paneles son superposiciones: el ancho personalizado no aplica */
+html[data-view="mobile"] .left-panel { width: 250px !important; }
+html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
