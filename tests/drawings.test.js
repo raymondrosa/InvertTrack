@@ -1237,6 +1237,200 @@ test('syncPositionRays: source/positionId/label persisten al cambiar de símbolo
 });
 
 /* ============================================================
+ * 13. Marca del último toque del precio de compra (SPEC §28)
+ * ============================================================ */
+test('cleanDrawing conserva y valida lastTouchT/lastTouchLabel', function () {
+  const d = D._test.cleanDrawing({
+    type: 'ray', source: 'position', positionId: 'p1',
+    points: [{ t: 1, price: 2 }, { t: 3, price: 2 }],
+    label: 'Compra',
+    lastTouchT: 1700100000.6,
+    lastTouchLabel: '  03   dic '
+  });
+  assert.ok(d, 'debería aceptar el rayo de entrada');
+  assert.strictEqual(d.lastTouchT, 1700100001, 'lastTouchT se redondea a segundos');
+  assert.strictEqual(d.lastTouchLabel, '03 dic');
+  // Valores inválidos se descartan.
+  [0, -5, NaN, Infinity, '1700', null].forEach(function (bad) {
+    const b = D._test.cleanDrawing({
+      type: 'ray', source: 'position', positionId: 'p1',
+      points: [{ t: 1, price: 2 }, { t: 3, price: 2 }],
+      lastTouchT: bad, lastTouchLabel: 'x'
+    });
+    assert.strictEqual(b.lastTouchT, undefined, 'lastTouchT inválido: ' + String(bad));
+    assert.strictEqual(b.lastTouchLabel, undefined);
+  });
+  // Etiqueta larga se recorta a ~40.
+  const longLabel = D._test.cleanDrawing({
+    type: 'ray', source: 'position', positionId: 'p1',
+    points: [{ t: 1, price: 2 }, { t: 3, price: 2 }],
+    lastTouchT: 10, lastTouchLabel: 'x'.repeat(90)
+  });
+  assert.strictEqual(longLabel.lastTouchLabel.length, D._test.LAST_TOUCH_LABEL_MAX);
+  // Ida y vuelta de serialización.
+  const back = D._test.deserialize(D._test.serialize([d]));
+  assert.strictEqual(back[0].lastTouchT, d.lastTouchT);
+  assert.strictEqual(back[0].lastTouchLabel, d.lastTouchLabel);
+});
+
+test('syncPositionRays: guarda y actualiza lastTouchT/lastTouchLabel', function () {
+  D.setSymbol('SYNCTOUCH');
+  const base = {
+    positionId: 'tp1', symbolId: 'SYNCTOUCH', t: 1700000000, price: 50000,
+    label: 'Compra 0,5 @ 50.000', color: '#26a69a'
+  };
+  let res = D.syncPositionRays([Object.assign({}, base, {
+    lastTouchT: 1700100000.6, lastTouchLabel: '  03   dic '
+  })]);
+  assert.deepStrictEqual(res, { created: 1, updated: 0, removed: 0 });
+  let ray = D.getDrawings()[0];
+  assert.strictEqual(ray.lastTouchT, 1700100001);
+  assert.strictEqual(ray.lastTouchLabel, '03 dic');
+  assert.strictEqual(ray.label, 'Compra 0,5 @ 50.000');
+
+  assert.strictEqual(D.setNote(ray.id, 'Nota intacta'), true);
+  let events = 0;
+  const off = IV.util.bus.on('drawings:changed', function () { events++; });
+  try {
+    res = D.syncPositionRays([Object.assign({}, base, {
+      lastTouchT: 1700200000, lastTouchLabel: '04 dic'
+    })]);
+  } finally { off(); }
+  assert.deepStrictEqual(res, { created: 0, updated: 1, removed: 0 });
+  assert.ok(events >= 1, 'debería emitir al cambiar lastTouchT');
+  ray = D.getDrawings()[0];
+  assert.strictEqual(ray.lastTouchT, 1700200000);
+  assert.strictEqual(ray.lastTouchLabel, '04 dic');
+  assert.strictEqual(ray.label, 'Compra 0,5 @ 50.000', 'label de compra intacto');
+  assert.strictEqual(ray.color, '#26a69a');
+  assert.ok(ray.note && ray.note.text === 'Nota intacta', 'la nota debe conservarse');
+  // Misma entrada: sin cambios.
+  assert.deepStrictEqual(D.syncPositionRays([Object.assign({}, base, {
+    lastTouchT: 1700200000, lastTouchLabel: '04 dic'
+  })]), { created: 0, updated: 0, removed: 0 });
+});
+
+test('syncPositionRays: elimina lastTouchT/label si dejan de venir', function () {
+  const base = {
+    positionId: 'tp1', symbolId: 'SYNCTOUCH', t: 1700000000, price: 50000,
+    label: 'Compra 0,5 @ 50.000', color: '#26a69a'
+  };
+  const res = D.syncPositionRays([base]);
+  assert.deepStrictEqual(res, { created: 0, updated: 1, removed: 0 });
+  const ray = D.getDrawings()[0];
+  assert.strictEqual(ray.lastTouchT, undefined);
+  assert.strictEqual(ray.lastTouchLabel, undefined);
+  assert.ok(ray.note && ray.note.text === 'Nota intacta', 'la nota sigue intacta');
+  // Sin toque, solo rayo base y label de compra.
+  assert.strictEqual(ray.label, 'Compra 0,5 @ 50.000');
+});
+
+test('syncPositionRays: ignora lastTouchT inválidos y label sin tiempo', function () {
+  D.setSymbol('SYNCTOUCHBAD');
+  const base = { positionId: 'bad', symbolId: 'SYNCTOUCHBAD', t: 1000, price: 10, label: 'Compra' };
+  assert.deepStrictEqual(D.syncPositionRays([base]), { created: 1, updated: 0, removed: 0 });
+  assert.strictEqual(D.getDrawings()[0].lastTouchT, undefined);
+  // Fija una marca válida y comprueba que cada valor inválido la elimina.
+  const badValues = [NaN, 0, -5, '1700', Infinity, null, undefined];
+  badValues.forEach(function (bad) {
+    D.syncPositionRays([Object.assign({}, base, { lastTouchT: 5000, lastTouchLabel: '09 dic' })]);
+    assert.strictEqual(D.getDrawings()[0].lastTouchT, 5000);
+    const res = D.syncPositionRays([Object.assign({}, base, { lastTouchT: bad, lastTouchLabel: 'x' })]);
+    assert.deepStrictEqual(res, { created: 0, updated: 1, removed: 0 },
+      'debería eliminar la marca con ' + String(bad));
+    const ray = D.getDrawings()[0];
+    assert.strictEqual(ray.lastTouchT, undefined, 'lastTouchT inválido no debe guardarse: ' + String(bad));
+    assert.strictEqual(ray.lastTouchLabel, undefined);
+  });
+  // Label sin lastTouchT tampoco se guarda.
+  const res = D.syncPositionRays([Object.assign({}, base, { lastTouchLabel: 'solo etiqueta' })]);
+  assert.deepStrictEqual(res, { created: 0, updated: 0, removed: 0 });
+  assert.strictEqual(D.getDrawings()[0].lastTouchLabel, undefined);
+});
+
+test('syncPositionRays: no toca otros dibujos y conserva el resto de props', function () {
+  D.setSymbol('SYNCTOUCHMIX');
+  D.importData([
+    { id: 'trendT', type: 'trendline', points: [{ t: 1, price: 2 }, { t: 3, price: 4 }], color: '#f5a623' },
+    { id: 'normalRayT', type: 'ray', points: [{ t: 1, price: 2 }, { t: 3, price: 4 }] },
+    { id: 'cmT', type: 'comment', points: [{ t: 1000, price: 10 }], text: 'Comentario', author: 'Ana' }
+  ]);
+  let res = D.syncPositionRays([{
+    positionId: 'mix1', symbolId: 'SYNCTOUCHMIX', t: 1000, price: 50,
+    label: 'Entrada', color: '#2962ff', lastTouchT: 2000, lastTouchLabel: '02 dic'
+  }]);
+  assert.deepStrictEqual(res, { created: 1, updated: 0, removed: 0 });
+  const autoRay = D.getDrawings().filter(function (d) { return d.source === 'position'; })[0];
+  assert.strictEqual(autoRay.lastTouchT, 2000);
+  assert.strictEqual(autoRay.lastTouchLabel, '02 dic');
+  const others = D.getDrawings().filter(function (d) { return d.id !== autoRay.id; });
+  assert.strictEqual(others.length, 3);
+  assert.ok(others.some(function (d) { return d.id === 'trendT' && d.color === '#f5a623'; }));
+  assert.ok(others.some(function (d) { return d.id === 'normalRayT' && !d.source; }));
+  assert.ok(others.some(function (d) { return d.id === 'cmT' && d.text === 'Comentario'; }));
+  // Eliminar el rayo no toca a los demás.
+  res = D.syncPositionRays([]);
+  assert.deepStrictEqual(res, { created: 0, updated: 0, removed: 1 });
+  assert.strictEqual(D.getDrawings().length, 3);
+});
+
+test('syncPositionRays: lastTouchT/label persisten y viajan en export/import', function () {
+  D.setSymbol('SYNCTOUCHP');
+  D.syncPositionRays([{
+    positionId: 'pt', symbolId: 'SYNCTOUCHP', t: 1700000000, price: 42,
+    label: 'Compra', color: '#26a69a', lastTouchT: 1700300000, lastTouchLabel: '05 dic'
+  }]);
+  assert.strictEqual(D.save(), true);
+  const exp = D.exportData();
+  const dump = exp.drawings.filter(function (d) { return d.source === 'position'; })[0];
+  assert.ok(dump, 'exportData debe incluir el rayo');
+  assert.strictEqual(dump.lastTouchT, 1700300000);
+  assert.strictEqual(dump.lastTouchLabel, '05 dic');
+  D.setSymbol('OTROTOUCH');
+  D.setSymbol('SYNCTOUCHP');
+  const list = D.getDrawings();
+  assert.strictEqual(list[0].lastTouchT, 1700300000);
+  assert.strictEqual(list[0].lastTouchLabel, '05 dic');
+  // Reimportar un rayo con marca de toque la conserva.
+  const n = D.importData([{
+    type: 'ray', source: 'position', positionId: 'imp', points: [{ t: 1, price: 2 }, { t: 3, price: 2 }],
+    lastTouchT: 123.6, lastTouchLabel: '01 dic'
+  }]);
+  assert.strictEqual(n, 1);
+  const imported = D.getDrawings()[0];
+  assert.strictEqual(imported.lastTouchT, 124);
+  assert.strictEqual(imported.lastTouchLabel, '01 dic');
+});
+
+test('lastTouchLayout: punto, línea y etiqueta encima con clamp al plot', function () {
+  const plot = { x: 0, y: 0, w: 400, h: 200 };
+  const lay = D._test.lastTouchLayout(200, 100, 80, plot, null);
+  assert.strictEqual(lay.x, 200);
+  assert.strictEqual(lay.y, 100);
+  assert.strictEqual(lay.lineEndX, 400, 'la línea llega al borde derecho');
+  assert.ok(lay.labelBox.w >= 80 + 2 * 2);
+  assert.ok(lay.labelBox.y + lay.labelBox.h <= 100, 'la etiqueta va encima del punto');
+  assert.ok(lay.labelBox.x >= plot.x + 3);
+  assert.ok(lay.labelBox.x + lay.labelBox.w <= plot.x + plot.w - 3);
+
+  // Evita tapar el chip de compra: se coloca por encima o debajo de él.
+  const originChip = { x: 150, y: 85, w: 120, h: 30 };
+  const withChip = D._test.lastTouchLayout(200, 100, 80, plot, originChip);
+  assert.strictEqual(D._test.boxesOverlap(withChip.labelBox, originChip), false,
+    'la etiqueta no debe tapar el chip de compra');
+  assert.ok(withChip.labelBox.y >= plot.y + 3);
+  assert.ok(withChip.labelBox.y + withChip.labelBox.h <= plot.y + plot.h - 3);
+
+  // Cerca del borde derecho: la caja se recorta al plot.
+  const right = D._test.lastTouchLayout(395, 100, 200, plot, null);
+  assert.ok(right.labelBox.x + right.labelBox.w <= plot.x + plot.w - 3 + 1e-9);
+  // Cerca del borde inferior: no se sale por abajo.
+  const bottom = D._test.lastTouchLayout(200, 195, 80, plot, null);
+  assert.ok(bottom.labelBox.y + bottom.labelBox.h <= plot.y + plot.h - 3 + 1e-9);
+  assert.ok(bottom.labelBox.y >= plot.y);
+});
+
+/* ============================================================
  * Resultado
  * ============================================================ */
 console.log('\nOK ' + checks + ' pruebas');

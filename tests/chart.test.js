@@ -787,6 +787,222 @@ test('setPaneRatio() clampa 0.12–0.5, recalcula geometría y avisa (fake chart
 });
 
 /* ============================================================
+ * SPEC §26: barras de ajuste de escala (precio vertical y tiempo horizontal)
+ * ============================================================ */
+test('clampPriceScale valida, ordena y descarta rangos no usables', function () {
+  assert.deepStrictEqual(P.clampPriceScale(10, 20), { min: 10, max: 20 });
+  assert.deepStrictEqual(P.clampPriceScale(20, 10), { min: 10, max: 20 });
+  assert.deepStrictEqual(P.clampPriceScale('95', '105'), { min: 95, max: 105 });
+  assert.strictEqual(P.clampPriceScale(10, 10), null);
+  assert.strictEqual(P.clampPriceScale(NaN, 10), null);
+  assert.strictEqual(P.clampPriceScale(0, Infinity), null);
+  assert.strictEqual(P.clampPriceScale(undefined, undefined), null);
+});
+
+test('priceScaleForDrag estira/comprime anclado al precio y sin NaN', function () {
+  const start = { min: 90, max: 110 };
+  const zoomIn = P.priceScaleForDrag(start, 100, 90);
+  assert.ok(zoomIn && (zoomIn.max - zoomIn.min) < 20, 'dy>0 debe comprimir el rango (zoom vertical in)');
+  const zoomOut = P.priceScaleForDrag(start, 100, -90);
+  assert.ok(zoomOut && (zoomOut.max - zoomOut.min) > 20, 'dy<0 debe estirar el rango');
+  /* El precio anclado (100) debe quedar a la misma altura con la nueva escala. */
+  const g1 = makeGeo({ from: 0, to: 234 }, start.min, start.max);
+  const g2 = makeGeo({ from: 0, to: 234 }, zoomIn.min, zoomIn.max);
+  approx(P.yForPrice(g1, 100), P.yForPrice(g2, 100), 1e-6);
+  /* Ancla fuera del rango se acota y el resultado sigue siendo usable. */
+  const fuera = P.priceScaleForDrag(start, 500, 50);
+  assert.ok(fuera && isFinite(fuera.min) && isFinite(fuera.max) && fuera.max > fuera.min);
+  /* Factores extremos quedan acotados y nunca dan NaN/Infinity. */
+  [1e9, -1e9, NaN, Infinity, undefined].forEach(function (dy) {
+    const r = P.priceScaleForDrag(start, 100, dy);
+    if (r) assert.ok(isFinite(r.min) && isFinite(r.max) && r.max > r.min, 'resultado no finito para dy=' + dy);
+  });
+  assert.strictEqual(P.priceScaleForDrag(null, 100, 10), null);
+  assert.strictEqual(P.priceScaleForDrag({ min: 5, max: 5 }, 100, 10), null);
+});
+
+test('barSpacingForAxisDrag respeta dirección, clamp y sin NaN', function () {
+  assert.ok(P.barSpacingForAxisDrag(4, 120) > 4, 'dx>0 separa más las velas');
+  assert.ok(P.barSpacingForAxisDrag(4, -120) < 4, 'dx<0 junta más las velas');
+  approx(P.barSpacingForAxisDrag(4, 0), 4, 1e-9);
+  assert.strictEqual(P.barSpacingForAxisDrag(4, 1e9, 1, 10), 10);
+  assert.strictEqual(P.barSpacingForAxisDrag(4, -1e9, 1, 10), 1);
+  [NaN, Infinity, -Infinity, undefined, null].forEach(function (v) {
+    const bs = P.barSpacingForAxisDrag(v, v, 0.5, 40);
+    assert.ok(isFinite(bs) && bs > 0, 'barSpacing no finito para ' + v);
+  });
+});
+
+test('timeViewForAxisDrag ancla el punto de arrastre y acota el zoom', function () {
+  const view = { from: 100, to: 260 };
+  const anchor = 130;
+  const g1 = makeGeo(view);
+  const zoomIn = P.timeViewForAxisDrag(view, anchor, 4, 120, 20, 900);
+  assert.ok((zoomIn.to - zoomIn.from) < 160, 'dx>0 debe hacer zoom horizontal in');
+  const g2 = makeGeo(zoomIn);
+  approx(P.xForIndex(g1, anchor), P.xForIndex(g2, anchor), 1e-6);
+  const zoomOut = P.timeViewForAxisDrag(view, anchor, 4, -120, 20, 900);
+  assert.ok((zoomOut.to - zoomOut.from) > 160, 'dx<0 debe hacer zoom out');
+  const muyIn = P.timeViewForAxisDrag(view, anchor, 4, 1e9, 20, 300);
+  approx(muyIn.to - muyIn.from, 20, 1e-6);
+  const muyOut = P.timeViewForAxisDrag(view, anchor, 4, -1e9, 20, 300);
+  approx(muyOut.to - muyOut.from, 300, 1e-6);
+  const raro = P.timeViewForAxisDrag(null, 10, 4, NaN, 20, 900);
+  assert.ok(isFinite(raro.from) && isFinite(raro.to) && raro.to > raro.from);
+});
+
+test('axisAt detecta las barras de los ejes y la esquina inferior', function () {
+  const g = makeGeo({ from: 0, to: 234 });
+  assert.strictEqual(P.axisAt(g, { x: 960, y: 200 }), 'price');
+  assert.strictEqual(P.axisAt(g, { x: 400, y: 580 }), 'time');
+  assert.strictEqual(P.axisAt(g, { x: 400, y: 200 }), null);
+  assert.strictEqual(P.axisAt(g, { x: 960, y: 580 }), 'time', 'la esquina inferior derecha gana el eje temporal');
+  assert.strictEqual(P.axisAt(g, { x: 1001, y: 100 }), null);
+  assert.strictEqual(P.axisAt(null, { x: 0, y: 0 }), null);
+  const sinEje = makeGeo({ from: 0, to: 234 });
+  sinEje.priceAxis.w = 0;
+  assert.strictEqual(P.axisAt(sinEje, { x: 960, y: 200 }), null);
+});
+
+test('setPriceScaleMode() fija manual, congela y vuelve a auto (fake chart)', function () {
+  const fake = {
+    _destroyed: false,
+    _priceScaleMode: 'auto',
+    _manualScale: null,
+    _scale: { min: 90, max: 110 },
+    _scaleDirty: false,
+    _ticksDirty: false,
+    draws: 0,
+    emits: 0,
+    _ensureScale: function () {},
+    _emitPriceScale: function () { this.emits++; },
+    requestDraw: function () { this.draws++; }
+  };
+  assert.strictEqual(Chart.prototype.setPriceScaleMode.call(fake, 'manual', { min: 95, max: 105 }), true);
+  assert.strictEqual(fake._priceScaleMode, 'manual');
+  assert.deepStrictEqual(fake._manualScale, { min: 95, max: 105 });
+  assert.ok(fake._scaleDirty && fake._ticksDirty && fake.draws >= 1 && fake.emits >= 1);
+  assert.strictEqual(Chart.prototype.setPriceScaleMode.call(fake, 'manual'), true);
+  assert.deepStrictEqual(fake._manualScale, { min: 90, max: 110 }, 'sin rango congela el rango actual');
+  assert.strictEqual(Chart.prototype.setPriceScaleMode.call(fake, 'manual', { min: 10, max: 10 }), false, 'rango inválido');
+  assert.strictEqual(fake._priceScaleMode, 'manual');
+  assert.strictEqual(Chart.prototype.setPriceScaleMode.call(fake, 'auto'), true);
+  assert.strictEqual(fake._priceScaleMode, 'auto');
+  assert.strictEqual(fake._manualScale, null);
+  assert.strictEqual(Chart.prototype.setPriceScaleMode.call(fake, 'bogus'), false);
+  assert.strictEqual(Chart.prototype.setPriceScaleMode.call({ _destroyed: true }, 'auto'), false);
+});
+
+test('resetScales() vuelve a auto y hace fitContent (fake chart)', function () {
+  const fake = {
+    _destroyed: false,
+    _priceScaleMode: 'manual',
+    _manualScale: { min: 1, max: 2 },
+    _scaleDirty: false,
+    _ticksDirty: false,
+    fitted: 0,
+    emits: 0,
+    draws: 0,
+    fitContent: function () { this.fitted++; },
+    _emitPriceScale: function () { this.emits++; },
+    requestDraw: function () { this.draws++; }
+  };
+  assert.strictEqual(Chart.prototype.resetScales.call(fake), true);
+  assert.strictEqual(fake._priceScaleMode, 'auto');
+  assert.strictEqual(fake._manualScale, null);
+  assert.strictEqual(fake.fitted, 1, 'resetScales debe hacer fitContent');
+  assert.ok(fake.emits >= 1 && fake.draws >= 1);
+  assert.strictEqual(Chart.prototype.resetScales.call({ _destroyed: true }), false);
+});
+
+test('setData()/setTimeframe() resetean el modo manual (fake chart)', function () {
+  const fakeData = {
+    _destroyed: false,
+    _candles: [],
+    _priceScaleMode: 'manual',
+    _manualScale: { min: 1, max: 2 },
+    _dataState: 'loading',
+    _layoutDirty: false,
+    _renderFails: 0,
+    _scaleDirty: false,
+    _ticksDirty: false,
+    fitted: 0,
+    emits: 0,
+    _recomputeDerived: function () {},
+    fitContent: function () { this.fitted++; },
+    _emitPriceScale: function () { this.emits++; },
+    requestDraw: function () {}
+  };
+  Chart.prototype.setData.call(fakeData, [
+    { t: 1733251200, o: 1, h: 2, l: 0.5, c: 1.5, v: 1 },
+    { t: 1733254800, o: 1.5, h: 2.5, l: 1, c: 2, v: 1 }
+  ]);
+  assert.strictEqual(fakeData._priceScaleMode, 'auto', 'setData resetea la escala manual');
+  assert.strictEqual(fakeData._manualScale, null);
+  assert.ok(fakeData.fitted >= 1 && fakeData.emits >= 1);
+
+  const fakeTf = {
+    _destroyed: false,
+    _priceScaleMode: 'manual',
+    _manualScale: { min: 1, max: 2 },
+    _scaleDirty: false,
+    _ticksDirty: false,
+    _timeframe: '1h',
+    _intervalSec: 3600,
+    emits: 0,
+    _emitPriceScale: function () { this.emits++; },
+    requestDraw: function () {}
+  };
+  Chart.prototype.setTimeframe.call(fakeTf, '4h');
+  assert.strictEqual(fakeTf._priceScaleMode, 'auto');
+  assert.strictEqual(fakeTf._manualScale, null);
+  assert.ok(fakeTf.emits >= 1);
+});
+
+test('arrastre del eje de precio aplica escala manual sin iniciar pan (fake chart)', function () {
+  const fake = {
+    _destroyed: false,
+    _priceDrag: { startY: 200, startScale: { min: 90, max: 110 }, anchorPrice: 100, moved: false },
+    _priceScaleMode: 'manual',
+    _manualScale: { min: 90, max: 110 },
+    _scaleDirty: false,
+    _ticksDirty: false,
+    emits: 0,
+    _eventPos: function () { return { x: 960, y: 260 }; },
+    _syncCursor: function () {},
+    _emitPriceScale: function () { this.emits++; },
+    requestDraw: function () {}
+  };
+  Chart.prototype._handlePointerMove.call(fake, {});
+  assert.ok(fake._manualScale && (fake._manualScale.max - fake._manualScale.min) < 20, 'dy>0 comprime verticalmente');
+  assert.ok(fake.emits >= 1 && fake._scaleDirty);
+  assert.strictEqual(fake._drag, undefined, 'no debe iniciar pan');
+  assert.strictEqual(fake._priceDrag.moved, true);
+});
+
+test('arrastre del eje temporal aplica zoom sin iniciar pan (fake chart)', function () {
+  const fake = {
+    _destroyed: false,
+    _candles: new Array(900),
+    _timeAxisDrag: {
+      startX: 100, startView: { from: 100, to: 260 }, startBarSpacing: 5.85,
+      anchor: 130, minBarSpacing: 0.1, maxBarSpacing: 50, moved: false
+    },
+    applied: null,
+    _eventPos: function () { return { x: 220, y: 600 }; },
+    _syncCursor: function () {},
+    _spanCap: function () { return 900; },
+    _applyView: function (from, to) { this.applied = { from: from, to: to }; },
+    requestDraw: function () {}
+  };
+  Chart.prototype._handlePointerMove.call(fake, {});
+  assert.ok(fake.applied, 'debe aplicar una nueva vista');
+  assert.ok((fake.applied.to - fake.applied.from) < 160, 'dx>0 hace zoom horizontal in');
+  assert.strictEqual(fake._drag, undefined, 'no debe iniciar pan');
+  assert.strictEqual(fake._timeAxisDrag.moved, true);
+});
+
+/* ============================================================
  * Resultado
  * ============================================================ */
 if (failures.length) {

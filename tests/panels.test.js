@@ -713,6 +713,194 @@ test('las funciones puras no lanzan con entradas extremas', function () {
 });
 
 /* ============================================================
+ * 13. Invariantes matemáticos de la cartera (SPEC §27)
+ * ============================================================ */
+function near(a, b, tol) {
+  return typeof a === 'number' && typeof b === 'number' &&
+    isFinite(a) && isFinite(b) && Math.abs(a - b) <= (tol == null ? 1e-6 : tol);
+}
+
+test('invariantes: P&L = valor - invertido por fila y total; pesos suman 100', function () {
+  let seed = 12345;
+  const rnd = function () {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const positions = [];
+  for (let i = 0; i < 12; i++) {
+    positions.push({
+      id: 'ip' + i,
+      symbolId: 'SYM' + (i % 4),
+      qty: Math.round((0.01 + rnd() * 20) * 1000) / 1000,
+      avgPrice: Math.round((1 + rnd() * 500) * 100) / 100,
+      openedAt: Date.now() - Math.floor(rnd() * 100) * 86400000,
+      note: '',
+      showEntryRay: rnd() > 0.5
+    });
+  }
+  const quotes = {};
+  positions.forEach(function (p) {
+    if (quotes[p.symbolId]) return;
+    const price = Math.round(p.avgPrice * (0.5 + rnd() * 1.5) * 100) / 100;
+    const change = Math.round(price * (rnd() - 0.4) * 0.1 * 100) / 100;
+    quotes[p.symbolId] = {
+      price: price,
+      change: change,
+      changePct: (change / (price - change)) * 100
+    };
+  });
+  const t = pc.totals(positions, quotes);
+  assert.strictEqual(t.rows.length, 12);
+  t.rows.forEach(function (r) {
+    assert.ok(near(r.pnl, r.value - r.invested, 0.01), 'fila pnl = value - invested');
+    assert.ok(near(r.pnlPct, r.invested > 0 ? (r.pnl / r.invested) * 100 : 0, 1e-6),
+      'fila pnlPct coherente');
+    assert.ok(isFinite(r.dayPnl), 'fila dayPnl finito');
+    assert.ok(r.dayPct === null || isFinite(r.dayPct), 'fila dayPct finito o nulo');
+  });
+  assert.ok(near(t.pnl, t.marketValue - t.invested, 0.01), 'total pnl = marketValue - invested');
+  assert.ok(near(t.pnlPct, t.invested > 0 ? (t.pnl / t.invested) * 100 : 0, 1e-6),
+    'total pnlPct coherente');
+  const previous = t.marketValue - t.dayPnl;
+  if (previous > 0) {
+    assert.ok(near(t.dayPct, (t.dayPnl / previous) * 100, 1e-6), 'total dayPct coherente');
+  }
+  const alloc = pc.allocation(t);
+  assert.strictEqual(alloc.length, 4, 'un slice por símbolo');
+  const weightSum = alloc.reduce(function (acc, x) { return acc + x.weight; }, 0);
+  assert.ok(near(weightSum, 100, 1e-6), 'pesos suman 100 (' + weightSum + ')');
+  alloc.forEach(function (a) { assert.ok(isFinite(a.weight), 'peso finito'); });
+});
+
+test('P&L del día se deriva cuando falta change o changePct', function () {
+  const pos = {
+    id: 'd1', symbolId: 'AAA', qty: 2, avgPrice: 100,
+    openedAt: Date.now(), showEntryRay: false
+  };
+  const pctOnly = pc.positionMetrics(pos, { price: 110, changePct: 10 });
+  assert.ok(near(pctOnly.dayPnl, 20, 0.01), 'changePct sin change deriva dayPnl');
+  assert.ok(near(pctOnly.dayPct, 10, 1e-9), 'changePct sin change conserva %');
+  const changeOnly = pc.positionMetrics(pos, { price: 110, change: 10 });
+  assert.ok(near(changeOnly.dayPnl, 20, 0.01), 'change sin changePct calcula dayPnl');
+  assert.ok(near(changeOnly.dayPct, 10, 1e-6), 'change sin changePct deriva %');
+  const none = pc.positionMetrics(pos, { price: 110 });
+  assert.strictEqual(none.dayPnl, 0, 'sin datos dayPnl 0');
+  assert.strictEqual(none.dayPct, null, 'sin datos dayPct null');
+  const both = pc.positionMetrics(pos, { price: 110, change: 10, changePct: 9.5 });
+  assert.ok(near(both.dayPnl, 20, 0.01));
+  assert.strictEqual(both.dayPct, 9.5, 'con ambos se respeta changePct');
+  const badPct = pc.positionMetrics(pos, { price: 110, changePct: -100 });
+  assert.strictEqual(badPct.dayPnl, 0, 'changePct -100 no se puede derivar');
+  assert.strictEqual(badPct.dayPct, null);
+  const negative = pc.positionMetrics(pos, { price: 90, change: -10 });
+  assert.ok(near(negative.dayPnl, -20, 0.01), 'día negativo');
+  assert.ok(near(negative.dayPct, -10, 1e-6), 'día % negativo derivado');
+});
+
+test('cotización 0 o no finita se trata como estimada', function () {
+  const pos = { id: 'z', symbolId: 'AAA', qty: 2, avgPrice: 100, openedAt: Date.now() };
+  [0, -5, NaN, Infinity, null, undefined, 'x'].forEach(function (bad) {
+    const m = pc.positionMetrics(pos, { price: bad, change: 5, changePct: 5 });
+    assert.strictEqual(m.estimated, true, 'precio ' + String(bad) + ' => estimada');
+    assert.strictEqual(m.price, null);
+    assert.strictEqual(m.pnl, 0);
+    assert.ok(near(m.value, 200, 1e-9), 'valor = invertido en estimada');
+    assert.strictEqual(m.dayPnl, 0);
+    assert.strictEqual(m.dayPct, null);
+  });
+  assert.strictEqual(pc.positionMetrics(pos, null).estimated, true);
+  const zeroQty = pc.positionMetrics(
+    { id: 'q', symbolId: 'AAA', qty: 0, avgPrice: 100 }, { price: 110, change: 1 });
+  assert.strictEqual(zeroQty.value, 0);
+  assert.strictEqual(zeroQty.pnl, 0);
+  assert.strictEqual(zeroQty.pnlPct, 0);
+});
+
+test('openedAt en segundos se normaliza a milisegundos', function () {
+  const sec = pc.sanitizePosition({ symbolId: 'AAA', qty: 1, avgPrice: 10, openedAt: 1700000000 });
+  assert.ok(sec && sec.openedAt > 1e12, 'segundos → ms');
+  const ms = pc.sanitizePosition({ symbolId: 'AAA', qty: 1, avgPrice: 10, openedAt: 1700000000000 });
+  assert.strictEqual(ms.openedAt, 1700000000000, 'ms se conserva');
+  const bad = pc.sanitizePosition({ symbolId: 'AAA', qty: 1, avgPrice: 10, openedAt: Infinity });
+  assert.ok(bad && isFinite(bad.openedAt) && bad.openedAt > 0, 'no finito se neutraliza');
+  const lines = pc.buildEntryLines([
+    { id: 'x', symbolId: 'AAA', qty: 1, avgPrice: 10, openedAt: 1700000000, showEntryRay: true }
+  ], {});
+  assert.strictEqual(lines.length, 1);
+  assert.ok(lines[0].t > 1e9, 'entryLines no genera 1970');
+  assert.ok(lines[0].label.indexOf(' · ') > 0, 'etiqueta con fecha normalizada');
+  const data = pc.sanitizeData({
+    positions: [{ symbolId: 'AAA', qty: 1, avgPrice: 10, openedAt: 1700000000 }]
+  });
+  assert.ok(data.positions[0].openedAt > 1e12);
+});
+
+test('efectivo importado negativo se neutraliza a 0', function () {
+  assert.strictEqual(pc.sanitizeData({ cash: -500, positions: [] }).cash, 0);
+  assert.strictEqual(pc.sanitizeData({ cash: -0.01, positions: [] }).cash, 0);
+  assert.strictEqual(pc.sanitizeData({ cash: 0, positions: [] }).cash, 0);
+  assert.strictEqual(pc.sanitizeData({ cash: '1200,5', positions: [] }).cash, 1200.5);
+  assert.strictEqual(pc.sanitizeData({ cash: 'abc', positions: [] }).cash, 0);
+});
+
+test('allocation y concentration agregan posiciones duplicadas por símbolo', function () {
+  const now = Date.now();
+  const t = pc.totals([
+    { id: 'd1', symbolId: 'BTCUSDT', qty: 1, avgPrice: 100, openedAt: now },
+    { id: 'd2', symbolId: 'BTCUSDT', qty: 1, avgPrice: 200, openedAt: now },
+    { id: 'e1', symbolId: 'ETHUSDT', qty: 1, avgPrice: 100, openedAt: now }
+  ], {
+    BTCUSDT: { price: 300, change: 0, changePct: 0 },
+    ETHUSDT: { price: 100, change: 0, changePct: 0 }
+  });
+  assert.strictEqual(t.marketValue, 700);
+  assert.strictEqual(t.invested, 400);
+  assert.strictEqual(t.pnl, 300);
+  const alloc = pc.allocation(t);
+  assert.strictEqual(alloc.length, 2, 'un solo slice por símbolo');
+  const btc = alloc.filter(function (a) { return a.symbolId === 'BTCUSDT'; })[0];
+  assert.strictEqual(btc.value, 600, 'valores del mismo símbolo se suman');
+  assert.strictEqual(btc.count, 2);
+  assert.deepStrictEqual(btc.ids, ['d1', 'd2']);
+  assert.ok(near(btc.weight, (600 / 700) * 100, 1e-9));
+  const weightSum = alloc.reduce(function (acc, x) { return acc + x.weight; }, 0);
+  assert.ok(near(weightSum, 100, 1e-9), 'pesos suman 100');
+  const conc = pc.concentration(t);
+  assert.strictEqual(conc.symbolId, 'BTCUSDT');
+  assert.ok(near(conc.weight, (600 / 700) * 100, 1e-9));
+  assert.strictEqual(conc.over, true);
+  const duplicated = pc.totals([
+    { id: 'x', symbolId: 'AAA', qty: 1, avgPrice: 100, openedAt: now },
+    { id: 'y', symbolId: 'AAA', qty: 1, avgPrice: 100, openedAt: now }
+  ], { AAA: { price: 100, change: 0, changePct: 0 } });
+  assert.ok(near(pc.concentration(duplicated).weight, 100, 1e-9));
+  const zero = pc.allocation([{ symbolId: 'AAA', value: 0 }, { symbolId: 'BBB', value: 0 }]);
+  assert.strictEqual(zero.length, 2);
+  zero.forEach(function (a) { assert.strictEqual(a.weight, 0, 'total 0 no produce NaN'); });
+});
+
+test('totales sin NaN/Infinity con cantidades y cotizaciones raras', function () {
+  const t = pc.totals([
+    { id: 'r', symbolId: 'AAA', qty: NaN, avgPrice: 100, openedAt: Date.now() },
+    { id: 's', symbolId: 'BBB', qty: 2, avgPrice: 'x', openedAt: Date.now() },
+    { id: 'u', symbolId: 'CCC', qty: 1, avgPrice: 100, openedAt: Date.now() }
+  ], {
+    AAA: { price: 110, change: 1 },
+    BBB: { price: 50 },
+    CCC: { price: Infinity, change: NaN, changePct: NaN }
+  });
+  [t.marketValue, t.invested, t.pnl, t.pnlPct, t.dayPnl].forEach(function (v) {
+    assert.ok(isFinite(v), 'total finito: ' + v);
+  });
+  t.rows.forEach(function (r) {
+    ['value', 'invested', 'pnl', 'pnlPct', 'dayPnl'].forEach(function (k) {
+      assert.ok(isFinite(r[k]), 'fila ' + k + ' finito');
+    });
+    assert.ok(r.dayPct === null || isFinite(r.dayPct));
+  });
+});
+
+/* ============================================================
  * Resultado
  * ============================================================ */
 if (failures.length) {
