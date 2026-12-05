@@ -809,3 +809,77 @@ El usuario quiere una línea que nace en un punto y se extiende a la derecha (he
 - Smoke: API nueva presente y funcional; pestaña Notas muestra una nota asociada sembrada; barra de estilo con «Coordenadas»/«Comentar» al seleccionar un rayo (si es viable en el DOM simulado).
 - Capturas: escenario con un rayo con nota y el modal de coordenadas abierto.
 
+---
+
+## 22. Rangos de la gráfica: 1 año, 3 años, 5 años y Todo
+
+### 22.1 `IV.Market` (data-dev)
+
+- `candles(specOrId, interval, {limit, force})` admite `limit` hasta **12000** (antes 1200). Estrategias por proveedor:
+  - **Binance**: paginar hacia atrás con `endTime` (máx. 1000 velas/petición) hasta cubrir `limit` o agotar el histórico; como máximo ~14 peticiones, resultados únicos y ordenados; cachear la serie.
+  - **Demo**: ampliar topes por intervalo (`1d` ≈ 6000, `1w` ≈ 2000) para que "Todo" tenga sentido; determinista.
+  - **Twelve Data**: `outputsize` hasta 5000 (si pide más, recortar a 5000).
+  - **Yahoo**: usar `period1`/`period2` para cubrir exactamente la ventana pedida (limit × duración del intervalo), con `interval` válido; `period2 = ahora`.
+  - **Finnhub/Alpha Vantage**: recortar a lo que permita su plan (`from`/`to` o 5000).
+- No rechazar por falta de histórico: devolver lo disponible (marcar `error: null` si hay velas).
+- La caché y la deduplicación incluyen `limit`.
+
+### 22.2 `IV.Chart` (chart-dev)
+
+- `fitAll()`: muestra **todas** las velas cargadas (from=0, to=n), respetando el mínimo de 20 y el nuevo máximo de barras visibles (hasta 12000); emite `chart:visible` y repinta.
+- **Modo comprimido**: si `barSpacing < 1.6`, dibujar la serie como **línea de cierre** (y banda de máximos/mínimos sutil) en lugar de velas individuales ilegibles; la línea de último precio, ejes y volumen siguen funcionando. Al hacer zoom se vuelve al modo velas.
+- `setPaneRatio(ratio)`: fija la proporción del oscilador (clamp 0.12–0.5), recalcula geometría y repinta. Si hay oscilador, arrastrar el **divisor** entre precio y oscilador (±5 px) cambia la proporción y emite `chart:paneRatio` con `{ratio}`; el arrastre no debe activar pan ni dibujos.
+- `fitContent()` sigue igual; `fitAll()` se usa al elegir un rango.
+
+### 22.3 `js/app.js` (Lead)
+
+- Barra de rangos junto a los marcos temporales: **1A · 3A · 5A · Todo**.
+  - 1A/3A/5A: marco `1d` y `limit` 400/1200/1900 respectivamente.
+  - Todo: marco `1d` y `limit` 12000 (si el proveedor limita, se muestra lo disponible).
+  - Tras cargar, `chart.fitAll()` y toast «Rango: …». El botón de rango queda activo.
+  - Cambiar de marco temporal a mano desactiva el rango (`range='auto'`, carga habitual de 900 velas).
+  - Estado en `settings/state`: `range` (`'auto'|'1A'|'3A'|'5A'|'all'`), persistido por perfil.
+
+---
+
+## 23. Más fuentes gratuitas de acciones e índices
+
+### 23.1 `IV.Market` (data-dev)
+
+Añadir proveedores opcionales con clave gratuita, además de Twelve Data/Yahoo/demo:
+
+- **Finnhub** (`stockProvider:'finnhub'`, `config.finnhubKey`): `/quote` (precio/24h), `/stock/candle` (velas), `/stock/metric?metric=all` + `/stock/profile2` (fundamentales: marketCap, P/E, EPS, dividendo, beta, 52 semanas, sector/industria). Gratis con límites (60/min aprox.).
+- **Alpha Vantage** (`stockProvider:'alphavantage'`, `config.alphaVantageKey`): `GLOBAL_QUOTE`, `TIME_SERIES_*`, `OVERVIEW` (fundamentales). Gratis 25 peticiones/día.
+- **Frankfurter** (sin clave, divisas): histórico diario para pares FX cuando el proveedor elegido/Auto lo permita (CORS permitido), como respaldo gratuito.
+- Orden de `auto`: Twelve Data (si clave) → Finnhub (si clave) → Alpha Vantage (si clave) → Yahoo (proxies) → demo.
+- `getStatus()`/`fundamentals()` incluyen la nueva fuente; `fundamentals` fusiona datos de Finnhub/Alpha Vantage cuando los haya.
+- El catálogo añade `sources.finnhub`/`sources.alphavantage`/`sources.fx` donde aplique.
+- Nunca romper si falta la clave: se ignora ese proveedor.
+
+### 23.2 UI (`js/app.js` — Lead)
+
+- Ajustes → Datos de mercado: opciones `finnhub`, `alphavantage` en el selector; campos «Clave de Finnhub (gratis)» y «Clave de Alpha Vantage (gratis)»; enlaces y límites gratuitos en el texto de ayuda. Botón «Probar acciones» sigue funcionando.
+- README: tabla de proveedores gratuitos con límites y claves.
+
+---
+
+## 24. Paneles y oscilador redimensionables (horizontal y vertical)
+
+- **Horizontal:** divisores arrastrables entre el panel izquierdo y el gráfico, y entre el gráfico y el panel derecho. Ancho mínimo/máximo por panel (izq. 180–420 px, der. 260–560 px), doble clic restablece, se guarda en `state.layout {left, right}` y se aplica al cargar; `chart.resize()` al soltar. Ocultos en vista móvil o con panel colapsado.
+- **Vertical:** arrastrar el divisor del oscilador (ver §22.2) redimensiona la altura del panel RSI/MACD; `state.layout.paneRatio` se guarda y se aplica al iniciar/mostrar oscilador.
+- Todo con pointer events y `pointer capture`; no debe interferir con el gráfico ni con los dibujos.
+
+---
+
+## 25. Rayos de entrada de las posiciones
+
+- **Cartera** (`js/portfolio.js` — panels-dev):
+  - Cada posición añade `showEntryRay:boolean` (por defecto `false`) y un botón/switch «Marcar en el gráfico» (con estado visible) en la fila.
+  - `IV.Portfolio.entryLines(symbolId?) -> [{positionId, symbolId, t, price, qty, label, color}]` para las posiciones con `showEntryRay` (todas o del símbolo pedido); `t` = `openedAt/1000`, `price` = `avgPrice`, `label` p. ej. «Compra 0,42 @ 48.200,00 · 12 mar».
+  - Al cambiar el toggle persiste y emite `portfolio:changed` (evento ya existente).
+- **Dibujos** (`js/drawings.js` — comments-dev):
+  - `syncPositionRays(entries) -> {created, updated, removed}`: mantiene un rayo horizontal por posición (`type:'ray'`, pendiente 0, `source:'position'`, `positionId`, `style:'dashed'`, `width:1`, `label`), desde `t` hacia la derecha. Crea/actualiza/elimina sin tocar otros dibujos ni las notas/comentarios ya asociados; conserva `note` si existe. Emite `drawings:changed` si hubo cambios.
+  - Pinta la etiqueta del rayo de entrada (chip pequeño en el origen, color legible) y respeta el zoom/pan.
+- **App (Lead):** tras cargar un símbolo y al recibir `portfolio:changed`, llamar `IV.Drawings.syncPositionRays(IV.Portfolio.entryLines(state.symbolId))`.
+- Persisten con el perfil y se exportan en el `.json`; al desactivar el toggle desaparece el rayo.
+

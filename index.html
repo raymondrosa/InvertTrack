@@ -73,10 +73,13 @@
       </div>
     </aside>
 
+    <div class="resizer resizer-left" id="resizerLeft" title="Arrastra para ajustar el panel izquierdo · doble clic para restablecer"></div>
+
     <!-- ---------- Centro: gráfico ---------- -->
     <section class="chart-area">
       <div class="chart-toolbar">
         <div class="tf-bar" id="intervalBar" role="group" aria-label="Marco temporal"></div>
+        <div class="range-bar" id="rangeBar" role="group" aria-label="Rango histórico"></div>
         <div class="toolbar-right">
           <div class="dropdown" id="indDropdown">
             <button class="btn ghost" id="btnIndicators" aria-haspopup="true">Indicadores ▾</button>
@@ -113,6 +116,8 @@
         <span class="st-hint" id="stHint">Rueda: zoom · Arrastrar: desplazar · Doble clic: reiniciar</span>
       </div>
     </section>
+
+    <div class="resizer resizer-right" id="resizerRight" title="Arrastra para ajustar el panel derecho · doble clic para restablecer"></div>
 
     <!-- ---------- Panel derecho: IA / cartera / avisos / ajustes ---------- -->
     <aside class="right-panel" id="rightPanel">

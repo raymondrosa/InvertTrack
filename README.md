@@ -20,6 +20,14 @@ Cada usuario tiene **perfiles independientes** (marcas, comentarios firmados, ca
 |---|---|
 | ![Rayo con nota](tools/shots/ray-note.png) | ![Coordenadas](tools/shots/coords.png) |
 
+| Rangos 1A/3A/5A/Todo (histórico comprimido) | Entrada de posición marcada en el gráfico |
+|---|---|
+| ![Rango 5 años](tools/shots/range-5a.png) | ![Entrada de posición](tools/shots/entry-ray.png) |
+
+| Paneles redimensionables | Nuevas fuentes gratuitas de acciones |
+|---|---|
+| ![Paneles](tools/shots/resized.png) | ![Proveedores](tools/shots/stock-providers.png) |
+
 | Vista tableta (forzada) | Vista móvil (automática) |
 |---|---|
 | ![Tableta](tools/shots/tablet.png) | ![Móvil](tools/shots/mobile.png) |
@@ -46,7 +54,8 @@ Abre el archivo con **Chrome, Edge, Firefox o Safari** actualizados. No hace fal
 1. Al abrir, verás el gráfico de **BTC/USDT en 1 h** con la lista de seguimiento a la izquierda.
 2. Cambia de símbolo con el botón del nombre (arriba a la izquierda) o con **Ctrl + K**. Puedes buscar cripto (`ETH`, `SOL`), acciones (`AAPL`, `NVDA`), índices (`^GSPC`, `^IXIC`) o divisas (`EUR/USD`).
 3. Cambia el marco temporal en la barra superior del gráfico: `1m · 5m · 15m · 30m · 1h · 4h · 1d · 1w`.
-4. Arrastra el gráfico para desplazarte, usa la rueda para hacer zoom y haz doble clic para reiniciar la vista.
+4. Usa los botones de **rango** `1A · 3A · 5A · Todo` para ver un año, tres, cinco o todo el histórico disponible (carga velas diarias y ajusta la vista).
+5. Arrastra el gráfico para desplazarte, usa la rueda para hacer zoom y haz doble clic para reiniciar la vista. Arrastra los **divisores** entre paneles para ajustar el ancho del gráfico y el divisor del oscilador para su altura.
 5. A la derecha tienes cuatro pestañas: **IA**, **Cartera**, **Avisos** y **Ajustes**.
 
 La primera vez que entres en **Ajustes** verás el estado de los proveedores de datos. Las criptomonedas funcionan sin configurar nada; para acciones, índices y divisas reales necesitas una clave gratuita (ver §6).
@@ -59,6 +68,8 @@ La primera vez que entres en **Ajustes** verás el estado de los proveedores de 
 - **Indicadores superpuestos** (menú *Indicadores*): EMA 20/50/200, SMA 20/50/200, Bandas de Bollinger 20 y VWAP. Se pueden combinar y se guardan en tu configuración.
 - **Oscilador inferior** (menú *Oscilador*): RSI 14, MACD (12, 26, 9) o Estocástico (14, 3). También se guarda.
 - **Crosshair** con lectura OHLC en la barra de estado.
+- **Rangos rápidos**: `1A`, `3A`, `5A` y `Todo` cargan el histórico necesario y ajustan la vista; si la serie es muy larga, el gráfico se dibuja en modo comprimido (línea de cierre) y vuelve a velas al hacer zoom.
+- **Paneles redimensionables**: arrastra los divisores laterales para cambiar el ancho de la lista y del panel derecho; arrastra el divisor del oscilador para cambiar su altura. Doble clic restablece.
 - Botón **⛶** para ajustar la vista a las últimas velas y **⤓** para descargar una **captura PNG** del gráfico (incluye tus dibujos).
 - Barra de estado inferior con fuente de datos, número de velas, actualización y aviso si estás en modo demo.
 
@@ -112,6 +123,7 @@ Pestaña **Cartera**.
 - **Donut de asignación** por activo y aviso si una posición supera el 40 % de la cartera (concentración).
 - Puedes editar o eliminar posiciones en cualquier momento y añadir **efectivo** a la cartera.
 - **Exportar** la cartera a CSV o JSON y **volver a importarla**. Si no hay cotización de un activo, se usa el precio medio y se marca como estimado.
+- **Marcar entrada en el gráfico**: cada posición tiene un botón que dibuja un **rayo horizontal desde el día de la compra** (al precio medio) extendido a la derecha, con etiqueta de compra. Puedes comentarlo/editarlo como cualquier dibujo; al desactivarlo desaparece.
 - Todo se guarda en tu navegador; nada sale de tu equipo.
 
 ---
@@ -121,11 +133,11 @@ Pestaña **Cartera**.
 | Clase de activo | Proveedor por defecto | ¿Necesita clave? | Tiempo real |
 |---|---|---|---|
 | **Criptomonedas** | Binance REST + WebSocket | No | Sí (WebSocket, ~1 s) |
-| **Acciones, ETF** | Twelve Data (o Yahoo con proxy) | Sí* | Polling cada 20 s |
-| **Índices** | Twelve Data (o Yahoo con proxy) | Sí* | Polling cada 20 s |
-| **Divisas / materias primas** | Twelve Data (o Yahoo con proxy) | Sí* | Polling cada 20 s |
+| **Acciones, ETF** | Twelve Data / Finnhub / Alpha Vantage / Yahoo | Sí* | Polling cada 20 s |
+| **Índices** | Twelve Data / Finnhub / Alpha Vantage / Yahoo | Sí* | Polling cada 20 s |
+| **Divisas / materias primas** | Twelve Data / Yahoo / Frankfurter (FX, sin clave) | Sí* | Polling cada 20 s |
 | **Fundamentales cripto** | CoinGecko | No | Bajo demanda |
-| **Fundamentales acciones** | Twelve Data | Sí* | Bajo demanda |
+| **Fundamentales acciones** | Twelve Data / Finnhub / Alpha Vantage | Sí* | Bajo demanda |
 
 \* Sin clave, esos activos se muestran con **datos demo** claramente marcados. Las criptomonedas siguen siendo reales.
 
@@ -135,7 +147,14 @@ Pestaña **Cartera**.
 2. En InverTrack: **Ajustes → Datos de mercado → Clave de Twelve Data**.
 3. Pega la clave y pulsa **Probar acciones/índices**.
 
-El plan gratuito de Twelve Data da 800 peticiones al día y 8 por minuto: suficiente para una watchlist pequeña con actualizaciones cada 20–30 s. Si necesitas más, sube el plan o usa un proxy propio hacia Yahoo Finance (`Ajustes → Proxies CORS`).
+Además de Twelve Data puedes configurar **varias fuentes gratuitas** en Ajustes → Datos de mercado (Auto usará la primera disponible):
+
+- **Finnhub** (`finnhub.io`): plan gratuito (~60 peticiones/min) con cotizaciones, velas, perfil y métricas fundamentales (P/E, EPS, beta, 52 semanas, sector).
+- **Alpha Vantage** (`alphavantage.co`): 25 peticiones/día gratis, con cotización, series diarias y resumen fundamental (`OVERVIEW`).
+- **Yahoo Finance**: sin clave, mediante los proxies CORS configurables (útil como respaldo).
+- **Frankfurter**: sin clave para divisas (histórico diario).
+
+Consejo: configura Twelve Data y Finnhub a la vez; Auto elegirá el primero con clave. El plan gratuito de Twelve Data da 800 peticiones/día.
 
 ### Criptomonedas
 
@@ -220,7 +239,7 @@ El botón con tu **avatar** (arriba a la derecha) abre el gestor de perfiles:
 ### Otros ajustes
 
 - **Apariencia**: tema oscuro (estilo TradingView) o claro, y **Modo de vista** (Automático, Escritorio, Tableta, Móvil). El automático se adapta al tamaño de la pantalla y se guarda en tu perfil.
-- **Datos de mercado**: servidor de Binance, proveedor de acciones, claves opcionales, proxies CORS, frecuencia de actualización y modo demo. Botones para **probar** cripto y acciones.
+- **Datos de mercado**: servidor de Binance, proveedor de acciones e índices (Twelve Data, Finnhub, Alpha Vantage, Yahoo, demo), claves gratuitas opcionales, proxies CORS, frecuencia de actualización y modo demo. Botones para **probar** cripto y acciones.
 - **Alertas**: sonido y notificaciones.
 - **Mis datos**: guardar/abrir `.json`, gestionar perfiles, borrar dibujos o borrar los datos del perfil activo.
 - **Paneles ocultos**: si ocultas los paneles con ‹ / ›, aparecen **pestañas en los bordes** de la pantalla para volver a mostrarlos.
@@ -287,6 +306,12 @@ Pulsa las pestañas `›` / `‹` que aparecen en los bordes izquierdo y derecho
 **¿Qué IA gratuita me recomiendas?**
 En **Ajustes → IA** las opciones gratis aparecen primero: **OpenRouter** (modelos `:free`), **Google Gemini** y **Groq** son las más cómodas; también GitHub Models, Mistral, Cerebras y Ollama (local). Si necesitas más calidad, abajo están las de pago ordenadas de la más económica a la más cara.
 
+**¿Cómo veo varios años de histórico?**
+Usa los botones **1A / 3A / 5A / Todo** junto a los marcos temporales. Cargan velas diarias hasta donde permita el proveedor y ajustan la vista; si el histórico es muy largo el gráfico se comprime en línea (vuelve a velas al hacer zoom). En proveedores con límites (p. ej. Alpha Vantage) puede que solo se cargue una parte.
+
+**¿Puedo ver más datos gratuitos de acciones?**
+Sí: configura **Finnhub** y/o **Alpha Vantage** en Ajustes → Datos de mercado (claves gratuitas) además de Twelve Data. Auto probará Twelve Data → Finnhub → Alpha Vantage → Yahoo → demo. Los fundamentales se enriquecen con la fuente disponible.
+
 **El gráfico se ve raro en pantallas muy pequeñas.**
 InverTrack está pensada para escritorio/tablet. En móvil funciona, pero los paneles se convierten en superposiciones; se recomienda horizontal.
 
@@ -346,9 +371,9 @@ Cada visitante guarda sus propias marcas, comentarios y cartera en su navegador 
 
 Este proyecto se validó en tres niveles:
 
-1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.308), dibujos (66), gráfico (49), notas (13), cartera/alertas (46) e IA (24).
-2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **50 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, **perfiles aislados**, **export/import `.json`**, **comentarios**, **coordenadas exactas** y **notas asociadas a dibujos**).
-3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 21 escenarios (vista principal, IA con informe, dibujos, cartera, avisos, notas, perfiles, vista previa `.json`, ajustes, buscador, tema claro, marco diario, acciones demo, layouts a 1024 px, vista tableta, vista móvil, paneles colapsados, ajustes de IA, **rayo con nota** y **modal de coordenadas**) revisados visualmente.
+1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.463), dibujos (73), gráfico (57), notas (13), cartera/alertas (50) e IA (24).
+2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **57 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, **rangos históricos**, **fitAll/modo comprimido**, **rayos de entrada** y **nuevas fuentes de datos**).
+3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 25 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, **rango 5 años**, **entrada de posición**, **paneles redimensionados** y **proveedores gratuitos**) revisados visualmente.
 
 Resultado final: **check-all en verde** (`tools/check-all.ps1`), arranque limpio (sin banner de error) y el archivo único `InverTrack.html` probado abriéndolo directamente desde disco.
 
