@@ -32,6 +32,10 @@ Cada usuario tiene **perfiles independientes** (marcas, comentarios firmados, ca
 |---|---|
 | ![Escalas](tools/shots/scales.png) | ![Cartera auditada](tools/shots/portfolio-math.png) |
 
+| Último toque del precio de compra | Entrada de posición con rayo |
+|---|---|
+| ![Último toque](tools/shots/entry-touch.png) | ![Entrada](tools/shots/entry-ray.png) |
+
 | Vista tableta (forzada) | Vista móvil (automática) |
 |---|---|
 | ![Tableta](tools/shots/tablet.png) | ![Móvil](tools/shots/mobile.png) |
@@ -129,6 +133,7 @@ Pestaña **Cartera**.
 - Puedes editar o eliminar posiciones en cualquier momento y añadir **efectivo** a la cartera.
 - **Exportar** la cartera a CSV o JSON y **volver a importarla**. Si no hay cotización de un activo, se usa el precio medio y se marca como estimado.
 - **Marcar entrada en el gráfico**: cada posición tiene un botón que dibuja un **rayo horizontal desde el día de la compra** (al precio medio) extendido a la derecha, con etiqueta de compra. Puedes comentarlo/editarlo como cualquier dibujo; al desactivarlo desaparece.
+- **Último toque del precio de compra**: sobre ese rayo, el gráfico marca con un **punto y una línea sólida hacia la derecha** la última vela en la que el precio coincidió con tu precio medio, con la etiqueta «Últ. toque · fecha». Se recalcula al cambiar de símbolo, intervalo o rango (histórico disponible).
 - **Matemática verificada**: P&L por fila y total = valor − invertido, P&L del día coherente aunque el proveedor envíe solo cambio o solo porcentaje, precios sin cotización se marcan como estimados (no generan P&L falso), fechas de compra normalizadas y posiciones duplicadas del mismo activo se agregan para la asignación y la concentración. La auditoría se ejecuta en `check-all`.
 - Todo se guarda en tu navegador; nada sale de tu equipo.
 
@@ -377,9 +382,9 @@ Cada visitante guarda sus propias marcas, comentarios y cartera en su navegador 
 
 Este proyecto se validó en tres niveles:
 
-1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.463), dibujos (73), gráfico (67), notas (13), cartera/alertas (57) e IA (24).
-2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **64 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, **rangos históricos**, **fitAll/modo comprimido**, **rayos de entrada** y **nuevas fuentes de datos**).
-3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 27 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, **rango 5 años**, **entrada de posición**, **paneles redimensionados**, **proveedores gratuitos**, **escalas ajustadas** y **cartera auditada**) revisados visualmente.
+1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.463), dibujos (80), gráfico (67), notas (13), cartera/alertas (57) e IA (24).
+2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **67 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, **rangos históricos**, **fitAll/modo comprimido**, **rayos de entrada** y **nuevas fuentes de datos**).
+3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 28 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, **rango 5 años**, **entrada de posición**, **paneles redimensionados**, **proveedores gratuitos**, **escalas ajustadas**, **cartera auditada** y **último toque de la compra**) revisados visualmente.
 4. **Auditoría matemática de la cartera** (`tools/audit-portfolio.js`, incluida en `check-all`): **471 comprobaciones** de invariantes (P&L = valor − invertido, P&L del día, pesos de asignación al 100 %, precios sin cotización, fechas y duplicados) — **0 fallos**.
 
 Resultado final: **check-all en verde** (`tools/check-all.ps1`), arranque limpio (sin banner de error) y el archivo único `InverTrack.html` probado abriéndolo directamente desde disco.

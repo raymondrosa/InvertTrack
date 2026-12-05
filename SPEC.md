@@ -908,3 +908,23 @@ Hallazgos de la auditoría `tools/audit-portfolio.js` (471 comprobaciones, 8 fal
 7. Invariantes que deben cumplirse siempre (tests + auditoría): por fila `pnl = value − invested`, `pnlPct = pnl/invested×100`; totales `pnl = marketValue − invested`, `dayPct = dayPnl/(marketValue−dayPnl)×100`; estimadas `pnl=0`, `value=invested`; suma de pesos 100 %; sin `NaN`/`Infinity` con entradas raras.
 8. `tools/audit-portfolio.js` debe quedar en verde y ejecutarse en `check-all`.
 
+---
+
+## 28. Marca del último toque del precio de compra
+
+El usuario quiere, además del rayo de entrada desde la compra, un **punto y línea a la derecha justo donde el precio de compra coincidió por última vez** con el mercado.
+
+- **App (`js/app.js` — Lead):** tras cargar velas, para cada `entryLine` de una posición marcada calcular:
+  - `lastTouchT` = tiempo (segundos) de la **vela más reciente** con `t >= openedAt` cuyo rango `[low, high]` incluye el precio de compra (tolerancia numérica 1e-9); si no hay ninguna, `null`.
+  - `lastTouchLabel` = fecha corta («03 dic»). Pasa ambos campos a `IV.Drawings.syncPositionRays(entries)` (además de los campos actuales). Recalcular al cambiar símbolo, intervalo o rango (cada `loadSymbol`).
+  - Exponer `IV.App.computeLastTouches(lines, candles)` puro para pruebas.
+- **Dibujos (`js/drawings.js` — comments-dev):**
+  - `syncPositionRays` guarda `lastTouchT`/`lastTouchLabel` en el rayo (`source:'position'`), actualiza si cambian y los elimina si dejan de venir; `cleanDrawing`/`serialize`/`deserialize` los conservan; no altera `note`/comentarios.
+  - Pintado: además del rayo discontinuo desde la compra y su etiqueta, si `lastTouchT` está dentro de la vista, dibujar en `(xForTime(lastTouchT), yForPrice(precio))`:
+    - un **punto** relleno del color de la entrada (radio ~4, borde del tema),
+    - una **línea sólida** desde ese punto hasta el borde derecho del área de precio (más marcada que el rayo base),
+    - una etiqueta pequeña «Últ. toque · <fecha>» (10 px, fondo del tema, recortada al plot), sin tapar la etiqueta de compra ni comentarios/notas.
+  - Si no hay toque o queda fuera de la vista, no se pinta el punto/segmento (el rayo base sigue).
+- Persistencia: los campos viajan en los dibujos del símbolo y en el `.json`; son datos derivados y se recalculan en cada carga.
+- Tests: `computeLastTouches` (coincidencia exacta por high/low, última tras la compra, sin toques, velas malformadas), `syncPositionRays` con `lastTouchT/label` (alta/edición/borrado, persistencia, nota intacta) y smoke del arnés.
+
