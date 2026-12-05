@@ -883,3 +883,28 @@ Añadir proveedores opcionales con clave gratuita, además de Twelve Data/Yahoo/
 - **App (Lead):** tras cargar un símbolo y al recibir `portfolio:changed`, llamar `IV.Drawings.syncPositionRays(IV.Portfolio.entryLines(state.symbolId))`.
 - Persisten con el perfil y se exportan en el `.json`; al desactivar el toggle desaparece el rayo.
 
+---
+
+## 26. Escalas ajustables con barras de eje (vertical y horizontal)
+
+- **Escala vertical (precio)**: arrastrar la **barra del eje de precio** (derecha) con el ratón cambia el rango visible de precios (escala manual), manteniendo el anclaje bajo el cursor y pudiendo estirar/comprimir verticalmente. Cursor `ns-resize`, realce del eje al pasar/arrastrar y grip visual. Doble clic en el eje vuelve a **autoescala**.
+- **Escala horizontal (tiempo)**: arrastrar la **barra del eje de tiempo** (abajo) a izquierda/derecha ajusta el zoom horizontal (separación de velas) anclado al punto de arrastre. Cursor `ew-resize`, realce y doble clic restablece la vista (`fitContent`).
+- API: `chart.resetScales()` (autoescala + ajuste horizontal) y `chart.setPriceScaleMode('auto'|'manual', {min,max}?)`; eventos `chart:priceScale` y `chart:visible` al cambiar. El arrastre de ejes no debe iniciar pan, selección de dibujos ni crosshair pegado; los ejes siguen mostrando etiquetas coherentes con el rango visible.
+- Ayuda: botón «Reset escalas» en la barra del gráfico (app) y texto en la barra de estado.
+- Debe funcionar en tema claro/oscuro y con `4h`/rangos comprimidos.
+
+---
+
+## 27. Auditoría matemática de la cartera (corrección)
+
+Hallazgos de la auditoría `tools/audit-portfolio.js` (471 comprobaciones, 8 fallos):
+
+1. **Cotización no válida** (`quote.price` ≤ 0 o no finito): debe tratarse como **sin cotización** (estimada con precio medio). Hoy `price=0` produce valor 0 y P&L −100 %.
+2. **P&L del día incoherente**: si llega `changePct` sin `change`, `dayPnl` queda 0 pero se muestra el %; si llega `change` sin `changePct`, la fila muestra `—` aunque el total calcula %. Debe derivarse el dato que falta (precio anterior = precio/(1+pct/100); pct = cambio/(precio−cambio)×100) y, si no hay datos, ambos neutros (`dayPnl=0`, `dayPct=null`).
+3. **`openedAt` en segundos**: normalizar a milisegundos en `sanitizePosition` (10 dígitos ≈ s → ×1000) para que `entryLines`/rayos de entrada no acaben en 1970.
+4. **Efectivo negativo importado**: `sanitizeData` debe corregirlo a `>= 0` (mismo criterio que el formulario).
+5. **Posiciones duplicadas del mismo símbolo**: `allocation`/`concentration` deben **agregar por símbolo** (suma de valor) para que el donut y la concentración no muestren dos porciones del mismo activo ni subestimen el riesgo; los pesos deben seguir sumando 100 %.
+6. **Etiqueta de concentración**: aclarar que el % es sobre el valor de las posiciones (sin efectivo) o incluir efectivo; texto sin ambigüedad.
+7. Invariantes que deben cumplirse siempre (tests + auditoría): por fila `pnl = value − invested`, `pnlPct = pnl/invested×100`; totales `pnl = marketValue − invested`, `dayPct = dayPnl/(marketValue−dayPnl)×100`; estimadas `pnl=0`, `value=invested`; suma de pesos 100 %; sin `NaN`/`Infinity` con entradas raras.
+8. `tools/audit-portfolio.js` debe quedar en verde y ejecutarse en `check-all`.
+

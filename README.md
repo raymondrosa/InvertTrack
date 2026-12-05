@@ -28,6 +28,10 @@ Cada usuario tiene **perfiles independientes** (marcas, comentarios firmados, ca
 |---|---|
 | ![Paneles](tools/shots/resized.png) | ![Proveedores](tools/shots/stock-providers.png) |
 
+| Escalas arrastrables (eje de precio) | Cartera auditada (duplicados agregados) |
+|---|---|
+| ![Escalas](tools/shots/scales.png) | ![Cartera auditada](tools/shots/portfolio-math.png) |
+
 | Vista tableta (forzada) | Vista móvil (automática) |
 |---|---|
 | ![Tableta](tools/shots/tablet.png) | ![Móvil](tools/shots/mobile.png) |
@@ -70,6 +74,7 @@ La primera vez que entres en **Ajustes** verás el estado de los proveedores de 
 - **Crosshair** con lectura OHLC en la barra de estado.
 - **Rangos rápidos**: `1A`, `3A`, `5A` y `Todo` cargan el histórico necesario y ajustan la vista; si la serie es muy larga, el gráfico se dibuja en modo comprimido (línea de cierre) y vuelve a velas al hacer zoom.
 - **Paneles redimensionables**: arrastra los divisores laterales para cambiar el ancho de la lista y del panel derecho; arrastra el divisor del oscilador para cambiar su altura. Doble clic restablece.
+- **Escalas arrastrables**: arrastra la **barra del eje de precio** (derecha) para estirar/comprimir la escala vertical y la **barra del eje de tiempo** (abajo) para ajustar el zoom horizontal. Doble clic en cada eje la restablece; el botón ↕ de la barra superior reinicia ambas.
 - Botón **⛶** para ajustar la vista a las últimas velas y **⤓** para descargar una **captura PNG** del gráfico (incluye tus dibujos).
 - Barra de estado inferior con fuente de datos, número de velas, actualización y aviso si estás en modo demo.
 
@@ -124,6 +129,7 @@ Pestaña **Cartera**.
 - Puedes editar o eliminar posiciones en cualquier momento y añadir **efectivo** a la cartera.
 - **Exportar** la cartera a CSV o JSON y **volver a importarla**. Si no hay cotización de un activo, se usa el precio medio y se marca como estimado.
 - **Marcar entrada en el gráfico**: cada posición tiene un botón que dibuja un **rayo horizontal desde el día de la compra** (al precio medio) extendido a la derecha, con etiqueta de compra. Puedes comentarlo/editarlo como cualquier dibujo; al desactivarlo desaparece.
+- **Matemática verificada**: P&L por fila y total = valor − invertido, P&L del día coherente aunque el proveedor envíe solo cambio o solo porcentaje, precios sin cotización se marcan como estimados (no generan P&L falso), fechas de compra normalizadas y posiciones duplicadas del mismo activo se agregan para la asignación y la concentración. La auditoría se ejecuta en `check-all`.
 - Todo se guarda en tu navegador; nada sale de tu equipo.
 
 ---
@@ -371,9 +377,10 @@ Cada visitante guarda sus propias marcas, comentarios y cartera en su navegador 
 
 Este proyecto se validó en tres niveles:
 
-1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.463), dibujos (73), gráfico (57), notas (13), cartera/alertas (50) e IA (24).
-2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **57 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, **rangos históricos**, **fitAll/modo comprimido**, **rayos de entrada** y **nuevas fuentes de datos**).
-3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 25 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, **rango 5 años**, **entrada de posición**, **paneles redimensionados** y **proveedores gratuitos**) revisados visualmente.
+1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.463), dibujos (73), gráfico (67), notas (13), cartera/alertas (57) e IA (24).
+2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **64 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, **rangos históricos**, **fitAll/modo comprimido**, **rayos de entrada** y **nuevas fuentes de datos**).
+3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 27 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, **rango 5 años**, **entrada de posición**, **paneles redimensionados**, **proveedores gratuitos**, **escalas ajustadas** y **cartera auditada**) revisados visualmente.
+4. **Auditoría matemática de la cartera** (`tools/audit-portfolio.js`, incluida en `check-all`): **471 comprobaciones** de invariantes (P&L = valor − invertido, P&L del día, pesos de asignación al 100 %, precios sin cotización, fechas y duplicados) — **0 fallos**.
 
 Resultado final: **check-all en verde** (`tools/check-all.ps1`), arranque limpio (sin banner de error) y el archivo único `InverTrack.html` probado abriéndolo directamente desde disco.
 
