@@ -1,33 +1,42 @@
 /*!
  * InverTrack · js/market.js
  * Datos de mercado: catálogo curado de símbolos, proveedores (Binance REST+WS,
- * Twelve Data, Finnhub, Alpha Vantage, Yahoo vía proxies CORS, Frankfurter para
- * FX diario, CoinGecko), generador demo determinista, rangos históricos de hasta
- * 12000 velas, caché con TTL, deduplicación de peticiones, suscripciones
- * compartidas y fundamentales fusionados. Expone `IV.Market`.
- * Depende de `js/util.js` (IV.util). Autor: data-dev · 2026-12-03
+ * Coinbase Exchange y Advanced, Twelve Data, Finnhub, Alpha Vantage, Yahoo vía
+ * proxies CORS, Frankfurter para FX diario, CoinGecko), generador demo
+ * determinista, rangos históricos de hasta 12000 velas, caché con TTL,
+ * deduplicación de peticiones, suscripciones compartidas y fundamentales
+ * fusionados. Expone `IV.Market`. Depende de `js/util.js` (IV.util).
+ * Autor: data-dev · 2026-12-03
  *
  * Decisiones / DESVIACIONES documentadas:
  *  - `byId()` con id desconocido devuelve un spec sintético de tipo 'stock'
  *    (símbolo personalizado) para poder pedir datos por Twelve Data/Finnhub/
- *    Alpha Vantage/Yahoo.
+ *    Alpha Vantage/Yahoo/Coinbase.
  *  - Yahoo no soporta intervalo 4h: se pide 1h y se agrega en bloques de 4;
  *    la ventana se pide con `period1`/`period2` (SPEC §22.1).
  *  - Binance pagina hacia atrás con `endTime` (1000 velas/petición, máx. 14)
  *    para cubrir hasta 12000 velas; si el histórico se agota devuelve lo que hay.
  *  - Twelve Data recorta `outputsize` a 5000; Finnhub/Alpha Vantage recortan a
  *    la ventana/plan que permiten. Frankfurter solo aporta velas diarias (1d).
+ *  - Cripto: `cryptoSource` = auto | binance | coinbase (auto: Binance y, si
+ *    falla, Coinbase Exchange). Coinbase pagina candles con start/end (~300 por
+ *    petición) y agrega 30m/4h/1w desde 15m/1h/1d; sus quotes usan
+ *    /ticker + /stats y respetan el mapeo BTCUSDT → BTC-USD con /products.
+ *  - Coinbase Advanced para acciones/ETF es "mejor esfuerzo": requiere un proxy
+ *    CORS y depende de región/cuenta; si el producto no existe (404/403) se
+ *    devuelve un error claro y se sigue con el resto de proveedores/demo.
  *  - Orden auto de acciones/índices/FX: Twelve Data → Finnhub → Alpha Vantage →
- *    Yahoo → (Frankfurter en FX 1d) → demo. Los proveedores sin clave se ignoran.
+ *    Yahoo → Coinbase → (Frankfurter en FX 1d) → demo. Sin clave/proxy se omite.
  *  - La caché y la deduplicación incluyen el `limit` pedido; cuando el proveedor
  *    ya dio todo su histórico (`meta.capped`) se reutiliza la serie sin refetch.
  *  - CoinGecko solo se usa para fundamentales de cripto (su endpoint /ohlc no
- *    cubre los marcos del gráfico); las velas cripto vienen de Binance.
+ *    cubre los marcos del gráfico); las velas cripto vienen de Binance/Coinbase.
  *  - `candles()` intenta como máximo los proveedores configurados (y hosts de
  *    respaldo de Binance) con un presupuesto total de 16 s; nunca entra en
  *    bucles de reintento y nunca rechaza por histórico corto.
  *  - Extras públicos documentados: `shutdown()` (libera timers/WS/cachés, útil
- *    en tests) e `intervalMap` (mapeos de intervalos por proveedor, solo lectura).
+ *    en tests), `intervalMap` (mapeos de intervalos por proveedor, solo lectura)
+ *    y `_internal` (funciones puras de Coinbase para tests/arnés, SPEC §30).
  */
 (function (global) {
   'use strict';
@@ -40,6 +49,7 @@
    * ============================================================ */
   const DEFAULTS = {
     cryptoHost: 'api.binance.com',
+    cryptoSource: 'auto',
     stockProvider: 'auto',
     twelveKey: '',
     finnhubKey: '',
@@ -64,6 +74,22 @@
   const BINANCE_PAGE = 1000;      // máximo de klines por petición de Binance
   const BINANCE_MAX_PAGES = 14;   // tope de paginación hacia atrás (SPEC §22.1)
   const TD_MAX_OUTPUT = 5000;     // outputsize máximo de Twelve Data
+  const CRYPTO_SOURCES = ['auto', 'binance', 'coinbase'];
+  const COINBASE_API = 'https://api.exchange.coinbase.com';
+  const COINBASE_ADV_API = 'https://api.coinbase.com/api/v3/brokerage/market';
+  // Granularidades válidas de Coinbase Exchange y factor de agregación por TF.
+  const COINBASE_GRAN = { '1m': 60, '5m': 300, '15m': 900, '30m': 900, '1h': 3600, '4h': 3600, '1d': 86400, '1w': 86400 };
+  const COINBASE_AGG = { '30m': 2, '4h': 4, '1w': 7 };
+  const COINBASE_PAGE = 300;          // ~300 velas por petición (Exchange API)
+  const COINBASE_MAX_PAGES = 40;      // tope de paginación (12000 velas fuente)
+  const COINBASE_PRODUCTS_TTL = 600000; // 10 min para la lista /products
+  const COINBASE_ADV_GRAN = {
+    '1m': 'ONE_MINUTE', '5m': 'FIVE_MINUTE', '15m': 'FIFTEEN_MINUTE', '30m': 'THIRTY_MINUTE',
+    '1h': 'ONE_HOUR', '4h': 'ONE_HOUR', '1d': 'ONE_DAY', '1w': 'ONE_DAY'
+  };
+  const COINBASE_ADV_AGG = { '4h': 4, '1w': 7 };
+  const COINBASE_ADV_PAGE = 350;      // límite por petición de candles Advanced
+  const COINBASE_ADV_MAX_PAGES = 30;
 
   const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d', '1w'];
   const BINANCE_TF = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '4h': '4h', '1d': '1d', '1w': '1w' };
@@ -76,7 +102,7 @@
   };
   const FINNHUB_RES = { '1m': '1', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '4h': '60', '1d': 'D', '1w': 'W' };
   const AV_INTRADAY = { '1m': '1min', '5m': '5min', '15m': '15min', '30m': '30min', '1h': '60min', '4h': '60min' };
-  const STOCK_PROVIDERS = ['auto', 'twelvedata', 'finnhub', 'alphavantage', 'yahoo', 'frankfurter', 'demo'];
+  const STOCK_PROVIDERS = ['auto', 'twelvedata', 'finnhub', 'alphavantage', 'yahoo', 'coinbase', 'frankfurter', 'demo'];
   const WS_BASES = {
     'api.binance.com': 'wss://stream.binance.com:9443',
     'data-api.binance.vision': 'wss://data-stream.binance.vision',
@@ -369,6 +395,7 @@
       basePrice: base,
       sources: {
         binance: sym,
+        coinbase: baseSym + '-USD',
         coingecko: cg,
         twelvedata: baseSym + '/USD',
         yahoo: baseSym + '-USD'
@@ -379,7 +406,10 @@
     return {
       id: row[0], label: row[0], name: row[1], type: 'stock', currency: 'USD', exchange: row[3] || 'NASDAQ',
       basePrice: row[2],
-      sources: { twelvedata: row[0], yahoo: row[0], finnhub: row[0], alphavantage: row[0] }
+      sources: {
+        twelvedata: row[0], yahoo: row[0], finnhub: row[0], alphavantage: row[0],
+        coinbase: row[0] + '-USD'
+      }
     };
   }
   function indexSpec(row) {
@@ -409,7 +439,10 @@
     return {
       id: row[0], label: row[0], name: row[1], type: 'etf', currency: 'USD', exchange: row[3] || 'NYSE Arca',
       basePrice: row[2],
-      sources: { twelvedata: row[0], yahoo: row[0], finnhub: row[0], alphavantage: row[0] }
+      sources: {
+        twelvedata: row[0], yahoo: row[0], finnhub: row[0], alphavantage: row[0],
+        coinbase: row[0] + '-USD'
+      }
     };
   }
 
@@ -449,7 +482,7 @@
       currency: 'USD',
       exchange: 'Personalizado',
       basePrice: 100,
-      sources: { twelvedata: clean, yahoo: clean, finnhub: clean, alphavantage: clean },
+      sources: { twelvedata: clean, yahoo: clean, finnhub: clean, alphavantage: clean, coinbase: clean + '-USD' },
       custom: true
     };
   }
@@ -499,6 +532,8 @@
     quotes: new Map(),
     failures: new Map(),
     fundamentals: new Map(),
+    coinbaseProducts: null,   // {at, ids:Set} de /products (Exchange API)
+    coinbaseProductsInflight: null,
     quoteSubs: new Set(),
     klineSubs: new Map(),
     poller: null,
@@ -524,7 +559,7 @@
       provider: 'demo',
       demo: config.demo !== false,
       lastError: null,
-      crypto: { connected: false, host: config.cryptoHost },
+      crypto: { connected: false, host: config.cryptoHost, source: config.cryptoSource || 'auto' },
       stocks: { provider: config.stockProvider || 'auto', ok: false },
       ts: Date.now()
     };
@@ -541,7 +576,7 @@
       provider: s.provider,
       demo: !!s.demo,
       lastError: s.lastError || null,
-      crypto: { connected: !!s.crypto.connected, host: s.crypto.host },
+      crypto: { connected: !!s.crypto.connected, host: s.crypto.host, source: s.crypto.source || 'auto' },
       stocks: { provider: s.stocks.provider, ok: !!s.stocks.ok }
     });
   }
@@ -553,7 +588,7 @@
       provider: s.provider,
       demo: !!s.demo,
       lastError: s.lastError || null,
-      crypto: { connected: !!s.crypto.connected, host: s.crypto.host },
+      crypto: { connected: !!s.crypto.connected, host: s.crypto.host, source: s.crypto.source || 'auto' },
       stocks: { provider: s.stocks.provider, ok: !!s.stocks.ok },
       ts: s.ts
     };
@@ -1296,6 +1331,33 @@
     return out.length > limit ? out.slice(out.length - limit) : out;
   }
 
+  /** Paso (segundos) más habitual entre velas (mediana de diferencias). */
+  function medianStepSec(candles) {
+    if (!Array.isArray(candles) || candles.length < 2) return 0;
+    const diffs = [];
+    for (let i = 1; i < candles.length; i++) {
+      const d = candles[i].t - candles[i - 1].t;
+      if (isNum(d) && d > 0) diffs.push(d);
+    }
+    if (!diffs.length) return 0;
+    diffs.sort(function (a, b) { return a - b; });
+    const mid = Math.floor(diffs.length / 2);
+    return diffs.length % 2 ? diffs[mid] : (diffs[mid - 1] + diffs[mid]) / 2;
+  }
+
+  /**
+   * Agrupa `factor` velas consecutivas a partir del paso real de la serie:
+   * 4h desde 1h (factor 4), 1w desde 1d (factor 7). Función pura.
+   */
+  function aggregateCandlesByFactor(candles, factor) {
+    const cs = sanitizeCandles(candles, MAX_LIMIT);
+    const f = Math.max(2, Math.floor(Number(factor)) || 2);
+    if (cs.length < 2) return cs.slice();
+    const step = medianStepSec(cs);
+    if (!step) return cs.slice();
+    return aggregateCandles(cs, step * f, MAX_LIMIT);
+  }
+
   function yahooCandles(symbol, tf, limit, deadline) {
     if (!hasProxies()) {
       return Promise.resolve({ error: 'Yahoo requiere un proxy CORS configurado (Ajustes → Mercado).', noNetwork: true });
@@ -1629,6 +1691,421 @@
   }
 
   /* ============================================================
+   * Proveedores: Coinbase Exchange API (cripto directo, CORS OK)
+   * https://api.exchange.coinbase.com · SPEC §30
+   * ============================================================ */
+  function coinbaseTimeMs(v) {
+    if (v == null) return Date.now();
+    const n = Number(v);
+    if (isNum(n) && n > 0) return n > 1e12 ? n : n * 1000;
+    const ms = Date.parse(String(v));
+    return isNaN(ms) ? Date.now() : ms;
+  }
+
+  /** BTCUSDT → BTC-USD; respeta guiones/barras y pares USDC. Función pura. */
+  function coinbaseProductId(symbol) {
+    const raw = String(symbol == null ? '' : symbol).trim().toUpperCase();
+    if (!raw) return '';
+    if (raw.indexOf('-') >= 0) return raw;               // ya es BTC-USD
+    if (raw.indexOf('/') >= 0) return raw.replace('/', '-');
+    let m = /^([A-Z0-9]{2,12})USDT$/.exec(raw);          // BTCUSDT → BTC-USD
+    if (m) return m[1] + '-USD';
+    m = /^([A-Z0-9]{2,12})USDC$/.exec(raw);              // BTCUSDC → BTC-USDC
+    if (m) return m[1] + '-USDC';
+    m = /^([A-Z0-9]{2,12})USD$/.exec(raw);               // BTCUSD → BTC-USD
+    if (m) return m[1] + '-USD';
+    if (/^[A-Z0-9]{2,12}$/.test(raw)) return raw + '-USD';
+    return raw;
+  }
+
+  /** Producto Coinbase del spec (BTCUSDT → BTC-USD; respeta pares con guion). */
+  function coinbaseDerivedProduct(spec) {
+    const sources = (spec && spec.sources) || {};
+    if (sources.coinbase && typeof sources.coinbase === 'string') return sources.coinbase.toUpperCase();
+    return coinbaseProductId(spec && spec.id);
+  }
+
+  /** Filas de /candles de Coinbase Exchange: [t, low, high, open, close, volume] DESC → ASC. */
+  function parseCoinbaseCandles(rows) {
+    const out = [];
+    if (!Array.isArray(rows)) return out;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!Array.isArray(r) || r.length < 6) continue;
+      const t = Number(r[0]);
+      const o = toFloat(r[3]);
+      const h = toFloat(r[2]);
+      const l = toFloat(r[1]);
+      const c = toFloat(r[4]);
+      const v = toFloat(r[5]);
+      if (!isNum(t) || o == null || h == null || l == null || c == null) continue;
+      out.push({ t: t, o: o, h: h, l: l, c: c, v: v == null || v < 0 ? 0 : v });
+    }
+    out.sort(function (a, b) { return a.t - b.t; });
+    const uniqOut = [];
+    for (let i = 0; i < out.length; i++) {
+      if (uniqOut.length && uniqOut[uniqOut.length - 1].t === out[i].t) uniqOut[uniqOut.length - 1] = out[i];
+      else uniqOut.push(out[i]);
+    }
+    return uniqOut;
+  }
+
+  /** Velas de Coinbase Advanced: [{start, low, high, open, close, volume}] → ASC. */
+  function parseCoinbaseAdvancedCandles(list) {
+    const rows = [];
+    if (!Array.isArray(list)) return rows;
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i];
+      if (!r) continue;
+      rows.push([Number(r.start), r.low, r.high, r.open, r.close, r.volume]);
+    }
+    return parseCoinbaseCandles(rows);
+  }
+
+  /** Producto Advanced → campos de cotización normalizados (puro). */
+  function parseCoinbaseProduct(data) {
+    if (!data || typeof data !== 'object') return null;
+    const price = toFloat(data.price);
+    if (price == null) return null;
+    const pct = toFloat(data.price_percentage_change_24h);
+    let change = null;
+    if (pct != null && (100 + pct) !== 0) change = (price * pct) / (100 + pct);
+    return {
+      price: price,
+      change: change,
+      changePct: pct,
+      high: toFloat(data.high_24h),
+      low: toFloat(data.low_24h),
+      volume: toFloat(data.volume_24h)
+    };
+  }
+
+  function coinbaseProductCandidates(spec) {
+    const primary = coinbaseDerivedProduct(spec);
+    const parts = primary.split('-');
+    const base = parts[0];
+    const quote = parts[1] || 'USD';
+    const out = [primary];
+    if (quote === 'USDT') out.push(base + '-USD', base + '-USDC');
+    else if (quote === 'USD') out.push(base + '-USDC');
+    else if (quote === 'USDC') out.push(base + '-USD');
+    return uniq(out);
+  }
+
+  /** Lista /products cacheada 10 min (para elegir BTC-USD/BTC-USDC/...). */
+  function coinbaseProductsList() {
+    const hit = state.coinbaseProducts;
+    if (hit && (Date.now() - hit.at) < COINBASE_PRODUCTS_TTL) return Promise.resolve(hit.ids);
+    if (state.coinbaseProductsInflight) return state.coinbaseProductsInflight;
+    const p = httpJson(COINBASE_API + '/products').then(function (res) {
+      let ids = null;
+      if (res.ok && Array.isArray(res.data)) {
+        ids = new Set();
+        for (let i = 0; i < res.data.length; i++) {
+          const row = res.data[i];
+          const id = row && (row.id || row.product_id);
+          if (id) ids.add(String(id).toUpperCase());
+        }
+      }
+      state.coinbaseProductsInflight = null;
+      if (ids && ids.size) state.coinbaseProducts = { at: Date.now(), ids: ids };
+      return ids;
+    }, function () {
+      state.coinbaseProductsInflight = null;
+      return null;
+    });
+    state.coinbaseProductsInflight = p;
+    return p;
+  }
+
+  function coinbaseResolveCandidates(spec) {
+    return coinbaseProductsList().then(function (ids) {
+      const candidates = coinbaseProductCandidates(spec);
+      if (!ids || !ids.size) return { candidates: candidates };
+      const existing = candidates.filter(function (c) { return ids.has(c.toUpperCase()); });
+      if (existing.length) return { candidates: existing };
+      const base = candidates[0].split('-')[0];
+      const byBase = [];
+      ids.forEach(function (id) {
+        if (id.split('-')[0] === base && byBase.length < 4) byBase.push(id);
+      });
+      if (byBase.length) return { candidates: byBase };
+      return { candidates: [], error: 'Coinbase no tiene el producto ' + candidates.join(' / ') + '.' };
+    });
+  }
+
+  /**
+   * Velas Coinbase Exchange: arrays [t, low, high, open, close, volume] DESC,
+   * ~300 por petición → paginación hacia atrás con start/end; 30m/4h/1w se
+   * agregan desde 15m/1h/1d respectivamente.
+   */
+  function coinbaseExchangeCandles(product, tf, limit, deadline) {
+    const gran = COINBASE_GRAN[tf] || 3600;
+    const factor = COINBASE_AGG[tf] || 1;
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    const wantSrc = Math.min(want * factor, COINBASE_PAGE * COINBASE_MAX_PAGES);
+    let collected = [];
+    let pages = 0;
+    let end = Math.floor(Date.now() / 1000);
+    let lastError = null;
+
+    function finish() {
+      if (!collected.length) return { error: lastError || ('Coinbase: sin velas para ' + product) };
+      let candles = sanitizeCandles(collected, COINBASE_PAGE * COINBASE_MAX_PAGES);
+      if (factor > 1) candles = aggregateCandles(candles, gran * factor, want);
+      candles = candles.slice(Math.max(0, candles.length - want));
+      return {
+        candles: candles,
+        source: 'coinbase',
+        meta: { product: product, granularity: gran, pages: pages, partial: candles.length < want, aggregated: factor > 1 }
+      };
+    }
+
+    function page() {
+      if (collected.length >= wantSrc || pages >= COINBASE_MAX_PAGES) return Promise.resolve(finish());
+      if (Date.now() > deadline) { lastError = 'Coinbase: presupuesto de espera agotado'; return Promise.resolve(finish()); }
+      const windowSize = Math.min(COINBASE_PAGE, wantSrc - collected.length);
+      const start = end - windowSize * gran;
+      const startIso = new Date(start * 1000).toISOString();
+      const endIso = new Date(end * 1000).toISOString();
+      const url = COINBASE_API + '/products/' + encodeURIComponent(product) + '/candles?granularity=' + gran +
+        '&start=' + encodeURIComponent(startIso) + '&end=' + encodeURIComponent(endIso);
+      return httpJson(url).then(function (res) {
+        if (!res.ok) { lastError = 'Coinbase: ' + (res.error || 'sin respuesta'); return finish(); }
+        if (!Array.isArray(res.data) || !res.data.length) { lastError = 'Coinbase: sin más histórico'; return finish(); }
+        const rows = parseCoinbaseCandles(res.data);
+        if (!rows.length) { lastError = 'Coinbase: velas no parseables'; return finish(); }
+        collected = rows.concat(collected);
+        pages++;
+        const oldest = rows[0].t;
+        if (oldest >= end) { lastError = 'Coinbase: sin progreso'; return finish(); }
+        end = oldest - gran;
+        return page();
+      }, function (err) {
+        lastError = 'Coinbase: ' + (err && err.message ? err.message : err);
+        return finish();
+      });
+    }
+    return page();
+  }
+
+  function coinbaseCandles(spec, tf, limit, deadline) {
+    return coinbaseResolveCandidates(spec).then(function (resolved) {
+      if (resolved.error) return { error: resolved.error };
+      const candidates = resolved.candidates || [];
+      let lastError = 'Coinbase: sin respuesta';
+      function attempt(i) {
+        if (i >= candidates.length || Date.now() > deadline) return Promise.resolve({ error: lastError });
+        return coinbaseExchangeCandles(candidates[i], tf, limit, deadline).then(function (r) {
+          if (r && r.candles && r.candles.length) return r;
+          lastError = (r && r.error) || lastError;
+          return attempt(i + 1);
+        });
+      }
+      return attempt(0);
+    });
+  }
+
+  /** Cotización cripto Coinbase: /ticker (precio) + /stats (open/high/low/vol). */
+  function coinbaseQuote(spec, deadline) {
+    return coinbaseResolveCandidates(spec).then(function (resolved) {
+      if (resolved.error) return { error: resolved.error };
+      const candidates = resolved.candidates || [];
+      let lastError = 'Coinbase: sin cotización';
+      function attempt(i) {
+        if (i >= candidates.length || Date.now() > deadline) return Promise.resolve({ error: lastError });
+        const product = candidates[i];
+        const baseUrl = COINBASE_API + '/products/' + encodeURIComponent(product);
+        return Promise.all([
+          httpJson(baseUrl + '/stats'),
+          httpJson(baseUrl + '/ticker')
+        ]).then(function (results) {
+          const stats = results[0] && results[0].ok ? results[0].data : null;
+          const ticker = results[1] && results[1].ok ? results[1].data : null;
+          if (!stats && !ticker) { lastError = 'Coinbase: sin datos para ' + product; return attempt(i + 1); }
+          const tickerPrice = toFloat(ticker && ticker.price);
+          const price = tickerPrice != null ? tickerPrice : toFloat(stats && stats.last);
+          if (price == null) { lastError = 'Coinbase: sin precio para ' + product; return attempt(i + 1); }
+          const open = toFloat(stats && stats.open);
+          const change = open != null ? price - open : null;
+          let volume = toFloat(stats && stats.volume);
+          if (volume == null) volume = toFloat(ticker && ticker.volume);
+          return {
+            quote: {
+              id: null,
+              price: price,
+              change: change,
+              changePct: open ? (change / open) * 100 : null,
+              high: toFloat(stats && stats.high),
+              low: toFloat(stats && stats.low),
+              volume: volume,
+              ts: coinbaseTimeMs(ticker && ticker.time),
+              source: 'coinbase',
+              demo: false
+            }
+          };
+        });
+      }
+      return attempt(0);
+    });
+  }
+
+  /* ============================================================
+   * Proveedores: Coinbase Advanced API (acciones/ETF, mejor esfuerzo)
+   * Requiere proxy CORS (api.coinbase.com no permite CORS directo).
+   * Productos tipo TICKER-USD / TICKER-USDC; disponibilidad depende de
+   * región y cuenta (404/403 => error claro).
+   * ============================================================ */
+  const COINBASE_ADV_STEP = {
+    ONE_MINUTE: 60, FIVE_MINUTE: 300, FIFTEEN_MINUTE: 900, THIRTY_MINUTE: 1800,
+    ONE_HOUR: 3600, TWO_HOUR: 7200, SIX_HOUR: 21600, ONE_DAY: 86400
+  };
+
+  function coinbaseAdvancedCandidates(spec) {
+    const out = [];
+    const sources = (spec && spec.sources) || {};
+    if (sources.coinbase && typeof sources.coinbase === 'string') out.push(sources.coinbase.toUpperCase());
+    const id = String((spec && spec.id) || '').toUpperCase();
+    out.push(id + '-USD', id + '-USDC');
+    return uniq(out);
+  }
+
+  function coinbaseAdvancedJson(path, deadline) {
+    if (!hasProxies()) {
+      return Promise.resolve({ error: 'Coinbase Advanced requiere un proxy CORS configurado (Ajustes → Mercado).', noNetwork: true });
+    }
+    const urls = proxyUrls(COINBASE_ADV_API + path);
+    let lastError = 'Coinbase: sin respuesta';
+    let region = false;
+    function attempt(i) {
+      if (i >= urls.length || Date.now() > deadline) return Promise.resolve({ error: lastError, region: region });
+      return httpJson(urls[i]).then(function (res) {
+        if (!res.ok) {
+          if (res.status === 404 || res.status === 403) region = true;
+          lastError = 'Coinbase: ' + (res.error || 'sin respuesta');
+          return attempt(i + 1);
+        }
+        return { data: res.data, region: region };
+      });
+    }
+    return attempt(0);
+  }
+
+  function coinbaseAdvancedCandlesForProduct(product, tf, gran, factor, want, deadline) {
+    const step = COINBASE_ADV_STEP[gran] || 86400;
+    const wantSrc = Math.min(want * factor, COINBASE_ADV_PAGE * COINBASE_ADV_MAX_PAGES);
+    let collected = [];
+    let pages = 0;
+    let end = Math.floor(Date.now() / 1000);
+    let lastError = null;
+    let region = false;
+
+    function finish() {
+      if (!collected.length) return { error: lastError || ('Coinbase: sin velas para ' + product), region: region };
+      let candles = sanitizeCandles(collected, COINBASE_ADV_PAGE * COINBASE_ADV_MAX_PAGES);
+      if (factor > 1) candles = aggregateCandles(candles, step * factor, want);
+      candles = candles.slice(Math.max(0, candles.length - want));
+      return {
+        candles: candles,
+        source: 'coinbase',
+        meta: { product: product, granularity: gran, pages: pages, partial: candles.length < want, aggregated: factor > 1 }
+      };
+    }
+
+    function page() {
+      if (collected.length >= wantSrc || pages >= COINBASE_ADV_MAX_PAGES) return Promise.resolve(finish());
+      if (Date.now() > deadline) { lastError = 'Coinbase: presupuesto de espera agotado'; return Promise.resolve(finish()); }
+      const windowSize = Math.min(COINBASE_ADV_PAGE, wantSrc - collected.length);
+      const start = end - windowSize * step;
+      const path = '/products/' + encodeURIComponent(product) + '/candles?start=' +
+        encodeURIComponent(new Date(start * 1000).toISOString()) + '&end=' +
+        encodeURIComponent(new Date(end * 1000).toISOString()) + '&granularity=' + gran + '&limit=' + windowSize;
+      return coinbaseAdvancedJson(path, deadline).then(function (res) {
+        if (res.error) {
+          lastError = res.error;
+          region = region || !!res.region;
+          return finish();
+        }
+        const list = res.data && Array.isArray(res.data.candles) ? res.data.candles : null;
+        if (!list || !list.length) { lastError = 'Coinbase: sin más histórico'; return finish(); }
+        const rows = parseCoinbaseAdvancedCandles(list);
+        if (!rows.length) { lastError = 'Coinbase: velas no parseables'; return finish(); }
+        collected = rows.concat(collected);
+        pages++;
+        const oldest = rows[0].t;
+        if (oldest >= end) { lastError = 'Coinbase: sin progreso'; return finish(); }
+        end = oldest - step;
+        return page();
+      }).catch(function (err) {
+        lastError = 'Coinbase: ' + (err && err.message ? err.message : err);
+        return finish();
+      });
+    }
+    return page();
+  }
+
+  function coinbaseAdvancedCandles(spec, tf, limit, deadline) {
+    const gran = COINBASE_ADV_GRAN[tf] || 'ONE_DAY';
+    const factor = COINBASE_ADV_AGG[tf] || 1;
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    const candidates = coinbaseAdvancedCandidates(spec);
+    let regionHit = false;
+    function attempt(i) {
+      if (i >= candidates.length) {
+        return Promise.resolve({
+          error: regionHit
+            ? 'Coinbase no expone acciones en tu región/cuenta (' + spec.id + ').'
+            : 'Coinbase: sin datos para ' + spec.id + '.',
+          region: regionHit
+        });
+      }
+      return coinbaseAdvancedCandlesForProduct(candidates[i], tf, gran, factor, want, deadline).then(function (r) {
+        if (r && r.candles && r.candles.length) return r;
+        if (r && r.region) regionHit = true;
+        return attempt(i + 1);
+      });
+    }
+    return attempt(0);
+  }
+
+  function coinbaseAdvancedQuote(spec, deadline) {
+    const candidates = coinbaseAdvancedCandidates(spec);
+    let regionHit = false;
+    function attempt(i) {
+      if (i >= candidates.length) {
+        return Promise.resolve({
+          error: regionHit
+            ? 'Coinbase no expone acciones en tu región/cuenta (' + spec.id + ').'
+            : 'Coinbase: sin cotización para ' + spec.id + '.'
+        });
+      }
+      return coinbaseAdvancedJson('/products/' + encodeURIComponent(candidates[i]), deadline).then(function (res) {
+        if (res.error) {
+          if (res.region) regionHit = true;
+          return attempt(i + 1);
+        }
+        const parsed = parseCoinbaseProduct(res.data);
+        if (!parsed) return attempt(i + 1);
+        return {
+          quote: {
+            id: null,
+            price: parsed.price,
+            change: parsed.change,
+            changePct: parsed.changePct,
+            high: parsed.high,
+            low: parsed.low,
+            volume: parsed.volume,
+            ts: Date.now(),
+            source: 'coinbase',
+            demo: false
+          }
+        };
+      });
+    }
+    return attempt(0);
+  }
+
+  /* ============================================================
    * Resolución de proveedores
    * ============================================================ */
   /* ============================================================
@@ -1642,16 +2119,21 @@
     if (name === 'yahoo') return !!sources.yahoo; // el proxy se valida dentro (falla rápido)
     if (name === 'frankfurter') return spec.type === 'fx' && !!frankfurterPair(spec) && tf === '1d';
     if (name === 'binance') return spec.type === 'crypto' && !!sources.binance;
+    // Coinbase Advanced (acciones/ETF) es "mejor esfuerzo": sin proxy no se intenta.
+    if (name === 'coinbase') {
+      if (spec.type !== 'stock' && spec.type !== 'etf' && spec.type !== 'index') return false;
+      return hasProxies();
+    }
     return false;
   }
 
-  /** Orden auto: Twelve Data → Finnhub → Alpha Vantage → Yahoo → [Frankfurter FX] → demo. */
+  /** Orden auto: Twelve Data → Finnhub → Alpha Vantage → Yahoo → Coinbase → demo. */
   function providerOrder(spec, tf) {
     const provider = String(config.stockProvider || 'auto');
     if (provider === 'demo') return [];
     const order = [];
     if (provider === 'auto') {
-      order.push('twelvedata', 'finnhub', 'alphavantage', 'yahoo');
+      order.push('twelvedata', 'finnhub', 'alphavantage', 'yahoo', 'coinbase');
       if (spec.type === 'fx' && tf === '1d') order.push('frankfurter');
     } else {
       order.push(provider);
@@ -1678,6 +2160,9 @@
     if (name === 'frankfurter') {
       return function () { return frankfurterCandles(spec, tf, limit); };
     }
+    if (name === 'coinbase') {
+      return function () { return coinbaseAdvancedCandles(spec, tf, limit, deadline); };
+    }
     return null;
   }
 
@@ -1688,6 +2173,7 @@
     if (name === 'alphavantage') return function () { return alphaVantageQuote(sources.alphavantage); };
     if (name === 'yahoo') return function () { return yahooQuote(sources.yahoo, deadline); };
     if (name === 'frankfurter') return function () { return frankfurterQuote(spec); };
+    if (name === 'coinbase') return function () { return coinbaseAdvancedQuote(spec, deadline); };
     return null;
   }
 
@@ -1697,17 +2183,22 @@
     const sources = spec.sources || {};
 
     if (spec.type === 'crypto') {
-      const sym = sources.binance || spec.id;
-      binanceHosts().forEach(function (host) {
-        attempts.push({
-          source: 'binance',
-          run: function () { return binanceKlines(sym, tf, limit, host, deadline); }
+      const cryptoSource = String(config.cryptoSource || 'auto');
+      const wantBinance = cryptoSource === 'auto' || cryptoSource === 'binance';
+      const wantCoinbase = cryptoSource === 'auto' || cryptoSource === 'coinbase';
+      if (wantBinance) {
+        const sym = sources.binance || spec.id;
+        binanceHosts().forEach(function (host) {
+          attempts.push({
+            source: 'binance',
+            run: function () { return binanceKlines(sym, tf, limit, host, deadline); }
+          });
         });
-      });
-      if (config.twelveKey && sources.twelvedata) {
+      }
+      if (wantCoinbase) {
         attempts.push({
-          source: 'twelvedata',
-          run: function () { return twelvedataCandles(sources.twelvedata, tf, limit); }
+          source: 'coinbase',
+          run: function () { return coinbaseCandles(spec, tf, limit, deadline); }
         });
       }
       return attempts;
@@ -1724,7 +2215,14 @@
 
   function noProviderError(spec, tf) {
     if (spec.type === 'crypto') {
-      return 'No se pudo obtener datos de Binance (hosts: ' + binanceHosts().join(', ') + ').';
+      const cryptoSource = String(config.cryptoSource || 'auto');
+      if (cryptoSource === 'binance') {
+        return 'No se pudo obtener datos de Binance (hosts: ' + binanceHosts().join(', ') + ').';
+      }
+      if (cryptoSource === 'coinbase') {
+        return 'No se pudo obtener datos de Coinbase para ' + spec.id + '.';
+      }
+      return 'No se pudo obtener datos de Binance ni Coinbase para ' + spec.id + '.';
     }
     const provider = String(config.stockProvider || 'auto');
     if (provider === 'twelvedata' && !config.twelveKey) {
@@ -1742,11 +2240,14 @@
     if (provider === 'yahoo' && !hasProxies()) {
       return 'Yahoo requiere un proxy CORS configurado (Ajustes → Mercado).';
     }
+    if (provider === 'coinbase' && !hasProxies()) {
+      return 'Coinbase Advanced requiere un proxy CORS configurado (Ajustes → Mercado); Coinbase no expone acciones en tu región/cuenta sin él.';
+    }
     if (provider === 'auto' && !config.twelveKey && !config.finnhubKey && !config.alphaVantageKey && !hasProxies()) {
       if (spec.type === 'fx') {
         return 'No se pudo obtener datos FX (Frankfurter sin respuesta; configura clave o proxy en Ajustes → Mercado).';
       }
-      return 'Configure una clave (Twelve Data, Finnhub o Alpha Vantage) o un proxy CORS para Yahoo en Ajustes → Mercado.';
+      return 'Configure una clave (Twelve Data, Finnhub o Alpha Vantage) o un proxy CORS para Yahoo/Coinbase en Ajustes → Mercado.';
     }
     return 'Sin proveedor disponible para ' + spec.id + '.';
   }
@@ -1906,17 +2407,22 @@
     const deadline = Date.now() + PROVIDER_BUDGET;
 
     if (spec.type === 'crypto') {
-      const sym = sources.binance || spec.id;
-      binanceHosts().forEach(function (host) {
-        attempts.push({
-          source: 'binance',
-          run: function () { return binanceTickers([sym], host); }
+      const cryptoSource = String(config.cryptoSource || 'auto');
+      const wantBinance = cryptoSource === 'auto' || cryptoSource === 'binance';
+      const wantCoinbase = cryptoSource === 'auto' || cryptoSource === 'coinbase';
+      if (wantBinance) {
+        const sym = sources.binance || spec.id;
+        binanceHosts().forEach(function (host) {
+          attempts.push({
+            source: 'binance',
+            run: function () { return binanceTickers([sym], host); }
+          });
         });
-      });
-      if (config.twelveKey && sources.twelvedata) {
+      }
+      if (wantCoinbase) {
         attempts.push({
-          source: 'twelvedata',
-          run: function () { return twelvedataQuote(sources.twelvedata); }
+          source: 'coinbase',
+          run: function () { return coinbaseQuote(spec, deadline); }
         });
       }
     } else {
@@ -2010,13 +2516,21 @@
     if (name === 'finnhub') return !!config.finnhubKey;
     if (name === 'alphavantage') return !!config.alphaVantageKey;
     if (name === 'yahoo') return hasProxies();
+    if (name === 'coinbase') return hasProxies(); // Advanced API exige proxy CORS
     if (name === 'frankfurter') return true; // sin clave
     return false;
   }
 
+  function cryptoUsesWs() {
+    return String(config.cryptoSource || 'auto') !== 'coinbase' && !!getWebSocket();
+  }
+
   function feedKind(spec) {
     if (!spec) return 'demo';
-    if (spec.type === 'crypto') return getWebSocket() ? 'ws' : 'rest';
+    if (spec.type === 'crypto') {
+      if (String(config.cryptoSource || 'auto') === 'coinbase') return 'rest';
+      return getWebSocket() ? 'ws' : 'rest';
+    }
     if (failureActive(spec)) return isDemoAllowed() ? 'demo' : 'rest';
     const provider = String(config.stockProvider || 'auto');
     if (provider === 'demo') return isDemoAllowed() ? 'demo' : 'rest';
@@ -2052,7 +2566,7 @@
 
   function desiredStreams() {
     const map = new Map();
-    if (!getWebSocket()) return map;
+    if (!getWebSocket() || String(config.cryptoSource || 'auto') === 'coinbase') return map;
     state.klineSubs.forEach(function (entry) {
       if (entry.spec.type !== 'crypto') return;
       const sym = binanceSymbolOf(entry.spec);
@@ -2073,7 +2587,7 @@
   }
 
   function needsWs() {
-    if (!getWebSocket()) return false;
+    if (!cryptoUsesWs()) return false;
     let need = false;
     state.klineSubs.forEach(function (entry) {
       if (need) return;
@@ -2302,16 +2816,42 @@
     let chain = Promise.resolve();
     if (cryptoSpecs.length) {
       chain = chain.then(function () {
+        const cryptoSource = String(config.cryptoSource || 'auto');
+        const wantBinance = cryptoSource === 'auto' || cryptoSource === 'binance';
+        const wantCoinbase = cryptoSource === 'auto' || cryptoSource === 'coinbase';
+        function deliverDemo() {
+          if (isDemoAllowed()) cryptoSpecs.forEach(function (spec) { deliverQuote(spec.id, demoQuote(spec), 'demo'); });
+          return null;
+        }
+        function coinbaseFallback() {
+          if (!wantCoinbase) {
+            cryptoSpecs.forEach(function (spec) { noteProviderFailure(spec, 'Sin cotización cripto disponible.'); });
+            return deliverDemo();
+          }
+          let cbChain = Promise.resolve();
+          cryptoSpecs.forEach(function (spec) {
+            cbChain = cbChain.then(function () {
+              return coinbaseQuote(spec, Date.now() + PROVIDER_BUDGET).then(function (res) {
+                if (res && res.quote && isNum(res.quote.price)) {
+                  res.quote.id = spec.id;
+                  noteProviderSuccess(spec, 'coinbase', { ws: false });
+                  deliverQuote(spec.id, res.quote, 'coinbase');
+                  return;
+                }
+                noteProviderFailure(spec, (res && res.error) || 'Coinbase sin cotización.');
+                if (isDemoAllowed()) deliverQuote(spec.id, demoQuote(spec), 'demo');
+              });
+            });
+          });
+          return cbChain;
+        }
+        if (!wantBinance) return coinbaseFallback();
         const symbols = cryptoSpecs.map(function (s) { return binanceSymbolOf(s); }).filter(Boolean);
-        if (!symbols.length) return null;
+        if (!symbols.length) return coinbaseFallback();
         let hostList = binanceHosts();
         let idx = 0;
         function attemptHost() {
-          if (idx >= hostList.length) {
-            cryptoSpecs.forEach(function (spec) { noteProviderFailure(spec, 'Binance ticker no disponible.'); });
-            if (isDemoAllowed()) cryptoSpecs.forEach(function (spec) { deliverQuote(spec.id, demoQuote(spec), 'demo'); });
-            return null;
-          }
+          if (idx >= hostList.length) return coinbaseFallback();
           const host = hostList[idx++];
           return binanceTickers(symbols, host).then(function (res) {
             if (!res || !res.quotes) return attemptHost();
@@ -2370,8 +2910,10 @@
         const spec = byId(id);
         const kind = feedKind(spec);
         if (kind === 'demo') { if (isDemoAllowed()) needDemo = true; }
-        else if (spec.type === 'crypto') needWs = true;
-        else needPoll = true;
+        else if (spec.type === 'crypto') {
+          if (cryptoUsesWs()) needWs = true;
+          else needPoll = true; // cryptoSource:'coinbase' → REST
+        } else needPoll = true;
       });
       if (needWs && !state.wsReady) needPoll = true; // respaldo REST mientras conecta
 
@@ -2432,7 +2974,7 @@
   function watchMode(spec) {
     const kind = feedKind(spec);
     if (kind === 'demo') return isDemoAllowed() ? 'demo' : 'poll';
-    if (spec.type === 'crypto') return getWebSocket() ? 'ws' : 'poll';
+    if (spec.type === 'crypto') return cryptoUsesWs() ? 'ws' : 'poll';
     return 'poll';
   }
 
@@ -2919,6 +3461,8 @@
     config.demo = config.demo !== false;
     config.stockProvider = String(config.stockProvider || 'auto');
     if (STOCK_PROVIDERS.indexOf(config.stockProvider) < 0) config.stockProvider = 'auto';
+    config.cryptoSource = String(config.cryptoSource || 'auto');
+    if (CRYPTO_SOURCES.indexOf(config.cryptoSource) < 0) config.cryptoSource = 'auto';
     config.cryptoHost = String(config.cryptoHost || DEFAULTS.cryptoHost);
     config.twelveKey = String(config.twelveKey || '');
     config.finnhubKey = String(config.finnhubKey || '');
@@ -2936,6 +3480,8 @@
     state.quotes.clear();
     state.failures.clear();
     state.fundamentals.clear();
+    state.coinbaseProducts = null;
+    state.coinbaseProductsInflight = null;
     state.wsDisabledUntil = 0;
     state.status = freshStatus();
     state.lastStatusSnap = '';
@@ -2948,6 +3494,7 @@
   function getConfig() {
     return {
       cryptoHost: config.cryptoHost,
+      cryptoSource: config.cryptoSource,
       stockProvider: config.stockProvider,
       twelveKey: config.twelveKey,
       finnhubKey: config.finnhubKey,
@@ -2975,6 +3522,8 @@
     state.quotes.clear();
     state.failures.clear();
     state.fundamentals.clear();
+    state.coinbaseProducts = null;
+    state.coinbaseProductsInflight = null;
   }
 
   /* ============================================================
@@ -2986,7 +3535,23 @@
     yahoo: Object.assign({}, YAHOO_TF),
     finnhub: Object.assign({}, FINNHUB_RES),
     alphavantage: Object.assign({}, AV_INTRADAY, { '1d': 'TIME_SERIES_DAILY', '1w': 'TIME_SERIES_WEEKLY' }),
-    frankfurter: { '1d': 'daily' }
+    frankfurter: { '1d': 'daily' },
+    coinbase: Object.assign({}, COINBASE_GRAN),
+    coinbaseAdvanced: Object.assign({}, COINBASE_ADV_GRAN)
+  };
+
+  /**
+   * Funciones puras expuestas para tests/arnés (no forman parte del contrato
+   * de UI; SPEC §30). No cambian la API pública.
+   */
+  const _internal = {
+    coinbaseProductId: coinbaseProductId,
+    parseCoinbaseCandles: parseCoinbaseCandles,
+    parseCoinbaseAdvancedCandles: parseCoinbaseAdvancedCandles,
+    parseCoinbaseProduct: parseCoinbaseProduct,
+    aggregateCandles: aggregateCandlesByFactor,       // (candles, factor)
+    aggregateCandlesByBucket: aggregateCandles,       // (candles, bucketSec, limit)
+    medianStepSec: medianStepSec
   };
 
   IV.Market = {
@@ -3002,6 +3567,7 @@
     fundamentals: fundamentals,
     getStatus: getStatus,
     shutdown: shutdown,
-    intervalMap: intervalMap
+    intervalMap: intervalMap,
+    _internal: _internal
   };
 })(typeof window !== 'undefined' ? window : globalThis);

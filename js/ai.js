@@ -57,6 +57,15 @@
       corsHint: 'No usa red.'
     },
     {
+      id: 'pollinations', label: 'Pollinations (gratis, sin clave)', kind: 'pollinations', tier: 'free', rank: 0,
+      baseUrl: 'https://text.pollinations.ai/openai', model: 'openai',
+      models: ['openai', 'openai-fast', 'gpt-oss'],
+      keyUrl: 'https://pollinations.ai', noKey: true,
+      priceLabel: 'Gratis sin clave · 1 respuesta/45 s por IP',
+      note: 'La opción más rápida para empezar: funciona sin clave ni configuración. Servicio público con límite de 1 respuesta cada 45 s por IP (HTTP 402 FREE_LIMIT); si necesitas más, usa OpenRouter con un modelo «:free» u Ollama local.',
+      corsHint: 'CORS verificado desde el navegador (incluido file://). No usa streaming: la respuesta llega completa.'
+    },
+    {
       id: 'ollama', label: 'Ollama (modelos locales)', kind: 'openai', tier: 'free', rank: 1,
       baseUrl: 'http://localhost:11434/v1', model: 'llama3.2',
       models: ['llama3.2', 'qwen2.5', 'mistral', 'gemma2'],
@@ -67,17 +76,16 @@
     },
     {
       id: 'openrouter', label: 'OpenRouter', kind: 'openai', tier: 'free', rank: 2,
-      baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat-v3-0324:free',
+      baseUrl: 'https://openrouter.ai/api/v1', model: 'baidu/ernie-5.5-flash-preview:free',
       models: [
-        'deepseek/deepseek-chat-v3-0324:free',
-        'meta-llama/llama-3.3-70b-instruct:free',
-        'google/gemini-2.0-flash-exp:free',
-        'qwen/qwen-2.5-72b-instruct:free',
-        'anthropic/claude-3.5-haiku'
+        'baidu/ernie-5.5-flash-preview:free',
+        'recursive/flint-v1.1:free',
+        'liquid/lfm-3-1.7b:free',
+        '~recursive/flint-latest:free'
       ],
       keyUrl: 'https://openrouter.ai/keys',
       priceLabel: 'Gratis con modelos «:free»; de pago muy barato en el resto',
-      note: 'Un solo proveedor con muchísimos modelos (OpenAI, Claude, Llama, Gemini…). Elige un modelo terminado en «:free» para coste cero.',
+      note: 'Un solo proveedor con muchísimos modelos. El catálogo cambia: el modelo por defecto puede caducar (InverTrack reintenta solo con otro gratuito). Usa «Buscar modelos» para ver los «:free» disponibles ahora.',
       corsHint: 'Permite CORS desde el navegador; añade HTTP-Referer/X-Title si quieres aparecer en su ranking.'
     },
     {
@@ -2007,12 +2015,20 @@
     return s;
   }
 
+  /** ¿El cuerpo del error indica el límite gratuito de Pollinations (FREE_LIMIT)? */
+  function isFreeLimitMessage(text) {
+    const t = String(text == null ? '' : text).toLowerCase();
+    return /free_limit|free limit|rate.?limit|too many requests|1 (reply|request) every|45 ?(s|sec|seconds)/.test(t);
+  }
+
   function httpLLMError(status, detail) {
     let msg;
     if (status === 401 || status === 403) {
       msg = 'Clave de API inválida o sin permisos (HTTP ' + status + '). Revisa la clave y el modelo en Ajustes → IA.';
     } else if (status === 402) {
-      msg = 'La cuenta del proveedor no tiene saldo o crédito (HTTP 402).';
+      msg = isFreeLimitMessage(detail)
+        ? 'El proveedor limita las peticiones gratuitas (HTTP 402): has alcanzado el cupo temporal.'
+        : 'La cuenta del proveedor no tiene saldo o crédito (HTTP 402).';
     } else if (status === 404) {
       msg = 'Modelo o URL no encontrados (HTTP 404). Revisa «model» y «baseUrl» en Ajustes → IA.';
     } else if (status === 429) {
@@ -2029,22 +2045,53 @@
 
   function llmErrorMarkdown(err) {
     const kind = (err && err.ivKind) || 'error';
+    const status = err && err.status;
     const title = '**No se pudo generar la respuesta con el LLM.**';
     if (kind === 'abort') return '_Generación detenida._';
     if (kind === 'timeout') {
-      return title + '\n\n- La petición superó el límite de **60 segundos**. Reintenta o usa un modelo más rápido.\n\n' +
+      return title + '\n\n- La petición superó el límite de **60 segundos**. Reintenta o usa un modelo más rápido.\n' +
+        '- Si el proveedor es lento, prueba **Pollinations (gratis, sin clave)** u **OpenRouter con un modelo «:free»**.\n' +
         '- El **motor local** sigue disponible sin conexión.';
     }
     if (kind === 'network') {
-      return title + '\n\n- No se pudo conectar con el proveedor (posible **bloqueo CORS** o falta de internet).\n' +
-        '- Prueba un proveedor con CORS habilitado (**OpenAI, DeepSeek, OpenRouter, Gemini**) o configura un proxy CORS con el proveedor **Personalizado**.\n' +
+      return title + '\n\n- El navegador no pudo conectar («Failed to fetch»): el proveedor puede estar **bloqueando CORS** o no hay red.\n' +
+        '- Prueba **Pollinations (gratis, sin clave)** u **OpenRouter con un modelo «:free»**: permiten CORS desde el navegador.\n' +
+        '- También puedes usar un proxy CORS con el proveedor **Personalizado**.\n' +
         '- El **motor local** sigue disponible sin conexión.';
     }
     if (kind === 'config') {
       return title + '\n\n- ' + String((err && err.message) || 'Configura el proveedor en Ajustes → IA.') + '\n' +
+        '- Si no quieres configurar nada, elige **Pollinations (gratis, sin clave)** en Ajustes → IA.\n' +
+        '- El **motor local** sigue disponible sin conexión.';
+    }
+    if (kind === 'http' && status === 402 && isFreeLimitMessage((err && err.message) || '')) {
+      return title + '\n\n- **Pollinations limita a 1 respuesta cada 45 s por IP** (HTTP 402, FREE_LIMIT).\n' +
+        '- Espera unos segundos y vuelve a intentarlo, o usa **OpenRouter con un modelo «:free»** u **Ollama** (gratis, en local).\n' +
+        '- El **motor local** sigue disponible sin conexión.';
+    }
+    if (kind === 'http' && status === 402) {
+      return title + '\n\n- ' + String((err && err.message) || 'La cuenta no tiene saldo o crédito (HTTP 402).') + '\n' +
+        '- Revisa la facturación del proveedor o usa una opción gratuita (**OpenRouter «:free»** u **Ollama**).\n' +
+        '- El **motor local** sigue disponible sin conexión.';
+    }
+    if (kind === 'http' && (status === 400 || status === 404)) {
+      return title + '\n\n- ' + String((err && err.message) || 'El modelo o la URL no existen.') + '\n' +
+        '- Abre **Ajustes → IA → Buscar modelos** y elige uno disponible: primero los **gratis** y luego los **más económicos**.\n' +
+        '- En **OpenRouter**, un modelo terminado en «:free» no cuesta nada (InverTrack reintenta una vez con otro gratuito si el elegido ya no existe).\n' +
+        '- El **motor local** sigue disponible sin conexión.';
+    }
+    if (kind === 'http' && (status === 401 || status === 403)) {
+      return title + '\n\n- ' + String((err && err.message) || 'Clave de API inválida.') + '\n' +
+        '- Revisa la clave en Ajustes → IA o cambia de proveedor. **Pollinations** funciona sin clave.\n' +
+        '- El **motor local** sigue disponible sin conexión.';
+    }
+    if (kind === 'http' && status === 429) {
+      return title + '\n\n- ' + String((err && err.message) || 'Límite de peticiones alcanzado.') + '\n' +
+        '- Espera un momento o usa un modelo gratuito con otra cuota (**Pollinations** u **OpenRouter «:free»**).\n' +
         '- El **motor local** sigue disponible sin conexión.';
     }
     return title + '\n\n- ' + String((err && err.message) || 'Error desconocido del proveedor.') + '\n' +
+      '- Prueba **Pollinations (gratis, sin clave)** u **OpenRouter con un modelo «:free»**.\n' +
       '- El **motor local** sigue disponible sin conexión.';
   }
 
@@ -2080,6 +2127,14 @@
     if (!u) return '';
     if (/\/chat\/completions(\?|$)/i.test(u)) return u;
     return u + '/chat/completions';
+  }
+
+  /** Endpoint OpenAI-compatible NO streaming de Pollinations. */
+  function pollinationsUrl(baseUrl) {
+    const u = trimBaseUrl(baseUrl);
+    if (!u) return 'https://text.pollinations.ai/openai';
+    if (/\/openai$/i.test(u)) return u;
+    return u + '/openai';
   }
 
   function geminiUrl(cfg) {
@@ -2177,6 +2232,19 @@
 
   /** URL, cabeceras y cuerpo mínimos (sin streaming) para probar un proveedor. */
   function probeRequestSpec(cfg, meta) {
+    if (meta.kind === 'pollinations') {
+      return {
+        url: pollinationsUrl(cfg.baseUrl),
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          model: cfg.model || 'openai',
+          messages: [{ role: 'user', content: 'ping' }],
+          max_tokens: 8,
+          temperature: 0,
+          stream: false
+        }
+      };
+    }
     if (meta.kind === 'anthropic') {
       return {
         url: anthropicUrl(cfg.baseUrl),
@@ -2238,6 +2306,12 @@
     const choices = Array.isArray(obj.choices) ? obj.choices : [];
     const msg = choices[0] && choices[0].message;
     if (msg && typeof msg.content === 'string') return msg.content;
+    if (msg && Array.isArray(msg.content)) {
+      return msg.content.map(function (part) {
+        return part && typeof part.text === 'string' ? part.text : '';
+      }).join('').trim();
+    }
+    if (choices[0] && typeof choices[0].text === 'string') return choices[0].text;
     return '';
   }
 
@@ -2248,6 +2322,9 @@
       return 'Clave de API inválida o sin permisos (HTTP ' + status + ').' + keyHint;
     }
     if (status === 402) {
+      if (isFreeLimitMessage(detail)) {
+        return 'Pollinations limita a 1 respuesta cada 45 s por IP (HTTP 402, FREE_LIMIT). Espera unos segundos y vuelve a probar, o usa OpenRouter «:free» u Ollama.';
+      }
       return 'La cuenta no tiene saldo o crédito (HTTP 402). Revisa la facturación del proveedor.';
     }
     if (status === 404) {
@@ -2510,6 +2587,16 @@
           generationConfig: { temperature: cfg.temperature, maxOutputTokens: cfg.maxTokens }
         };
         extract = extractGeminiDelta;
+      } else if (meta.kind === 'pollinations') {
+        url = pollinationsUrl(cfg.baseUrl);
+        if (!url) throw makeLLMError('config', 'Falta la URL base de Pollinations en Ajustes → IA.');
+        body = {
+          model: cfg.model || 'openai',
+          messages: [{ role: 'system', content: system }].concat(messages),
+          temperature: cfg.temperature,
+          max_tokens: cfg.maxTokens,
+          stream: false
+        };
       } else {
         url = completionsUrl(normalizeBaseUrl(cfg.provider, cfg.baseUrl));
         if (!url) throw makeLLMError('config', 'Falta la URL base del proveedor en Ajustes → IA.');
@@ -2535,7 +2622,35 @@
         const status = res && typeof res.status === 'number' ? res.status : 0;
         let detail = '';
         try { detail = await res.text(); } catch (_) { detail = ''; }
+        if (cfg.provider === 'openrouter' && (status === 400 || status === 404) && !opts.__fallbackTried) {
+          const fallback = await findOpenRouterFallback(cfg, opts);
+          if (fallback) {
+            toast('Modelo «' + cfg.model + '» no disponible; usando «' + fallback + '» (gratis).', 'warn');
+            return await requestLLM(Object.assign({}, opts, {
+              config: Object.assign({}, cfg, { model: fallback }),
+              __fallbackTried: true
+            }));
+          }
+        }
         throw httpLLMError(status, detail);
+      }
+
+      if (meta.kind === 'pollinations') {
+        let raw = '';
+        try { raw = typeof res.text === 'function' ? await res.text() : ''; } catch (_) { raw = ''; }
+        let data = null;
+        if (raw) { try { data = JSON.parse(raw); } catch (_) { data = null; } }
+        let content = probeResponseText('openai', data);
+        if (!content && data && data.error) {
+          throw makeLLMError('http', 'Pollinations: ' +
+            shortDetail(typeof data.error === 'string' ? data.error : JSON.stringify(data.error)));
+        }
+        if (!content) {
+          throw makeLLMError('http', 'Pollinations devolvió una respuesta vacía. Reintenta o elige otro modelo.');
+        }
+        text = content;
+        emit(content);
+        return { text, provider: cfg.provider, model: cfg.model };
       }
 
       await pumpSSE(res, extract, function (piece) {
@@ -2553,6 +2668,364 @@
       throw makeLLMError('network', 'No se pudo conectar con el proveedor de IA (red o CORS).');
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  /* ============================================================
+   * Buscador de modelos: IV.AI.listModels (gratis / más baratos)
+   * ============================================================ */
+  const MODEL_CACHE_MS = 10 * 60 * 1000;
+  const MODELS_TIMEOUT_MS = 12000;
+  const MODEL_CACHE = Object.create(null);
+
+  function clearModelCache() {
+    Object.keys(MODEL_CACHE).forEach(function (k) { delete MODEL_CACHE[k]; });
+  }
+
+  function priceNumber(value) {
+    if (typeof value === 'number' && isFinite(value)) return value;
+    if (typeof value === 'string' && value.trim() !== '' && isFinite(Number(value))) return Number(value);
+    return null;
+  }
+
+  /** Descarta modelos que no producen texto (embeddings, imagen, audio, etc.). */
+  function isNonTextModel(id) {
+    return /embedding|whisper|tts|dall-e|davinci|moderation|audio|image|vision-ocr|transcribe|rerank|realtime|sora|veo|imagen|stable-diffusion|clip|guard/i
+      .test(String(id || ''));
+  }
+
+  /** OpenRouter: gratis primero y luego por precio combinado por 1M de tokens. */
+  function normalizeOpenRouterModels(payload) {
+    const list = payload && Array.isArray(payload.data) ? payload.data : (Array.isArray(payload) ? payload : []);
+    const models = [];
+    list.forEach(function (item) {
+      if (!item || typeof item !== 'object') return;
+      const id = String(item.id || '').trim();
+      if (!id || isNonTextModel(id)) return;
+      const arch = item.architecture && typeof item.architecture === 'object' ? item.architecture : {};
+      const outMods = Array.isArray(arch.output_modalities) ? arch.output_modalities : [];
+      const modality = String(arch.modality || '').replace(/\s+/g, '');
+      let textOut = true;
+      if (outMods.length) {
+        textOut = outMods.indexOf('text') >= 0 && outMods.every(function (m) { return m === 'text'; });
+      } else if (modality) {
+        textOut = modality.split('->').pop() === 'text';
+      }
+      if (!textOut) return;
+      const pricing = item.pricing && typeof item.pricing === 'object' ? item.pricing : {};
+      const promptPrice = priceNumber(pricing.prompt);
+      const completionPrice = priceNumber(pricing.completion);
+      const pricePer1M = (promptPrice != null || completionPrice != null)
+        ? ((promptPrice || 0) + (completionPrice || 0)) * 1e6
+        : null;
+      const free = pricePer1M != null ? pricePer1M <= 0 : /:free$/i.test(id);
+      models.push({
+        id,
+        name: String(item.name || id),
+        provider: id.split('/')[0] || '',
+        context: numOrNull(item.context_length),
+        promptPrice,
+        completionPrice,
+        pricePer1M,
+        free
+      });
+    });
+    models.sort(function (a, b) {
+      if (a.free !== b.free) return a.free ? -1 : 1;
+      const pa = a.pricePer1M == null ? Infinity : a.pricePer1M;
+      const pb = b.pricePer1M == null ? Infinity : b.pricePer1M;
+      if (pa !== pb) return pa - pb;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+    return models;
+  }
+
+  /** Pollinations: modelos gratuitos sin clave (incluye alias como «openai»). */
+  function normalizePollinationsModels(payload) {
+    const list = Array.isArray(payload) ? payload
+      : (payload && Array.isArray(payload.data) ? payload.data
+        : (payload && Array.isArray(payload.models) ? payload.models : []));
+    const models = [];
+    list.forEach(function (item) {
+      let id = '';
+      let name = '';
+      let context = null;
+      let aliases = [];
+      if (typeof item === 'string') {
+        id = item.trim();
+        name = id;
+      } else if (item && typeof item === 'object') {
+        id = String(item.name || item.id || '').trim();
+        name = String(item.description ? (item.name || item.id) : (item.name || item.id || '')).trim();
+        context = numOrNull(item.context_length || item.context);
+        aliases = Array.isArray(item.aliases) ? item.aliases : [];
+        const out = Array.isArray(item.output_modalities) ? item.output_modalities : [];
+        if (out.length && out.indexOf('text') < 0) return;
+      }
+      if (!id) return;
+      const entry = { id, name: name || id, provider: 'pollinations', context, promptPrice: 0, completionPrice: 0, pricePer1M: 0, free: true };
+      models.push(entry);
+      aliases.forEach(function (alias) {
+        const a = String(alias || '').trim();
+        if (!a || a === id) return;
+        if (models.some(function (m) { return m.id === a; })) return;
+        models.push({ id: a, name: (name || id) + ' (alias)', provider: 'pollinations', context, promptPrice: 0, completionPrice: 0, pricePer1M: 0, free: true, alias: true });
+      });
+    });
+    models.sort(function (a, b) { return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0); });
+    return models;
+  }
+
+  function normalizeGeminiModels(payload) {
+    const list = payload && Array.isArray(payload.models) ? payload.models
+      : (payload && Array.isArray(payload.data) ? payload.data : (Array.isArray(payload) ? payload : []));
+    const models = [];
+    list.forEach(function (item) {
+      if (!item || typeof item !== 'object') return;
+      const methods = Array.isArray(item.supportedGenerationMethods) ? item.supportedGenerationMethods : [];
+      if (methods.length && methods.indexOf('generateContent') < 0) return;
+      const id = String(item.name || item.id || '').replace(/^models\//, '').trim();
+      if (!id || isNonTextModel(id)) return;
+      models.push({
+        id,
+        name: String(item.displayName || item.display_name || id),
+        provider: 'gemini',
+        context: numOrNull(item.inputTokenLimit || item.context_length),
+        promptPrice: null,
+        completionPrice: null,
+        pricePer1M: null,
+        free: false
+      });
+    });
+    models.sort(function (a, b) { return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0); });
+    return models;
+  }
+
+  function normalizeGenericModels(payload, providerId) {
+    const list = Array.isArray(payload) ? payload
+      : (payload && Array.isArray(payload.data) ? payload.data
+        : (payload && Array.isArray(payload.models) ? payload.models : []));
+    const models = [];
+    list.forEach(function (item) {
+      if (!item) return;
+      let id = '';
+      let name = '';
+      let context = null;
+      if (typeof item === 'string') {
+        id = item.trim();
+        name = id;
+      } else {
+        id = String(item.id || item.name || item.model || '').replace(/^models\//, '').trim();
+        name = String(item.display_name || item.displayName || item.name || item.id || '').trim();
+        context = numOrNull(item.context_length || item.context_window || item.max_context_length || item.inputTokenLimit);
+      }
+      if (!id || isNonTextModel(id)) return;
+      models.push({
+        id,
+        name: name || id,
+        provider: providerId,
+        context,
+        promptPrice: null,
+        completionPrice: null,
+        pricePer1M: null,
+        free: false
+      });
+    });
+    models.sort(function (a, b) { return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0); });
+    return models;
+  }
+
+  function normalizeModelsPayload(meta, payload) {
+    if (!meta) return [];
+    if (meta.id === 'openrouter') return normalizeOpenRouterModels(payload);
+    if (meta.id === 'pollinations') return normalizePollinationsModels(payload);
+    if (meta.id === 'gemini') return normalizeGeminiModels(payload);
+    return normalizeGenericModels(payload, meta.id);
+  }
+
+  function getCurrentAiSettings() {
+    if (state.ctx && typeof state.ctx.getSettings === 'function') {
+      try {
+        const all = state.ctx.getSettings();
+        if (all && all.ai && typeof all.ai === 'object') return all.ai;
+      } catch (_) { /* sin ajustes */ }
+    }
+    return null;
+  }
+
+  /** Config efectiva para listar modelos (no exige que sea el proveedor activo). */
+  function resolveProviderConfig(providerId, config) {
+    const meta = providerMeta(providerId);
+    const src = config && typeof config === 'object' ? config : {};
+    const srcProvider = src.provider ? normalizeProviderId(src.provider) : '';
+    const srcMatches = srcProvider ? srcProvider === meta.id : true;
+    const current = getCurrentAiSettings();
+    const sameCurrent = !!(current && normalizeProviderId(current.provider) === meta.id);
+    const pick = function (key) {
+      if (srcMatches && src[key] != null && src[key] !== '') return src[key];
+      if (sameCurrent && current[key] != null) return current[key];
+      return '';
+    };
+    return normalizeProviderConfig({
+      provider: meta.id,
+      baseUrl: pick('baseUrl'),
+      apiKey: pick('apiKey'),
+      model: pick('model'),
+      temperature: pick('temperature'),
+      maxTokens: pick('maxTokens')
+    });
+  }
+
+  function listModelsMissing(cfg, meta) {
+    const out = [];
+    if (!cfg.baseUrl) out.push('la URL base');
+    const publicCatalog = meta.id === 'openrouter' || meta.id === 'pollinations';
+    if (!publicCatalog && !meta.noKey && !cfg.apiKey) out.push('la clave de API');
+    return out;
+  }
+
+  function modelsRequestFor(meta, cfg) {
+    const base = normalizeBaseUrl(meta.id, cfg.baseUrl);
+    const headers = {};
+    let url = '';
+    if (meta.id === 'openrouter') {
+      url = 'https://openrouter.ai/api/v1/models';
+    } else if (meta.id === 'pollinations') {
+      url = 'https://text.pollinations.ai/models';
+    } else if (meta.id === 'gemini') {
+      url = base + '/models?key=' + encodeURIComponent(cfg.apiKey || '');
+    } else if (meta.id === 'anthropic') {
+      url = anthropicUrl(base).replace(/\/v1\/messages$/i, '/v1/models');
+      headers['x-api-key'] = cfg.apiKey || '';
+      headers['anthropic-version'] = ANTHROPIC_VERSION;
+      headers['anthropic-dangerous-direct-browser-access'] = 'true';
+    } else if (meta.id === 'ollama') {
+      url = base.replace(/\/v1$/i, '') + '/api/tags';
+    } else {
+      url = base + '/models';
+      if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
+    }
+    return { url, headers };
+  }
+
+  function modelsNote(meta) {
+    if (!meta) return '';
+    if (meta.id === 'openrouter') return 'Catálogo público de OpenRouter: gratis primero y luego el precio por 1M de tokens. Cambia a menudo.';
+    if (meta.id === 'pollinations') return 'Modelos gratuitos sin clave de Pollinations (servicio público con límites).';
+    if (meta.id === 'ollama') return 'Modelos instalados en tu Ollama local (gratis).';
+    return 'Lista del proveedor; el precio depende de tu cuenta (consulta su web).';
+  }
+
+  function modelsHttpError(status, meta) {
+    const label = meta && meta.label ? meta.label : 'el proveedor';
+    const keyHint = meta && meta.keyUrl ? ' Consigue o revisa la clave en ' + meta.keyUrl + '.' : '';
+    if (status === 401 || status === 403) return 'Clave de API inválida o sin permisos para listar los modelos de ' + label + '.' + keyHint;
+    if (status === 404) return 'El proveedor no expone el listado de modelos en esa URL. Escribe el modelo a mano.';
+    if (status === 429) return 'Límite de peticiones al consultar modelos (HTTP 429). Espera un momento.';
+    if (status >= 500) return 'El proveedor está fallando al listar modelos (HTTP ' + status + '). Reintenta más tarde.';
+    return 'No se pudieron listar los modelos de ' + label + ' (HTTP ' + status + ').';
+  }
+
+  /**
+   * Lista modelos de un proveedor con caché de 10 min.
+   * @param {string} providerId id del catálogo
+   * @param {object} [config] configuración ai (o campos sueltos del proveedor)
+   * @param {object} [opts] {force, fetchImpl, timeoutMs} (los dos últimos, solo tests)
+   * @returns {Promise<{ok, models, source, cached, error, note}>}
+   */
+  async function listModels(providerId, config, opts) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    let meta = providerMeta(providerId);
+    try {
+      if (meta.id === 'none') {
+        return { ok: true, models: [], source: 'local', cached: false, error: null, note: 'El motor local no usa modelos externos.' };
+      }
+      const cfg = resolveProviderConfig(meta.id, config);
+      const missing = listModelsMissing(cfg, meta);
+      if (missing.length) {
+        return {
+          ok: false, models: [], source: meta.id, cached: false,
+          error: 'Falta configurar ' + joinSpanish(missing) + ' en Ajustes → IA para listar modelos.',
+          note: modelsNote(meta)
+        };
+      }
+      const cacheKey = meta.id + '|' + cfg.baseUrl;
+      const hit = MODEL_CACHE[cacheKey];
+      if (!safeOpts.force && hit && (Date.now() - hit.at) < MODEL_CACHE_MS) {
+        return Object.assign({}, hit.value, { cached: true });
+      }
+      const fetchFn = safeOpts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+      if (!fetchFn) {
+        return { ok: false, models: [], source: meta.id, cached: false, error: 'Este navegador no permite peticiones fetch.', note: modelsNote(meta) };
+      }
+      const req = modelsRequestFor(meta, cfg);
+      if (!req.url) {
+        return { ok: false, models: [], source: meta.id, cached: false, error: 'Falta la URL base del proveedor.', note: modelsNote(meta) };
+      }
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timeoutMs = numOrNull(safeOpts.timeoutMs) != null ? Math.max(100, safeOpts.timeoutMs) : MODELS_TIMEOUT_MS;
+      let timedOut = false;
+      const timer = controller ? setTimeout(function () {
+        timedOut = true;
+        try { controller.abort(); } catch (_) { /* ignorar */ }
+      }, timeoutMs) : null;
+      try {
+        const res = await fetchFn(req.url, {
+          method: 'GET',
+          headers: req.headers,
+          signal: controller ? controller.signal : undefined
+        });
+        const status = res && typeof res.status === 'number' ? res.status : 0;
+        let raw = '';
+        try { raw = typeof res.text === 'function' ? await res.text() : ''; } catch (_) { raw = ''; }
+        if (!res || res.ok !== true) {
+          return { ok: false, models: [], source: meta.id, cached: false, error: modelsHttpError(status, meta), note: modelsNote(meta) };
+        }
+        let payload = null;
+        try { payload = JSON.parse(raw); } catch (_) { payload = null; }
+        const models = normalizeModelsPayload(meta, payload);
+        if (!models.length) {
+          return { ok: false, models: [], source: meta.id, cached: false, error: 'El proveedor no devolvió modelos utilizables. Escribe el modelo a mano.', note: modelsNote(meta) };
+        }
+        const value = { ok: true, models, source: meta.id, cached: false, error: null, note: modelsNote(meta) };
+        MODEL_CACHE[cacheKey] = { at: Date.now(), value };
+        return value;
+      } catch (err) {
+        if (timedOut) {
+          return { ok: false, models: [], source: meta.id, cached: false, error: 'El proveedor no respondió al listar modelos (timeout de ' + Math.round(timeoutMs / 1000) + ' s).', note: modelsNote(meta) };
+        }
+        return {
+          ok: false, models: [], source: meta.id, cached: false,
+          error: 'No se pudo consultar el catálogo de ' + meta.label + ' (red o CORS).' +
+            (meta.corsHint ? ' ' + meta.corsHint : '') + ' Puedes escribir el modelo a mano.',
+          note: modelsNote(meta)
+        };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch (err) {
+      return {
+        ok: false, models: [], source: meta ? meta.id : String(providerId || ''), cached: false,
+        error: 'Error inesperado al listar modelos: ' + String((err && err.message) || err),
+        note: ''
+      };
+    }
+  }
+
+  /** Primer modelo gratuito del catálogo OpenRouter (para auto-fallback). */
+  async function findOpenRouterFallback(cfg, opts) {
+    try {
+      const res = await listModels('openrouter', cfg, {
+        fetchImpl: opts && opts.fetchImpl,
+        timeoutMs: opts && opts.timeoutMs
+      });
+      if (!res || !res.ok || !Array.isArray(res.models)) return '';
+      const current = String((cfg && cfg.model) || '');
+      const pick = res.models.filter(function (m) { return m && m.id && m.id !== current && m.free; })[0] ||
+        res.models.filter(function (m) { return m && m.id && m.id !== current; })[0];
+      return pick ? String(pick.id) : '';
+    } catch (_) {
+      return '';
     }
   }
 
@@ -3297,7 +3770,7 @@
     refs.reco = mk('div', { class: 'ai-reco hidden' },
       mk('span', { class: 'ai-reco-text' },
         mk('strong', { text: 'Empieza gratis: ' }),
-        'OpenRouter (modelos «:free»), Google Gemini (nivel gratuito) y Groq (límite generoso).'),
+        'Pollinations (gratis sin clave, 1 respuesta/45 s), OpenRouter (modelos «:free») y Gemini/Groq (nivel gratuito).'),
       mk('button', {
         class: 'btn sm ghost',
         attrs: { type: 'button' },
@@ -3438,13 +3911,15 @@
    * API pública
    * ============================================================ */
   IV.AI = {
-    VERSION: '1.1.0',
+    VERSION: '1.2.0',
     /** Catálogo ordenado de proveedores (gratis/local → pago barato → premium). */
     PROVIDERS: PROVIDERS,
     /** Entrada del catálogo para un id (con alias y fallback). */
     providerMeta: providerMeta,
     /** Prueba mínima de un proveedor: {ok, status, ms, message, model, provider}. */
     probeProvider: probeProvider,
+    /** Lista modelos gratis/económicos: {ok, models, source, cached, error, note}. */
+    listModels: listModels,
     mount: mount,
     buildReport: buildReport,
     localAnswer: localAnswer,
@@ -3476,6 +3951,28 @@
       probeRequestSpec: probeRequestSpec,
       probeResponseText: probeResponseText,
       requestLLM: requestLLM,
+      listModels: listModels,
+      clearModelCache: clearModelCache,
+      findOpenRouterFallback: findOpenRouterFallback,
+      MODEL_CACHE_MS: MODEL_CACHE_MS,
+      MODELS_TIMEOUT_MS: MODELS_TIMEOUT_MS,
+      normalizeOpenRouterModels: normalizeOpenRouterModels,
+      normalizePollinationsModels: normalizePollinationsModels,
+      normalizeModelsOpenRouter: normalizeOpenRouterModels,
+      normalizeModelsPollinations: normalizePollinationsModels,
+      normalizeModelsGemini: normalizeGeminiModels,
+      normalizeModelsGeneric: normalizeGenericModels,
+      normalizeGeminiModels: normalizeGeminiModels,
+      normalizeGenericModels: normalizeGenericModels,
+      normalizeModelsPayload: normalizeModelsPayload,
+      resolveProviderConfig: resolveProviderConfig,
+      modelsRequestFor: modelsRequestFor,
+      modelsNote: modelsNote,
+      modelsHttpError: modelsHttpError,
+      priceNumber: priceNumber,
+      isNonTextModel: isNonTextModel,
+      isFreeLimitMessage: isFreeLimitMessage,
+      pollinationsUrl: pollinationsUrl,
       llmErrorMarkdown: llmErrorMarkdown,
       buildCards: buildCards,
       buildPlan: buildPlan,

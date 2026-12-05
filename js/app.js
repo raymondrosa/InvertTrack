@@ -39,7 +39,8 @@
   /* Catálogo de respaldo de proveedores de IA. IV.AI.PROVIDERS (js/ai.js) tiene prioridad. */
   const FALLBACK_AI_PROVIDERS = [
     { id: 'none', label: 'Motor local (sin clave)', kind: 'none', tier: 'local', rank: 0, baseUrl: '', model: '', models: [], priceLabel: 'Gratis', noKey: true, note: 'Análisis técnico y fundamental calculado en tu navegador, sin internet ni claves.' },
-    { id: 'openrouter', label: 'OpenRouter', kind: 'openai', tier: 'free', rank: 1, baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat-v3-0324:free', models: ['deepseek/deepseek-chat-v3-0324:free', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.0-flash-exp:free'], priceLabel: 'Gratis', keyUrl: 'https://openrouter.ai/keys', note: 'Muchos modelos gratuitos con límite diario. Suele permitir CORS desde el navegador.' },
+    { id: 'pollinations', label: 'Pollinations (gratis, sin clave)', kind: 'pollinations', tier: 'free', rank: 1, baseUrl: 'https://text.pollinations.ai/openai', model: 'openai', models: ['openai'], priceLabel: 'Gratis', noKey: true, note: 'Servicio público gratuito: funciona sin clave ni configuración (con límites de uso).' },
+    { id: 'openrouter', label: 'OpenRouter', kind: 'openai', tier: 'free', rank: 2, baseUrl: 'https://openrouter.ai/api/v1', model: 'baidu/ernie-5.5-flash-preview:free', models: ['baidu/ernie-5.5-flash-preview:free', 'recursive/flint-v1.1:free', 'liquid/lfm-3-1.7b:free'], priceLabel: 'Gratis', keyUrl: 'https://openrouter.ai/keys', note: 'Muchos modelos gratuitos con límite diario. El catálogo cambia: usa «Buscar modelos».' },
     { id: 'gemini', label: 'Google Gemini', kind: 'gemini', tier: 'free', rank: 2, baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash', models: ['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash'], priceLabel: 'Gratis (nivel)', keyUrl: 'https://aistudio.google.com/apikey', note: 'Nivel gratuito con límite por minuto; CORS permitido.' },
     { id: 'groq', label: 'Groq', kind: 'openai', tier: 'free', rank: 3, baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'], priceLabel: 'Gratis (nivel)', keyUrl: 'https://console.groq.com/keys', note: 'Nivel gratuito generoso y respuestas muy rápidas.' },
     { id: 'github', label: 'GitHub Models', kind: 'openai', tier: 'free', rank: 4, baseUrl: 'https://models.inference.ai.azure.com', model: 'gpt-4o-mini', models: ['gpt-4o-mini', 'gpt-4o', 'Llama-3.3-70B-Instruct'], priceLabel: 'Gratis (cuota)', keyUrl: 'https://github.com/settings/tokens', note: 'Usa un token de GitHub con permiso models:read; cuota gratuita limitada.' },
@@ -90,6 +91,7 @@
   let lastDataInfo = { source: '—', demo: false, updatedAt: 0, count: 0, error: '' };
   let settingsRendered = false;
   let pickerOpen = false;
+  let modelBrowserOpen = false;
   let lastErrToast = 0;
   let appliedViewMode = null;
   const SESSION_AI_KEY = 'invertrack.aiKey.session';
@@ -111,6 +113,7 @@
         viewMode: 'auto',
         market: {
           cryptoHost: 'api.binance.com',
+          cryptoSource: 'auto',
           stockProvider: 'auto',
           twelveKey: '',
           finnhubKey: '',
@@ -1866,17 +1869,28 @@
       opt('api.binance.us', mk.cryptoHost, 'api.binance.us (EE. UU.)')
     ), 'Si Binance no responde en tu país, prueba otro servidor.');
 
+    const cryptoSourceField = field('Proveedor de criptomonedas', el('select', {
+      class: 'select',
+      attrs: { id: 'cryptoSel' },
+      onchange: function (e) { updateMarket({ cryptoSource: e.target.value }); }
+    },
+      opt('auto', mk.cryptoSource, 'Automático (Binance y, si falla, Coinbase)'),
+      opt('binance', mk.cryptoSource, 'Binance (WebSocket en tiempo real)'),
+      opt('coinbase', mk.cryptoSource, 'Coinbase Exchange (sin clave; datos públicos)')
+    ), 'Coinbase es gratis y sin clave; también ofrece acciones, pero su API pública de acciones depende de tu región/cuenta.');
+
     const providerField = field('Proveedor para acciones, índices y divisas', el('select', {
       class: 'select',
       onchange: function (e) { updateMarket({ stockProvider: e.target.value }); }
     },
-      opt('auto', mk.stockProvider, 'Automático (Twelve Data → Finnhub → Alpha Vantage → Yahoo → demo)'),
+      opt('auto', mk.stockProvider, 'Automático (Twelve Data → Finnhub → Alpha Vantage → Yahoo → Coinbase → demo)'),
       opt('twelvedata', mk.stockProvider, 'Twelve Data (clave gratuita · 800/día)'),
       opt('finnhub', mk.stockProvider, 'Finnhub (clave gratuita · 60/min)'),
       opt('alphavantage', mk.stockProvider, 'Alpha Vantage (clave gratuita · 25/día)'),
+      opt('coinbase', mk.stockProvider, 'Coinbase (acciones; según región/cuenta, vía proxy)'),
       opt('yahoo', mk.stockProvider, 'Yahoo Finance (vía proxy CORS, sin clave)'),
       opt('demo', mk.stockProvider, 'Solo datos demo')
-    ), 'Las criptomonedas usan Binance y no necesitan clave. Puedes configurar varias claves gratuitas: Auto usará la primera disponible.');
+    ), 'Las criptomonedas usan Binance/Coinbase y no necesitan clave. Puedes configurar varias claves gratuitas: Auto usará la primera disponible.');
 
     const twelveField = field('Clave de Twelve Data (gratis)', el('input', {
       class: 'input', type: 'text', placeholder: 'API key de twelvedata.com', value: mk.twelveKey || '',
@@ -1972,6 +1986,7 @@
 
     host.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Datos de mercado'));
     host.appendChild(cryptoHostField);
+    host.appendChild(cryptoSourceField);
     host.appendChild(providerField);
     host.appendChild(twelveField);
     host.appendChild(finnhubField);
@@ -2033,13 +2048,13 @@
     const nodes = [];
     const list = aiProviders();
     const selected = aiProviderById(ai.provider);
-    const recOrder = ['openrouter', 'gemini', 'groq', 'github', 'mistral', 'cerebras', 'ollama'];
+    const recOrder = ['pollinations', 'openrouter', 'gemini', 'groq', 'github', 'mistral', 'cerebras', 'ollama'];
     const freeList = list.filter(function (p) { return p.tier === 'free'; })
       .sort(function (a, b) {
         const ia = recOrder.indexOf(a.id); const ib = recOrder.indexOf(b.id);
         return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
       })
-      .slice(0, 4);
+      .slice(0, 5);
     if (!freeList.length) freeList.push.apply(freeList, list.filter(isFreeProvider).filter(function (p) { return p.id !== 'none'; }).slice(0, 4));
 
     /* Recomendación: gratis primero */
@@ -2055,8 +2070,20 @@
     });
     nodes.push(el('div', { class: 'ai-rec' },
       el('div', { class: 'ai-rec-title', text: 'Empieza gratis (recomendado)' }),
-      el('div', { class: 'ai-rec-sub', text: 'Opciones con nivel gratuito o locales. Si necesitas más calidad o cuota, más abajo están las de pago ordenadas de la más económica a la más cara.' }),
-      el('div', { class: 'ai-rec-list' }, recItems)
+      el('div', { class: 'ai-rec-sub', text: 'Pollinations funciona sin clave ni configuración. El resto de opciones gratuitas requieren una clave gratuita; las de pago están ordenadas de la más económica a la más cara.' }),
+      el('div', { class: 'ai-rec-list' }, recItems),
+      el('div', { class: 'row', style: { marginTop: '8px', flexWrap: 'wrap' } },
+        el('button', {
+          class: 'btn sm', attrs: { id: 'btnFreeAi' },
+          title: 'Configurar Pollinations (gratis, sin clave)',
+          onclick: activateFreeAi
+        }, 'Activar IA gratis (sin clave)'),
+        el('button', {
+          class: 'btn ghost sm', attrs: { id: 'btnModelBrowserRec' },
+          title: 'Buscar modelos gratuitos y los más económicos',
+          onclick: function () { openModelBrowser(ai.provider); }
+        }, 'Buscar modelos gratis / económicos')
+      )
     ));
 
     /* Selector agrupado por tier */
@@ -2109,6 +2136,14 @@
       onchange: function (e) { updateSettings({ ai: { model: e.target.value.trim() } }); }
     });
     nodes.push(field('Modelo', el('div', {}, modelInput, datalist), 'Elige un modelo del proveedor. En los gratuitos suele haber el sufijo «:free».'));
+    nodes.push(el('div', { class: 'row', style: { marginTop: '6px', flexWrap: 'wrap' } },
+      el('button', {
+        class: 'btn ghost sm', attrs: { id: 'btnModelBrowser' },
+        title: 'Consulta el catálogo actual: modelos gratis y los más baratos',
+        onclick: function () { openModelBrowser(selected.id); }
+      }, 'Buscar modelos disponibles (gratis / más baratos)'),
+      el('span', { class: 'hint', text: 'El catálogo se consulta en vivo; los modelos gratuitos cambian con el tiempo.' })
+    ));
     if ((selected.models || []).length) {
       nodes.push(el('div', { class: 'model-chips' }, selected.models.map(function (m) {
         return el('button', {
@@ -2183,7 +2218,8 @@
       U.toast('La prueba de conexión requiere el módulo de IA actualizado.', 'warn', 4000);
       return;
     }
-    if (ai.provider && ai.provider !== 'none' && ai.provider !== 'ollama' && !ai.apiKey) {
+    const meta = aiProviderById(ai.provider);
+    if (ai.provider && ai.provider !== 'none' && ai.provider !== 'custom' && meta && !meta.noKey && !ai.apiKey) {
       U.toast('Escribe primero la clave de API del proveedor.', 'warn');
       return;
     }
@@ -2200,7 +2236,8 @@
         ];
         if (!res.ok) {
           rows.push(el('div', { class: 'divider' }));
-          rows.push(el('p', { class: 'hint', text: 'Si el detalle menciona CORS, prueba otro proveedor (OpenRouter/Gemini suelen permitirlo), un proxy propio o desactiva temporalmente el bloqueador del navegador. Revisa también que el modelo exista y que la clave tenga crédito.' }));
+          rows.push(el('p', { class: 'hint', text: 'Si el detalle menciona CORS, prueba Pollinations (gratis, sin clave) u OpenRouter, un proxy propio o desactiva temporalmente el bloqueador del navegador. Revisa también que el modelo exista (usa «Buscar modelos») y que la clave tenga crédito.' }));
+          rows.push(el('button', { class: 'btn ghost sm', onclick: function () { openModelBrowser(ai.provider); } }, 'Buscar modelos disponibles'));
         }
         U.modal({ title: 'Prueba de conexión de IA', body: el('div', { class: 'col' }, rows), actions: [{ label: 'Cerrar', kind: 'primary' }] });
       }, function (err) {
@@ -2209,6 +2246,194 @@
     } catch (e) {
       U.toast('No se pudo probar la conexión: ' + e.message, 'error');
     }
+  }
+
+  /* ============================================================
+   * IA gratis y buscador de modelos (SPEC §29)
+   * ============================================================ */
+  function activateFreeAi() {
+    const meta = aiProviderById('pollinations');
+    if (!meta || meta.id !== 'pollinations') {
+      U.toast('El proveedor gratuito Pollinations no está disponible en este módulo de IA.', 'warn', 4500);
+      return;
+    }
+    state.settings.ai.provider = 'pollinations';
+    state.settings.ai.baseUrl = meta.baseUrl || 'https://text.pollinations.ai/openai';
+    state.settings.ai.model = meta.model || 'openai';
+    saveState();
+    U.bus.emit('app:settings', { settings: state.settings });
+    renderSettings();
+    U.toast('IA gratuita activada: ' + meta.label + '. Pulsa «Probar la conexión de IA» o pregunta en la pestaña IA.', 'success', 5200);
+  }
+
+  function modelPriceLabel(m) {
+    if (!m || m.pricePer1M == null || !isFinite(m.pricePer1M)) return 'según proveedor';
+    const v = Number(m.pricePer1M);
+    if (v <= 0) return 'Gratis';
+    if (v < 0.01) return '$' + v.toFixed(4) + ' / 1M';
+    if (v < 1) return '$' + v.toFixed(3) + ' / 1M';
+    return '$' + v.toFixed(2) + ' / 1M';
+  }
+
+  function openModelBrowser(initialSource) {
+    if (!IV.AI || typeof IV.AI.listModels !== 'function') {
+      U.toast('El buscador de modelos se activará al recargar con el módulo de IA actualizado.', 'warn', 4500);
+      return;
+    }
+    if (modelBrowserOpen) return;
+    modelBrowserOpen = true;
+    const ai = state.settings.ai;
+    const sources = [
+      { id: 'openrouter', label: 'OpenRouter · gratis y pago (público, sin clave)' },
+      { id: 'pollinations', label: 'Pollinations · gratis sin clave' },
+      { id: 'gemini', label: 'Google Gemini (requiere clave)' },
+      { id: 'groq', label: 'Groq (requiere clave)' },
+      { id: 'openai', label: 'OpenAI (requiere clave)' },
+      { id: 'anthropic', label: 'Anthropic Claude (requiere clave)' },
+      { id: 'mistral', label: 'Mistral (requiere clave)' },
+      { id: 'cerebras', label: 'Cerebras (requiere clave)' }
+    ];
+    const start = sources.some(function (s) { return s.id === initialSource; }) ? initialSource : 'openrouter';
+    let currentSource = start;
+    let models = [];
+
+    const sourceSelect = el('select', {
+      class: 'select', attrs: { id: 'mbSource' },
+      onchange: function (e) { load(e.target.value, false); }
+    }, sources.map(function (s) { return el('option', { value: s.id, selected: s.id === start }, s.label); }));
+
+    const searchInput = el('input', {
+      class: 'input', type: 'search', placeholder: 'Filtrar por nombre o id (ej. free, llama, gpt)…',
+      attrs: { id: 'mbSearch' }
+    });
+    const onlyFree = el('input', { type: 'checkbox', checked: start === 'pollinations' });
+    const statusNode = el('div', { class: 'hint', attrs: { id: 'mbStatus' }, text: 'Consultando catálogo…' });
+    const listNode = el('div', { class: 'mb-list', attrs: { id: 'mbList' } });
+    const keyNode = el('div', { class: 'ai-provider-links' });
+
+    function renderList() {
+      U.clear(listNode);
+      const q = String(searchInput.value || '').trim().toLowerCase();
+      let filtered = models.filter(function (m) {
+        if (!m || !m.id) return false;
+        if (!q) return true;
+        return (String(m.id) + ' ' + String(m.name || '') + ' ' + String(m.provider || '')).toLowerCase().indexOf(q) >= 0;
+      });
+      if (onlyFree.checked) filtered = filtered.filter(function (m) { return m.free; });
+      if (!filtered.length) {
+        listNode.appendChild(el('div', { class: 'hint', text: models.length ? 'Sin resultados con ese filtro.' : 'No hay modelos disponibles. Prueba otra fuente o cambia la red.' }));
+        return;
+      }
+      const free = filtered.filter(function (m) { return m.free; });
+      const paid = filtered.filter(function (m) { return !m.free; }).sort(function (a, b) {
+        return (a.pricePer1M == null ? Infinity : a.pricePer1M) - (b.pricePer1M == null ? Infinity : b.pricePer1M);
+      });
+      function addSection(title, arr, limit) {
+        if (!arr.length) return;
+        listNode.appendChild(el('div', { class: 'mb-section-title', text: title + ' · ' + arr.length + (arr.length > limit ? ' (mostrando ' + limit + ')' : '') }));
+        arr.slice(0, limit).forEach(function (m) {
+          listNode.appendChild(el('div', { class: 'mb-row' },
+            el('div', { class: 'mb-main' },
+              el('div', { class: 'mb-name', text: m.name || m.id }),
+              el('div', { class: 'mb-id', text: m.id }),
+              el('div', { class: 'mb-meta', text: (m.context ? Math.round(m.context / 1000) + 'k contexto' : '') + (m.provider ? ' · ' + m.provider : '') })
+            ),
+            el('div', { class: 'mb-side' },
+              el('span', { class: 'mb-price' + (m.free ? ' free' : ''), text: modelPriceLabel(m) }),
+              el('button', {
+                class: 'btn ghost sm', title: 'Usar este modelo',
+                onclick: function () { useModel(currentSource, m); }
+              }, 'Usar')
+            )
+          ));
+        });
+      }
+      addSection('Gratis', free, onlyFree.checked ? 80 : 4);
+      if (!onlyFree.checked) addSection('Más económicos (precio por 1M de tokens)', paid, 40);
+    }
+
+    function updateKeyNode(src) {
+      U.clear(keyNode);
+      const meta = aiProviderById(src);
+      if (meta && meta.keyUrl) {
+        keyNode.appendChild(el('span', { class: 'hint', text: 'Necesitas una clave gratuita de ' + meta.label + ': ' }));
+        keyNode.appendChild(el('a', { href: meta.keyUrl, target: '_blank', rel: 'noopener noreferrer' }, meta.keyUrl));
+      }
+    }
+
+    function load(src, force) {
+      currentSource = src;
+      const meta = aiProviderById(src);
+      updateKeyNode(src);
+      if (!meta || meta.id === 'none') { statusNode.textContent = 'Fuente no válida.'; U.clear(listNode); return; }
+      const needsKey = !meta.noKey && src !== 'openrouter' && src !== 'pollinations';
+      if (needsKey && !ai.apiKey) {
+        U.clear(listNode);
+        statusNode.textContent = 'Falta la clave de ' + meta.label + '. Añádela en Ajustes → IA y vuelve a intentarlo.';
+        return;
+      }
+      statusNode.textContent = 'Consultando modelos de ' + meta.label + '…';
+      U.clear(listNode);
+      Promise.resolve(IV.AI.listModels(src, ai, { force: !!force })).then(function (res) {
+        res = res || {};
+        if (!res.ok) {
+          models = [];
+          statusNode.textContent = 'No se pudo consultar el catálogo: ' + (res.error || 'error desconocido');
+          return;
+        }
+        models = Array.isArray(res.models) ? res.models : [];
+        statusNode.textContent = models.length + ' modelos · ' + (res.cached ? 'caché' : 'en vivo') + (res.note ? ' · ' + res.note : '');
+        onlyFree.checked = src === 'pollinations';
+        renderList();
+      }).catch(function (err) {
+        models = [];
+        statusNode.textContent = 'Error al consultar: ' + (err && err.message ? err.message : err);
+      });
+    }
+
+    function useModel(src, m) {
+      const meta = aiProviderById(src);
+      state.settings.ai.provider = src;
+      if (meta && meta.baseUrl) state.settings.ai.baseUrl = meta.baseUrl;
+      state.settings.ai.model = m.id;
+      saveState();
+      U.bus.emit('app:settings', { settings: state.settings });
+      try { api.close(); } catch (_) { /* ignore */ }
+      renderSettings();
+      if (src === 'openrouter' && !state.settings.ai.apiKey) {
+        U.toast('Modelo «' + m.id + '» seleccionado. Pega tu clave gratuita de OpenRouter en Ajustes → IA para usarlo.', 'warn', 5400);
+      } else {
+        U.toast('Modelo seleccionado: ' + m.id, 'success', 2600);
+      }
+    }
+
+    searchInput.addEventListener('input', renderList);
+    onlyFree.addEventListener('change', renderList);
+
+    const body = el('div', {},
+      el('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', alignItems: 'flex-end' } },
+        el('div', { class: 'grow' }, el('label', { class: 'field-label', text: 'Fuente' }), sourceSelect),
+        el('label', { class: 'switch', style: { marginTop: '18px' } },
+          onlyFree, el('span', { class: 'track' }), el('span', { text: 'Solo gratis' })
+        )
+      ),
+      el('div', { style: { marginTop: '10px' } }, searchInput),
+      statusNode,
+      listNode,
+      keyNode,
+      el('p', { class: 'hint', style: { marginTop: '10px' }, text: 'OpenRouter publica qué modelos son gratuitos y su precio por millón de tokens; el catálogo cambia a menudo. Los modelos de pago se ordenan del más barato al más caro. Elegir un modelo no compra nada: solo lo configura.' })
+    );
+    const api = U.modal({
+      title: 'Buscar modelos de IA · gratis y más económicos',
+      body: body,
+      width: '780px',
+      onClose: function () { modelBrowserOpen = false; },
+      actions: [
+        { label: 'Actualizar', kind: 'ghost', onClick: function () { load(currentSource, true); return false; } },
+        { label: 'Cerrar', kind: 'primary' }
+      ]
+    });
+    load(start, false);
   }
 
   function updateMarket(patch) {
@@ -2514,7 +2739,10 @@
     renderStylebar: renderStylebar,
     /* Último toque del precio de compra (SPEC §28) */
     computeLastTouches: computeLastTouches,
-    syncPositionRays: syncPositionRays
+    syncPositionRays: syncPositionRays,
+    /* IA gratis y buscador de modelos (SPEC §29) */
+    openModelBrowser: openModelBrowser,
+    activateFreeAi: activateFreeAi
   };
 
   // Arranque automático
