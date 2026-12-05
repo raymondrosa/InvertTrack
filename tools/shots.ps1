@@ -113,6 +113,18 @@ $seed = @'
           { id: 'pm_est', symbolId: 'ZZZZ', qty: 10, avgPrice: 100, openedAt: Date.now() - 86400000 * 2, note: 'Sin cotizacion: estimada', showEntryRay: false }
         ]
       });
+    } else if (sc === 'entry-touch') {
+      st.settings.viewMode = 'desktop';
+      st.tab = 'portfolio';
+      U.storage.set(KEY, st);
+      U.storage.set('portfolio.v1', {
+        cash: 800,
+        currency: 'USD',
+        positions: [
+          { id: 'pt_btc', symbolId: 'BTCUSDT', qty: 0.5, avgPrice: 45000, openedAt: Date.now() - 86400000 * 30, note: 'Compra escalonada', showEntryRay: true },
+          { id: 'pt_eth', symbolId: 'ETHUSDT', qty: 3, avgPrice: 3000, openedAt: Date.now() - 86400000 * 30, note: '', showEntryRay: false }
+        ]
+      });
     } else if (sc === 'notes') {
       st.tab = 'notes';
       U.storage.set(KEY, st);
@@ -359,6 +371,20 @@ $scenario = @'
         }, 12000);
         await sleep(1200);
         forcePaint();
+      } else if (sc === 'entry-touch') {
+        await waitFor(function () {
+          return chart && chart.geometry && chart.geometry().candles > 100;
+        }, 24000);
+        await waitFor(function () {
+          var D = IV.Drawings;
+          var ds = D && D.getDrawings ? D.getDrawings() : [];
+          return ds.some(function (d) { return d.source === 'position' && d.lastTouchT; });
+        }, 12000);
+        IV.App.openTab('portfolio');
+        await sleep(1200);
+        forcePaint();
+        await sleep(500);
+        forcePaint();
       } else if (sc === 'profiles') {
         IV.App.openProfiles();
         await sleep(700);
@@ -459,7 +485,8 @@ $all = @(
   @{ name = 'resized';   hash = 'resized';   w = 1600; h = 900; budget = 20000 },
   @{ name = 'stock-providers'; hash = 'stock-providers'; w = 1600; h = 900; budget = 18000 },
   @{ name = 'scales';   hash = 'scales';   w = 1600; h = 900; budget = 24000 },
-  @{ name = 'portfolio-math'; hash = 'portfolio-math'; w = 1600; h = 900; budget = 24000 }
+  @{ name = 'portfolio-math'; hash = 'portfolio-math'; w = 1600; h = 900; budget = 24000 },
+  @{ name = 'entry-touch'; hash = 'entry-touch'; w = 1600; h = 900; budget = 28000 }
 )
 
 if ($Only) {

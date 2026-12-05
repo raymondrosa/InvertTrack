@@ -1941,6 +1941,162 @@ async function runTests() {
     return 'openedAt s→ms y cash negativo saneado · sin NaN en entradas raras';
   });
 
+  /* ============================================================
+   * 5.18 Marca del último toque del precio de compra (SPEC §28)
+   * ============================================================ */
+  const touchCandles = (function () {
+    const baseT = 1796000000; // fijo: determinista
+    return {
+      baseT: baseT,
+      list: [
+        { t: baseT, o: 100, h: 110, l: 95, c: 105, v: 10 },
+        { t: baseT + 3600, o: 105, h: 115, l: 100, c: 110, v: 12 },
+        { t: baseT + 7200, o: 110, h: 120, l: 104, c: 112, v: 8 },
+        { t: baseT + 10800, o: 112, h: 118, l: 106, c: 109, v: 9 },
+        { t: baseT + 14400, o: 109, h: 111, l: 100, c: 101, v: 7 }
+      ]
+    };
+  })();
+
+  function findTouchRow(out, id) {
+    if (!Array.isArray(out)) return null;
+    return out.filter(function (x) { return x && (x.positionId === id || x.id === id); })[0] || null;
+  }
+
+  await test('app: computeLastTouches elige la vela más reciente que toca el precio', function () {
+    const App = win.IV.App;
+    assert(App && typeof App.computeLastTouches === 'function', 'IV.App.computeLastTouches no existe (SPEC §28)');
+    const baseT = touchCandles.baseT;
+    const lines = [
+      { positionId: 'l1', symbolId: 'BTCUSDT', t: baseT + 5000, price: 106, label: 'Compra 1 @ 106' },
+      { positionId: 'l2', symbolId: 'BTCUSDT', t: baseT + 10000, price: 118, label: 'Compra 2 @ 118' },
+      { positionId: 'l3', symbolId: 'BTCUSDT', t: baseT + 6000, price: 120, label: 'Compra 3 @ 120' },
+      { positionId: 'l4', symbolId: 'BTCUSDT', t: baseT, price: 95, label: 'Compra 4 @ 95' }
+    ];
+    const snapshot = JSON.stringify(lines);
+    const out = App.computeLastTouches(lines, touchCandles.list);
+    assertArray(out, 'computeLastTouches() debe devolver un array de líneas');
+    assert(out.length === 4, 'computeLastTouches() debería devolver 4 líneas (' + out.length + ')');
+    const r1 = findTouchRow(out, 'l1');
+    assert(r1, 'computeLastTouches() no devuelve la línea l1');
+    // precio 106: la vela más reciente con t>=baseT+5000 y [l,h]∋106 es baseT+14400 ([100,111]).
+    assert(r1.lastTouchT === baseT + 14400, 'lastTouchT de l1 != ' + (baseT + 14400) + ' (' + describe(r1.lastTouchT) + ')');
+    assert(typeof r1.lastTouchLabel === 'string' && r1.lastTouchLabel.length > 0,
+      'lastTouchLabel de l1 vacío (' + describe(r1.lastTouchLabel) + ')');
+    assert(/\d/.test(r1.lastTouchLabel), 'lastTouchLabel de l1 no contiene día/mes: ' + r1.lastTouchLabel);
+    const r2 = findTouchRow(out, 'l2');
+    assert(r2, 'computeLastTouches() no devuelve la línea l2');
+    // precio 118 = high exacto de la vela baseT+10800; la siguiente (high 111) ya no lo toca.
+    assert(r2.lastTouchT === baseT + 10800, 'lastTouchT de l2 != ' + (baseT + 10800) + ' (' + describe(r2.lastTouchT) + ')');
+    assert(r2.lastTouchLabel && r2.lastTouchLabel.length > 0, 'lastTouchLabel de l2 vacío');
+    const r3 = findTouchRow(out, 'l3');
+    assert(r3, 'computeLastTouches() no devuelve la línea l3');
+    // precio 120 = high exacto de la vela baseT+7200.
+    assert(r3.lastTouchT === baseT + 7200, 'lastTouchT de l3 != ' + (baseT + 7200) + ' (' + describe(r3.lastTouchT) + ')');
+    const r4 = findTouchRow(out, 'l4');
+    assert(r4, 'computeLastTouches() no devuelve la línea l4');
+    // precio 95 = low exacto de la primera vela (t = línea).
+    assert(r4.lastTouchT === baseT, 'lastTouchT de l4 != ' + baseT + ' (' + describe(r4.lastTouchT) + ')');
+    assert(JSON.stringify(lines) === snapshot, 'computeLastTouches() no es puro: mutó las líneas de entrada');
+    return 'l1→' + fmtSeconds(baseT + 14400) + ' · l2→' + fmtSeconds(baseT + 10800) +
+      ' · l3→' + fmtSeconds(baseT + 7200) + ' · l4→' + fmtSeconds(baseT);
+  });
+
+  await test('app: computeLastTouches sin coincidencia y con velas malformadas', function () {
+    const App = win.IV.App;
+    assert(typeof App.computeLastTouches === 'function', 'IV.App.computeLastTouches no existe (SPEC §28)');
+    const baseT = touchCandles.baseT;
+    const lines = [
+      { positionId: 'none', symbolId: 'BTCUSDT', t: baseT, price: 1000, label: 'sin toque' },
+      { positionId: 'future', symbolId: 'BTCUSDT', t: baseT + 9999999, price: 106, label: 'futuro' },
+      { positionId: 'ok', symbolId: 'BTCUSDT', t: baseT + 5000, price: 106, label: 'ok' }
+    ];
+    const out = App.computeLastTouches(lines, touchCandles.list);
+    assertArray(out, 'computeLastTouches()');
+    const rNone = findTouchRow(out, 'none');
+    assert(rNone, 'falta la línea "none" en el resultado');
+    assert(rNone.lastTouchT === null || rNone.lastTouchT === undefined,
+      'sin coincidencia no debe añadir lastTouchT (' + describe(rNone.lastTouchT) + ')');
+    assert(!rNone.lastTouchLabel, 'sin coincidencia no debe añadir lastTouchLabel (' + describe(rNone.lastTouchLabel) + ')');
+    const rFuture = findTouchRow(out, 'future');
+    assert(rFuture, 'falta la línea "future"');
+    assert(rFuture.lastTouchT === null || rFuture.lastTouchT === undefined,
+      'línea posterior a todas las velas no debe tener lastTouchT (' + describe(rFuture.lastTouchT) + ')');
+    const rOk = findTouchRow(out, 'ok');
+    assert(rOk && rOk.lastTouchT === baseT + 14400, 'la línea válida no se resolvió bien');
+    const dirty = [null, undefined, {}, { t: 'x', o: 1, h: 2, l: 0, c: 1, v: 0 },
+      { t: baseT + 20000, h: 5, l: 1 }, { t: baseT + 21000, o: 1, h: 2, l: 9, c: 1, v: 0 }]
+      .concat(touchCandles.list);
+    let threw = null;
+    let outDirty = null;
+    try { outDirty = App.computeLastTouches([{ positionId: 'dirty', symbolId: 'BTCUSDT', t: baseT + 5000, price: 106 }], dirty); } catch (e) { threw = e; }
+    assert(!threw, 'computeLastTouches() lanzó con velas malformadas: ' + (threw && threw.message));
+    assertArray(outDirty, 'computeLastTouches() con velas malformadas');
+    const rDirty = findTouchRow(outDirty, 'dirty');
+    assert(rDirty && rDirty.lastTouchT === baseT + 14400,
+      'las velas malformadas alteraron el resultado (' + describe(rDirty && rDirty.lastTouchT) + ')');
+    return 'sin coincidencia → sin lastTouchT · malformadas ignoradas';
+  });
+
+  await test('drawings: syncPositionRays conserva lastTouchT/lastTouchLabel y los elimina si no vienen', function () {
+    const D = IV('Drawings');
+    assert(typeof D.syncPositionRays === 'function', 'IV.Drawings.syncPositionRays no existe');
+    const candles = win.IV.App.getContext().getCandles();
+    assertArray(candles, 'ctx.getCandles()');
+    const vis = chart.getVisible();
+    const mid = Math.max(0, Math.min(candles.length - 1, Math.floor((vis.from + vis.to) / 2)));
+    const touchT = candles[mid].t;
+    const lastTouchLabel = '03 dic';
+    const price = round(candles[mid].c);
+    const t0 = candles[Math.max(0, mid - 50)].t;
+    const baseEntry = { positionId: 'p_touch', symbolId: 'BTCUSDT', t: t0, price: price, label: 'Compra 0,5 @ ' + price };
+    const withTouch = Object.assign({}, baseEntry, { lastTouchT: touchT, lastTouchLabel: lastTouchLabel });
+    const bus = win.IV.util.bus;
+    let events = 0;
+    const off = bus.on('drawings:changed', function () { events++; });
+    try {
+      const created = D.syncPositionRays([withTouch]);
+      assert(created && created.created >= 1, 'syncPositionRays no creó el rayo (created=' + describe(created && created.created) + ')');
+      let ray = D.getDrawings().filter(function (d) { return d && d.source === 'position' && d.positionId === 'p_touch'; })[0];
+      assert(ray, 'no se encontró el rayo de posición p_touch');
+      assert(ray.lastTouchT === touchT, 'el rayo no conserva lastTouchT (' + describe(ray.lastTouchT) + ' != ' + touchT + ')');
+      assert(ray.lastTouchLabel === lastTouchLabel, 'el rayo no conserva lastTouchLabel (' + describe(ray.lastTouchLabel) + ')');
+      const dump = JSON.stringify(D.exportData());
+      assert(dump.indexOf('"lastTouchT":' + touchT) >= 0, 'exportData() no conserva lastTouchT');
+      assert(dump.indexOf(lastTouchLabel) >= 0, 'exportData() no conserva lastTouchLabel');
+      assert(events >= 1, 'drawings:changed no se emitió al crear el rayo');
+      assert(D.setNote(ray.id, 'nota del último toque') === true, 'setNote sobre el rayo falló');
+      // Segunda llamada sin lastTouchT/label: deben eliminarse del rayo y conservar la nota.
+      const without = D.syncPositionRays([baseEntry]);
+      assert(without && without.updated >= 1, 'syncPositionRays sin lastTouch no actualizó (updated=' + describe(without && without.updated) + ')');
+      ray = D.getDrawings().filter(function (d) { return d && d.source === 'position' && d.positionId === 'p_touch'; })[0];
+      assert(ray, 'el rayo desapareció al actualizar sin lastTouch');
+      assert(ray.lastTouchT === null || ray.lastTouchT === undefined,
+        'lastTouchT no se eliminó al no venir (' + describe(ray.lastTouchT) + ')');
+      assert(!ray.lastTouchLabel, 'lastTouchLabel no se eliminó al no venir (' + describe(ray.lastTouchLabel) + ')');
+      const note = D.getNotes().filter(function (n) { return n && n.drawingId === ray.id; })[0];
+      assert(note, 'la actualización sin lastTouch borró la nota asociada');
+      // Tercera llamada con otro lastTouchT: se vuelve a guardar.
+      const newTouchT = candles[Math.max(0, mid - 5)].t;
+      const updated = D.syncPositionRays([Object.assign({}, baseEntry, { lastTouchT: newTouchT, lastTouchLabel: '02 dic' })]);
+      assert(updated && updated.updated >= 1, 'syncPositionRays no actualizó con nuevo lastTouchT');
+      ray = D.getDrawings().filter(function (d) { return d && d.source === 'position' && d.positionId === 'p_touch'; })[0];
+      assert(ray.lastTouchT === newTouchT, 'lastTouchT no se re-guardó (' + describe(ray.lastTouchT) + ')');
+      assert(ray.lastTouchLabel === '02 dic', 'lastTouchLabel no se re-guardó (' + describe(ray.lastTouchLabel) + ')');
+      assert(events >= 4, 'drawings:changed insuficientes (' + events + ')');
+      // SPEC §28/§7: xForTime(lastTouchT) finito y dentro del plot para la vela elegida.
+      const x = chart.xForTime(newTouchT);
+      assertFinite(x, 'chart.xForTime(lastTouchT)');
+      const g = chart.geometry();
+      assert(x >= g.plot.x - 1 && x <= g.plot.x + g.plot.w + 1,
+        'xForTime(lastTouchT) fuera del plot (' + x + ' vs ' + g.plot.x + '…' + (g.plot.x + g.plot.w) + ')');
+    } finally {
+      off();
+      try { D.syncPositionRays([]); } catch (_) { /* limpieza best-effort */ }
+    }
+    return 'lastTouchT/label creados, eliminados al no venir y re-guardados · ' + events + ' eventos';
+  });
+
   /* ---------- 5.14 Estado final ---------- */
   await delay(100);
   await test('final: sin excepciones/rechazos no capturados durante el smoke', function () {
