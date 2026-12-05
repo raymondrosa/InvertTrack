@@ -1,20 +1,31 @@
 /*!
  * InverTrack · js/market.js
  * Datos de mercado: catálogo curado de símbolos, proveedores (Binance REST+WS,
- * Twelve Data, Yahoo vía proxies CORS, CoinGecko), generador demo determinista,
- * caché con TTL, deduplicación de peticiones, suscripciones compartidas y
- * fundamentales. Expone `IV.Market`. Depende de `js/util.js` (IV.util).
- * Autor: data-dev · 2026-12-03
+ * Twelve Data, Finnhub, Alpha Vantage, Yahoo vía proxies CORS, Frankfurter para
+ * FX diario, CoinGecko), generador demo determinista, rangos históricos de hasta
+ * 12000 velas, caché con TTL, deduplicación de peticiones, suscripciones
+ * compartidas y fundamentales fusionados. Expone `IV.Market`.
+ * Depende de `js/util.js` (IV.util). Autor: data-dev · 2026-12-03
  *
  * Decisiones / DESVIACIONES documentadas:
  *  - `byId()` con id desconocido devuelve un spec sintético de tipo 'stock'
- *    (símbolo personalizado) para poder pedir datos por Yahoo/Twelve Data.
- *  - Yahoo no soporta intervalo 4h: se pide 1h y se agrega en bloques de 4.
+ *    (símbolo personalizado) para poder pedir datos por Twelve Data/Finnhub/
+ *    Alpha Vantage/Yahoo.
+ *  - Yahoo no soporta intervalo 4h: se pide 1h y se agrega en bloques de 4;
+ *    la ventana se pide con `period1`/`period2` (SPEC §22.1).
+ *  - Binance pagina hacia atrás con `endTime` (1000 velas/petición, máx. 14)
+ *    para cubrir hasta 12000 velas; si el histórico se agota devuelve lo que hay.
+ *  - Twelve Data recorta `outputsize` a 5000; Finnhub/Alpha Vantage recortan a
+ *    la ventana/plan que permiten. Frankfurter solo aporta velas diarias (1d).
+ *  - Orden auto de acciones/índices/FX: Twelve Data → Finnhub → Alpha Vantage →
+ *    Yahoo → (Frankfurter en FX 1d) → demo. Los proveedores sin clave se ignoran.
+ *  - La caché y la deduplicación incluyen el `limit` pedido; cuando el proveedor
+ *    ya dio todo su histórico (`meta.capped`) se reutiliza la serie sin refetch.
  *  - CoinGecko solo se usa para fundamentales de cripto (su endpoint /ohlc no
  *    cubre los marcos del gráfico); las velas cripto vienen de Binance.
  *  - `candles()` intenta como máximo los proveedores configurados (y hosts de
  *    respaldo de Binance) con un presupuesto total de 16 s; nunca entra en
- *    bucles de reintento.
+ *    bucles de reintento y nunca rechaza por histórico corto.
  *  - Extras públicos documentados: `shutdown()` (libera timers/WS/cachés, útil
  *    en tests) e `intervalMap` (mapeos de intervalos por proveedor, solo lectura).
  */
@@ -31,6 +42,8 @@
     cryptoHost: 'api.binance.com',
     stockProvider: 'auto',
     twelveKey: '',
+    finnhubKey: '',
+    alphaVantageKey: '',
     coingeckoKey: '',
     corsProxies: ['https://api.allorigins.win/raw?url={url}'],
     demo: true,
@@ -47,12 +60,23 @@
   const QUOTE_TTL = 45000;
   const DEMO_TICK_MS = 1500;
   const YEAR_SEC = 365 * 86400;
+  const MAX_LIMIT = 12000;        // máximo de velas por petición (SPEC §22.1)
+  const BINANCE_PAGE = 1000;      // máximo de klines por petición de Binance
+  const BINANCE_MAX_PAGES = 14;   // tope de paginación hacia atrás (SPEC §22.1)
+  const TD_MAX_OUTPUT = 5000;     // outputsize máximo de Twelve Data
 
   const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d', '1w'];
   const BINANCE_TF = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '4h': '4h', '1d': '1d', '1w': '1w' };
   const TD_TF = { '1m': '1min', '5m': '5min', '15m': '15min', '30m': '30min', '1h': '1h', '4h': '4h', '1d': '1day', '1w': '1week' };
   const YAHOO_TF = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '60m', '4h': '60m', '1d': '1d', '1w': '1wk' };
-  const YAHOO_RANGE = { '1m': '7d', '5m': '60d', '15m': '60d', '30m': '60d', '1h': '730d', '4h': '730d', '1d': '5y', '1w': '10y' };
+  // Ventana máxima que Yahoo deja consultar por intervalo (segundos).
+  const YAHOO_MAX_LOOKBACK = {
+    '1m': 7 * 86400, '5m': 60 * 86400, '15m': 60 * 86400, '30m': 60 * 86400,
+    '1h': 730 * 86400, '4h': 730 * 86400, '1d': 0, '1w': 0
+  };
+  const FINNHUB_RES = { '1m': '1', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '4h': '60', '1d': 'D', '1w': 'W' };
+  const AV_INTRADAY = { '1m': '1min', '5m': '5min', '15m': '15min', '30m': '30min', '1h': '60min', '4h': '60min' };
+  const STOCK_PROVIDERS = ['auto', 'twelvedata', 'finnhub', 'alphavantage', 'yahoo', 'frankfurter', 'demo'];
   const WS_BASES = {
     'api.binance.com': 'wss://stream.binance.com:9443',
     'data-api.binance.vision': 'wss://data-stream.binance.vision',
@@ -354,19 +378,25 @@
   function stockSpec(row) {
     return {
       id: row[0], label: row[0], name: row[1], type: 'stock', currency: 'USD', exchange: row[3] || 'NASDAQ',
-      basePrice: row[2], sources: { twelvedata: row[0], yahoo: row[0] }
+      basePrice: row[2],
+      sources: { twelvedata: row[0], yahoo: row[0], finnhub: row[0], alphavantage: row[0] }
     };
   }
   function indexSpec(row) {
     return {
       id: row[0], label: row[1], name: 'Índice ' + row[1], type: 'index', currency: row[5] || 'USD',
-      exchange: 'Índices globales', basePrice: row[4], sources: { yahoo: row[2], twelvedata: row[3] }
+      exchange: 'Índices globales', basePrice: row[4],
+      sources: { yahoo: row[2], twelvedata: row[3], finnhub: row[2] }
     };
   }
   function fxSpec(row) {
     return {
       id: row[0], label: row[1], name: row[2], type: 'fx', currency: row[0].slice(0, 3),
-      exchange: 'Forex', basePrice: row[3], sources: { twelvedata: row[4], yahoo: row[5] }
+      exchange: 'Forex', basePrice: row[3],
+      sources: {
+        twelvedata: row[4], yahoo: row[5],
+        fx: { base: row[0].slice(0, 3), quote: row[0].slice(3, 6) }
+      }
     };
   }
   function commoditySpec(row) {
@@ -378,7 +408,8 @@
   function etfSpec(row) {
     return {
       id: row[0], label: row[0], name: row[1], type: 'etf', currency: 'USD', exchange: row[3] || 'NYSE Arca',
-      basePrice: row[2], sources: { twelvedata: row[0], yahoo: row[0] }
+      basePrice: row[2],
+      sources: { twelvedata: row[0], yahoo: row[0], finnhub: row[0], alphavantage: row[0] }
     };
   }
 
@@ -418,7 +449,7 @@
       currency: 'USD',
       exchange: 'Personalizado',
       basePrice: 100,
-      sources: { twelvedata: clean, yahoo: clean },
+      sources: { twelvedata: clean, yahoo: clean, finnhub: clean, alphavantage: clean },
       custom: true
     };
   }
@@ -714,13 +745,17 @@
    * ============================================================ */
   /**
    * Lee de caché. `minCandles`: si se indica, un hit más corto que esa longitud
-   * se considera fallo (permite pedir series más largas que las cacheadas).
+   * se considera fallo (permite pedir series más largas que las cacheadas),
+   * salvo que el proveedor ya devolviera todo su histórico (`meta.capped`).
    */
   function cacheGet(key, minCandles) {
     const hit = state.cache.get(key);
     if (!hit) return null;
     if (Date.now() - hit.at > CACHE_TTL) { state.cache.delete(key); return null; }
-    if (minCandles && hit.payload && (hit.payload.candles || []).length < minCandles) return null;
+    if (minCandles && hit.payload && (hit.payload.candles || []).length < minCandles) {
+      const capped = hit.payload.meta && hit.payload.meta.capped;
+      if (!capped) return null;
+    }
     return hit.payload;
   }
   /**
@@ -791,7 +826,7 @@
       if (uniqOut.length && uniqOut[uniqOut.length - 1].t === out[i].t) uniqOut[uniqOut.length - 1] = out[i];
       else uniqOut.push(out[i]);
     }
-    const lim = clamp(Math.floor(Number(limit)) || 600, 1, 1500);
+    const lim = clamp(Math.floor(Number(limit)) || 600, 1, MAX_LIMIT);
     return uniqOut.length > lim ? uniqOut.slice(uniqOut.length - lim) : uniqOut;
   }
 
@@ -860,7 +895,11 @@
    * Generador DEMO determinista (GBM sembrado por símbolo + intervalo)
    * ============================================================ */
   const DEMO_SIGMA = { crypto: 0.75, stock: 0.32, index: 0.20, fx: 0.10, commodity: 0.28, etf: 0.25 };
-  const DEMO_MAX_BARS = { '1m': 1000, '5m': 1000, '15m': 1000, '30m': 1000, '1h': 1000, '4h': 900, '1d': 700, '1w': 520 };
+  // Topes de histórico demo por intervalo (SPEC §22.1: "Todo" tenga sentido).
+  const DEMO_MAX_BARS = {
+    '1m': 2000, '5m': 3000, '15m': 4000, '30m': 4000,
+    '1h': 6000, '4h': 4000, '1d': 6000, '1w': 2000
+  };
   const DEMO_VOL = { crypto: 800, stock: 3000000, index: 0, fx: 0, commodity: 50000, etf: 2000000 };
 
   function demoRnd(seed, barIdx, salt) {
@@ -990,26 +1029,76 @@
     }));
   }
 
+  /**
+   * Klines de Binance con paginación hacia atrás (SPEC §22.1):
+   * máx. 1000 velas por petición, `endTime` para pedir el tramo anterior,
+   * hasta cubrir `limit` o agotar el histórico (~14 peticiones).
+   * Devuelve lo disponible sin rechazar si el histórico es corto.
+   */
   function binanceKlines(symbol, tf, limit, host, deadline) {
     const map = BINANCE_TF[tf] || '1h';
-    const url = 'https://' + host + '/api/v3/klines?symbol=' + encodeURIComponent(symbol) +
-      '&interval=' + map + '&limit=' + clamp(limit, 5, 1000);
-    return httpJson(url).then(function (res) {
-      if (Date.now() > deadline) return { error: 'Binance (' + host + '): presupuesto de espera agotado' };
-      if (!res.ok) return { error: 'Binance (' + host + '): ' + (res.error || 'sin respuesta') };
-      if (!Array.isArray(res.data)) return { error: 'Binance (' + host + '): respuesta inesperada' };
-      const candles = [];
-      for (let i = 0; i < res.data.length; i++) {
-        const row = res.data[i];
-        if (!Array.isArray(row)) continue;
-        const t = Number(row[0]) / 1000;
-        const c = { t: t, o: +row[1], h: +row[2], l: +row[3], c: +row[4], v: +row[5] };
-        if (!isNum(c.t) || !isNum(c.o) || !isNum(c.h) || !isNum(c.l) || !isNum(c.c)) continue;
-        candles.push(c);
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    let collected = [];
+    let pages = 0;
+    let endTime = null;
+    let lastError = null;
+
+    function finish() {
+      if (Date.now() > deadline && !collected.length) {
+        return { error: 'Binance (' + host + '): presupuesto de espera agotado' };
       }
-      if (!candles.length) return { error: 'Binance (' + host + '): sin velas para ' + symbol };
-      return { candles: sanitizeCandles(candles, limit), source: 'binance', host: host };
-    });
+      if (!collected.length) {
+        return { error: lastError || ('Binance (' + host + '): sin velas para ' + symbol) };
+      }
+      const candles = sanitizeCandles(collected, want);
+      return {
+        candles: candles,
+        source: 'binance',
+        host: host,
+        meta: { pages: pages, partial: candles.length < want }
+      };
+    }
+
+    function page() {
+      if (collected.length >= want || pages >= BINANCE_MAX_PAGES) return Promise.resolve(finish());
+      if (Date.now() > deadline) return Promise.resolve(finish());
+      const perPage = Math.min(BINANCE_PAGE, want - collected.length);
+      let url = 'https://' + host + '/api/v3/klines?symbol=' + encodeURIComponent(symbol) +
+        '&interval=' + map + '&limit=' + perPage;
+      if (endTime != null) url += '&endTime=' + endTime;
+      return httpJson(url).then(function (res) {
+        if (!res.ok) {
+          lastError = 'Binance (' + host + '): ' + (res.error || 'sin respuesta');
+          return finish();
+        }
+        if (!Array.isArray(res.data) || !res.data.length) {
+          lastError = 'Binance (' + host + '): sin más histórico para ' + symbol;
+          return finish();
+        }
+        const rows = [];
+        for (let i = 0; i < res.data.length; i++) {
+          const row = res.data[i];
+          if (!Array.isArray(row)) continue;
+          const c = { t: Number(row[0]) / 1000, o: +row[1], h: +row[2], l: +row[3], c: +row[4], v: +row[5] };
+          if (!isNum(c.t) || !isNum(c.o) || !isNum(c.h) || !isNum(c.l) || !isNum(c.c)) continue;
+          rows.push(c);
+        }
+        if (!rows.length) return finish();
+        // Una página llega ascendente; se antepone a lo ya recopilado.
+        collected = rows.concat(collected);
+        pages++;
+        if (rows.length < perPage) return finish(); // histórico agotado
+        const oldest = rows[0].t;
+        const nextEnd = oldest * 1000 - 1;
+        if (endTime != null && nextEnd >= endTime) return finish(); // sin progreso
+        endTime = nextEnd;
+        return page();
+      }, function (err) {
+        lastError = 'Binance (' + host + '): ' + (err && err.message ? err.message : err);
+        return finish();
+      });
+    }
+    return page();
   }
 
   function binanceTickers(symbols, host) {
@@ -1072,8 +1161,10 @@
 
   function twelvedataCandles(symbol, tf, limit) {
     const interval = TD_TF[tf] || '1h';
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    const outputsize = Math.min(want, TD_MAX_OUTPUT); // SPEC §22.1: hasta 5000
     const url = 'https://api.twelvedata.com/time_series?symbol=' + encodeURIComponent(symbol) +
-      '&interval=' + interval + '&outputsize=' + clamp(limit, 5, 5000) +
+      '&interval=' + interval + '&outputsize=' + outputsize +
       '&timezone=UTC&order=ASC&apikey=' + encodeURIComponent(config.twelveKey);
     return httpJson(url).then(function (res) {
       if (!res.ok) return { error: 'Twelve Data: ' + (res.error || 'sin respuesta') };
@@ -1091,7 +1182,12 @@
         candles.push(c);
       }
       if (!candles.length) return { error: 'Twelve Data: sin velas para ' + symbol };
-      return { candles: sanitizeCandles(candles, limit), source: 'twelvedata' };
+      const out = sanitizeCandles(candles, want);
+      return {
+        candles: out,
+        source: 'twelvedata',
+        meta: { outputsize: outputsize, partial: want > TD_MAX_OUTPUT || out.length < want }
+      };
     });
   }
 
@@ -1140,11 +1236,23 @@
     return uniq(out);
   }
 
-  function yahooChartUrl(symbol, tf) {
+  /**
+   * URL de Yahoo con ventana exacta (SPEC §22.1): `period1`/`period2` cubren
+   * `limit × duración del intervalo`, limitado al máximo que permite el
+   * intervalo en Yahoo; `period2` = ahora.
+   */
+  function yahooChartUrl(symbol, tf, limit) {
     const interval = YAHOO_TF[tf] || '1d';
-    const range = YAHOO_RANGE[tf] || '5y';
+    const tfSec = Math.floor(U.intervalMs(tf) / 1000);
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    const maxLookback = YAHOO_MAX_LOOKBACK[tf] || 0;
+    let windowSec = want * tfSec;
+    if (maxLookback) windowSec = Math.min(windowSec, maxLookback);
+    const period2 = Math.floor(Date.now() / 1000);
+    const period1 = period2 - Math.max(windowSec, tfSec * 2);
     return 'https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(symbol) +
-      '?interval=' + interval + '&range=' + range + '&includePrePost=false';
+      '?interval=' + interval + '&period1=' + period1 + '&period2=' + period2 +
+      '&includePrePost=false&events=div%2Csplit';
   }
 
   function parseYahooChart(data) {
@@ -1192,7 +1300,8 @@
     if (!hasProxies()) {
       return Promise.resolve({ error: 'Yahoo requiere un proxy CORS configurado (Ajustes → Mercado).', noNetwork: true });
     }
-    const urls = proxyUrls(yahooChartUrl(symbol, tf));
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    const urls = proxyUrls(yahooChartUrl(symbol, tf, want));
     let lastError = 'Yahoo: sin respuesta';
     function attempt(i) {
       if (i >= urls.length || Date.now() > deadline) {
@@ -1202,11 +1311,15 @@
         if (!res.ok) { lastError = 'Yahoo: ' + (res.error || 'sin respuesta'); return attempt(i + 1); }
         const parsed = parseYahooChart(res.data);
         if (!parsed.candles) { lastError = parsed.error; return attempt(i + 1); }
-        let candles = parsed.candles;
-        if (tf === '4h') candles = aggregateCandles(candles, 4 * 3600, limit);
-        else candles = sanitizeCandles(candles, limit);
+        let candles;
+        if (tf === '4h') candles = aggregateCandles(sanitizeCandles(parsed.candles, MAX_LIMIT), 4 * 3600, want);
+        else candles = sanitizeCandles(parsed.candles, want);
         if (!candles.length) { lastError = 'Yahoo: sin velas para el símbolo'; return attempt(i + 1); }
-        return { candles: candles, source: 'yahoo', meta: parsed.meta };
+        return {
+          candles: candles,
+          source: 'yahoo',
+          meta: Object.assign({ partial: candles.length < want }, parsed.meta || {})
+        };
       });
     }
     return attempt(0);
@@ -1249,8 +1362,335 @@
   }
 
   /* ============================================================
+   * Proveedores: Finnhub (clave gratuita, SPEC §23.1)
+   * ============================================================ */
+  function finnhubBase() { return 'https://finnhub.io/api/v1'; }
+
+  function finnhubCandles(symbol, tf, limit, deadline) {
+    if (!config.finnhubKey) {
+      return Promise.resolve({ error: 'Finnhub requiere una clave API gratuita (Ajustes → Mercado).', noNetwork: true });
+    }
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    const resolution = FINNHUB_RES[tf] || 'D';
+    const tfSec = Math.floor(U.intervalMs(tf) / 1000);
+    const to = Math.floor(Date.now() / 1000);
+    const windowSec = Math.min(want * tfSec, 20 * 365 * 86400);
+    const from = to - Math.max(windowSec, tfSec * 4);
+    const url = finnhubBase() + '/stock/candle?symbol=' + encodeURIComponent(symbol) +
+      '&resolution=' + resolution + '&from=' + from + '&to=' + to +
+      '&token=' + encodeURIComponent(config.finnhubKey);
+    return httpJson(url).then(function (res) {
+      if (Date.now() > deadline) return { error: 'Finnhub: presupuesto de espera agotado' };
+      if (!res.ok) return { error: 'Finnhub: ' + (res.error || 'sin respuesta') };
+      const d = res.data;
+      if (!d || d.s !== 'ok' || !Array.isArray(d.t)) {
+        return { error: 'Finnhub: ' + ((d && (d.error || d.message)) || 'sin datos para ' + symbol) };
+      }
+      const raw = [];
+      for (let i = 0; i < d.t.length; i++) {
+        const t = Number(d.t[i]);
+        const o = toFloat(d.o && d.o[i]);
+        const h = toFloat(d.h && d.h[i]);
+        const l = toFloat(d.l && d.l[i]);
+        const c = toFloat(d.c && d.c[i]);
+        if (!isNum(t) || o == null || h == null || l == null || c == null) continue;
+        raw.push({ t: t, o: o, h: h, l: l, c: c, v: toFloat(d.v && d.v[i]) || 0 });
+      }
+      if (!raw.length) return { error: 'Finnhub: sin velas para ' + symbol };
+      const candles = tf === '4h'
+        ? aggregateCandles(sanitizeCandles(raw, MAX_LIMIT), 4 * 3600, want)
+        : sanitizeCandles(raw, want);
+      if (!candles.length) return { error: 'Finnhub: sin velas para ' + symbol };
+      return {
+        candles: candles,
+        source: 'finnhub',
+        meta: { resolution: resolution, partial: candles.length < want }
+      };
+    });
+  }
+
+  function finnhubQuote(symbol) {
+    if (!config.finnhubKey) {
+      return Promise.resolve({ error: 'Finnhub requiere una clave API gratuita.', noNetwork: true });
+    }
+    const url = finnhubBase() + '/quote?symbol=' + encodeURIComponent(symbol) +
+      '&token=' + encodeURIComponent(config.finnhubKey);
+    return httpJson(url).then(function (res) {
+      if (!res.ok) return { error: 'Finnhub: ' + (res.error || 'sin respuesta') };
+      const d = res.data;
+      const price = toFloat(d && d.c);
+      if (price == null) return { error: 'Finnhub: cotización vacía para ' + symbol };
+      let change = toFloat(d.d);
+      let pct = toFloat(d.dp);
+      const prev = toFloat(d.pc);
+      if (change == null && prev) change = price - prev;
+      if (pct == null && prev) pct = ((price - prev) / prev) * 100;
+      return {
+        quote: {
+          id: null,
+          price: price,
+          change: change,
+          changePct: pct,
+          high: toFloat(d.h),
+          low: toFloat(d.l),
+          volume: null,
+          ts: (toFloat(d.t) || Math.floor(Date.now() / 1000)) * 1000,
+          source: 'finnhub',
+          demo: false
+        }
+      };
+    });
+  }
+
+  /* ============================================================
+   * Proveedores: Alpha Vantage (clave gratuita, SPEC §23.1)
+   * ============================================================ */
+  function alphaVantageBase() { return 'https://www.alphavantage.co/query'; }
+
+  function alphaVantageCandles(symbol, tf, limit) {
+    if (!config.alphaVantageKey) {
+      return Promise.resolve({ error: 'Alpha Vantage requiere una clave API gratuita (Ajustes → Mercado).', noNetwork: true });
+    }
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    let fn, extra = '';
+    if (tf === '1d') fn = 'TIME_SERIES_DAILY';
+    else if (tf === '1w') fn = 'TIME_SERIES_WEEKLY';
+    else {
+      fn = 'TIME_SERIES_INTRADAY';
+      extra = '&interval=' + (AV_INTRADAY[tf] || '60min');
+    }
+    const outputsize = want > 100 ? '&outputsize=full' : '';
+    const url = alphaVantageBase() + '?function=' + fn + '&symbol=' + encodeURIComponent(symbol) +
+      extra + outputsize + '&apikey=' + encodeURIComponent(config.alphaVantageKey);
+    return httpJson(url).then(function (res) {
+      if (!res.ok) return { error: 'Alpha Vantage: ' + (res.error || 'sin respuesta') };
+      const d = res.data;
+      if (!d) return { error: 'Alpha Vantage: respuesta vacía' };
+      if (d['Error Message']) return { error: 'Alpha Vantage: ' + d['Error Message'] };
+      if (d['Note']) return { error: 'Alpha Vantage (límite): ' + d['Note'] };
+      if (d['Information']) return { error: 'Alpha Vantage: ' + d['Information'] };
+      let seriesKey = null;
+      Object.keys(d).forEach(function (k) { if (!seriesKey && k.indexOf('Time Series') >= 0) seriesKey = k; });
+      if (!seriesKey) return { error: 'Alpha Vantage: sin serie para ' + symbol };
+      const series = d[seriesKey];
+      const raw = [];
+      Object.keys(series).forEach(function (dateStr) {
+        const row = series[dateStr] || {};
+        const t = parseDatetime(dateStr);
+        if (!isNum(t)) return;
+        const o = firstNum(row, ['1. open', 'open']);
+        const h = firstNum(row, ['2. high', 'high']);
+        const l = firstNum(row, ['3. low', 'low']);
+        const c = firstNum(row, ['4. close', 'close']);
+        if (o == null || h == null || l == null || c == null) return;
+        raw.push({ t: t, o: o, h: h, l: l, c: c, v: firstNum(row, ['5. volume', 'volume']) || 0 });
+      });
+      if (!raw.length) return { error: 'Alpha Vantage: sin velas para ' + symbol };
+      const candles = tf === '4h'
+        ? aggregateCandles(sanitizeCandles(raw, MAX_LIMIT), 4 * 3600, want)
+        : sanitizeCandles(raw, want);
+      if (!candles.length) return { error: 'Alpha Vantage: sin velas para ' + symbol };
+      return {
+        candles: candles,
+        source: 'alphavantage',
+        meta: { series: seriesKey, partial: candles.length < want }
+      };
+    });
+  }
+
+  function alphaVantageQuote(symbol) {
+    if (!config.alphaVantageKey) {
+      return Promise.resolve({ error: 'Alpha Vantage requiere una clave API gratuita.', noNetwork: true });
+    }
+    const url = alphaVantageBase() + '?function=GLOBAL_QUOTE&symbol=' + encodeURIComponent(symbol) +
+      '&apikey=' + encodeURIComponent(config.alphaVantageKey);
+    return httpJson(url).then(function (res) {
+      if (!res.ok) return { error: 'Alpha Vantage: ' + (res.error || 'sin respuesta') };
+      const d = res.data;
+      if (!d) return { error: 'Alpha Vantage: respuesta vacía' };
+      if (d['Error Message']) return { error: 'Alpha Vantage: ' + d['Error Message'] };
+      if (d['Note'] || d['Information']) return { error: 'Alpha Vantage (límite): ' + (d['Note'] || d['Information']) };
+      const gq = d['Global Quote'] || d;
+      const price = firstNum(gq, ['05. price', 'price']);
+      if (price == null) return { error: 'Alpha Vantage: cotización vacía para ' + symbol };
+      const pctRaw = gq['10. change percent'] != null ? String(gq['10. change percent']).replace('%', '') : null;
+      const tradeDay = parseDatetime(gq['07. latest trading day']);
+      return {
+        quote: {
+          id: null,
+          price: price,
+          change: firstNum(gq, ['09. change', 'change']),
+          changePct: toFloat(pctRaw),
+          high: firstNum(gq, ['03. high', 'high']),
+          low: firstNum(gq, ['04. low', 'low']),
+          volume: firstNum(gq, ['06. volume', 'volume']),
+          ts: (isNum(tradeDay) ? tradeDay : Math.floor(Date.now() / 1000)) * 1000,
+          source: 'alphavantage',
+          demo: false
+        }
+      };
+    });
+  }
+
+  /* ============================================================
+   * Proveedores: Frankfurter (FX diario sin clave, SPEC §23.1)
+   * ============================================================ */
+  function frankfurterPair(spec) {
+    const s = (spec && spec.sources) || {};
+    if (s.fx && s.fx.base && s.fx.quote) {
+      return { base: String(s.fx.base).toUpperCase(), quote: String(s.fx.quote).toUpperCase() };
+    }
+    const m = /^([A-Z]{3})([A-Z]{3})$/.exec(String((spec && spec.id) || '').toUpperCase());
+    return m ? { base: m[1], quote: m[2] } : null;
+  }
+  function isoDate(d) { return d.toISOString().slice(0, 10); }
+  function frankfurterTimeseries(base, quote, startDate, endDate) {
+    const urls = [
+      'https://api.frankfurter.app/' + startDate + '..' + endDate + '?from=' + encodeURIComponent(base) + '&to=' + encodeURIComponent(quote),
+      'https://api.frankfurter.dev/v1/' + startDate + '..' + endDate + '?from=' + encodeURIComponent(base) + '&to=' + encodeURIComponent(quote)
+    ];
+    let lastError = 'Frankfurter: sin respuesta';
+    function attempt(i) {
+      if (i >= urls.length) return Promise.resolve({ error: lastError });
+      return httpJson(urls[i]).then(function (res) {
+        if (!res.ok) { lastError = 'Frankfurter: ' + (res.error || 'sin respuesta'); return attempt(i + 1); }
+        const d = res.data;
+        if (!d || !d.rates) { lastError = 'Frankfurter: respuesta inválida'; return attempt(i + 1); }
+        return { rates: d.rates, base: base, quote: quote };
+      });
+    }
+    return attempt(0);
+  }
+  function frankfurterCandles(spec, tf, limit) {
+    const pair = frankfurterPair(spec);
+    if (!pair) return Promise.resolve({ error: 'Frankfurter: par FX desconocido.', noNetwork: true });
+    if (tf !== '1d') {
+      return Promise.resolve({ error: 'Frankfurter solo ofrece histórico diario (1d).', noNetwork: true });
+    }
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    const end = isoDate(new Date());
+    const start = isoDate(new Date(Date.now() - (Math.min(want, 5000) + 10) * 86400000));
+    return frankfurterTimeseries(pair.base, pair.quote, start, end).then(function (res) {
+      if (res.error) return { error: res.error };
+      const dates = Object.keys(res.rates).sort();
+      const raw = [];
+      for (let i = 0; i < dates.length; i++) {
+        const rate = toFloat(res.rates[dates[i]] && res.rates[dates[i]][pair.quote]);
+        const t = parseDatetime(dates[i]);
+        if (rate == null || !isNum(t)) continue;
+        raw.push({ t: t, o: rate, h: rate, l: rate, c: rate, v: 0 });
+      }
+      if (!raw.length) return { error: 'Frankfurter: sin datos para ' + pair.base + '/' + pair.quote };
+      const candles = sanitizeCandles(raw, want);
+      return {
+        candles: candles,
+        source: 'frankfurter',
+        meta: { pair: pair.base + '/' + pair.quote, partial: candles.length < want }
+      };
+    });
+  }
+  function frankfurterQuote(spec) {
+    const pair = frankfurterPair(spec);
+    if (!pair) return Promise.resolve({ error: 'Frankfurter: par FX desconocido.', noNetwork: true });
+    const end = isoDate(new Date());
+    const start = isoDate(new Date(Date.now() - 10 * 86400000));
+    return frankfurterTimeseries(pair.base, pair.quote, start, end).then(function (res) {
+      if (res.error) return { error: res.error };
+      const dates = Object.keys(res.rates).sort();
+      const rates = [];
+      for (let i = 0; i < dates.length; i++) {
+        const r = toFloat(res.rates[dates[i]] && res.rates[dates[i]][pair.quote]);
+        if (r != null) rates.push(r);
+      }
+      if (!rates.length) return { error: 'Frankfurter: sin cotización para ' + pair.base + '/' + pair.quote };
+      const price = rates[rates.length - 1];
+      const prev = rates.length > 1 ? rates[rates.length - 2] : null;
+      const change = prev != null ? price - prev : null;
+      let high = price, low = price;
+      for (let i = 0; i < rates.length; i++) {
+        if (rates[i] > high) high = rates[i];
+        if (rates[i] < low) low = rates[i];
+      }
+      return {
+        quote: {
+          id: null,
+          price: price,
+          change: change,
+          changePct: prev ? (change / prev) * 100 : null,
+          high: high,
+          low: low,
+          volume: 0,
+          ts: Date.now(),
+          source: 'frankfurter',
+          demo: false
+        }
+      };
+    });
+  }
+
+  /* ============================================================
    * Resolución de proveedores
    * ============================================================ */
+  /* ============================================================
+   * Orden y disponibilidad de proveedores (SPEC §23.1)
+   * ============================================================ */
+  function providerAvailable(name, spec, tf) {
+    const sources = (spec && spec.sources) || {};
+    if (name === 'twelvedata') return !!config.twelveKey && !!sources.twelvedata;
+    if (name === 'finnhub') return !!config.finnhubKey && !!sources.finnhub;
+    if (name === 'alphavantage') return !!config.alphaVantageKey && !!sources.alphavantage;
+    if (name === 'yahoo') return !!sources.yahoo; // el proxy se valida dentro (falla rápido)
+    if (name === 'frankfurter') return spec.type === 'fx' && !!frankfurterPair(spec) && tf === '1d';
+    if (name === 'binance') return spec.type === 'crypto' && !!sources.binance;
+    return false;
+  }
+
+  /** Orden auto: Twelve Data → Finnhub → Alpha Vantage → Yahoo → [Frankfurter FX] → demo. */
+  function providerOrder(spec, tf) {
+    const provider = String(config.stockProvider || 'auto');
+    if (provider === 'demo') return [];
+    const order = [];
+    if (provider === 'auto') {
+      order.push('twelvedata', 'finnhub', 'alphavantage', 'yahoo');
+      if (spec.type === 'fx' && tf === '1d') order.push('frankfurter');
+    } else {
+      order.push(provider);
+      // Frankfurter es respaldo libre para FX diario aunque se elija otro proveedor.
+      if (spec.type === 'fx' && tf === '1d' && provider !== 'frankfurter') order.push('frankfurter');
+    }
+    return order;
+  }
+
+  function providerCandleRun(name, spec, tf, limit, deadline) {
+    const sources = spec.sources || {};
+    if (name === 'twelvedata') {
+      return function () { return twelvedataCandles(sources.twelvedata, tf, limit); };
+    }
+    if (name === 'finnhub') {
+      return function () { return finnhubCandles(sources.finnhub, tf, limit, deadline); };
+    }
+    if (name === 'alphavantage') {
+      return function () { return alphaVantageCandles(sources.alphavantage, tf, limit); };
+    }
+    if (name === 'yahoo') {
+      return function () { return yahooCandles(sources.yahoo, tf, limit, deadline); };
+    }
+    if (name === 'frankfurter') {
+      return function () { return frankfurterCandles(spec, tf, limit); };
+    }
+    return null;
+  }
+
+  function providerQuoteRun(name, spec, deadline) {
+    const sources = spec.sources || {};
+    if (name === 'twelvedata') return function () { return twelvedataQuote(sources.twelvedata); };
+    if (name === 'finnhub') return function () { return finnhubQuote(sources.finnhub); };
+    if (name === 'alphavantage') return function () { return alphaVantageQuote(sources.alphavantage); };
+    if (name === 'yahoo') return function () { return yahooQuote(sources.yahoo, deadline); };
+    if (name === 'frankfurter') return function () { return frankfurterQuote(spec); };
+    return null;
+  }
+
   function buildCandleAttempts(spec, tf, limit) {
     const attempts = [];
     const deadline = Date.now() + PROVIDER_BUDGET;
@@ -1273,27 +1713,16 @@
       return attempts;
     }
 
-    const provider = String(config.stockProvider || 'auto');
-    if (provider === 'demo') return attempts;
-    const wantTd = provider === 'twelvedata' || (provider === 'auto' && !!config.twelveKey);
-    const wantYahoo = provider === 'yahoo' || provider === 'auto';
-
-    if (wantTd && config.twelveKey && sources.twelvedata) {
-      attempts.push({
-        source: 'twelvedata',
-        run: function () { return twelvedataCandles(sources.twelvedata, tf, limit); }
-      });
-    }
-    if (wantYahoo && sources.yahoo) {
-      attempts.push({
-        source: 'yahoo',
-        run: function () { return yahooCandles(sources.yahoo, tf, limit, deadline); }
-      });
-    }
+    const order = providerOrder(spec, tf);
+    order.forEach(function (name) {
+      if (!providerAvailable(name, spec, tf)) return;
+      const run = providerCandleRun(name, spec, tf, limit, deadline);
+      if (run) attempts.push({ source: name, run: run });
+    });
     return attempts;
   }
 
-  function noProviderError(spec) {
+  function noProviderError(spec, tf) {
     if (spec.type === 'crypto') {
       return 'No se pudo obtener datos de Binance (hosts: ' + binanceHosts().join(', ') + ').';
     }
@@ -1301,11 +1730,23 @@
     if (provider === 'twelvedata' && !config.twelveKey) {
       return 'Twelve Data requiere una clave API gratuita (Ajustes → Mercado).';
     }
+    if (provider === 'finnhub' && !config.finnhubKey) {
+      return 'Finnhub requiere una clave API gratuita (Ajustes → Mercado).';
+    }
+    if (provider === 'alphavantage' && !config.alphaVantageKey) {
+      return 'Alpha Vantage requiere una clave API gratuita (Ajustes → Mercado).';
+    }
+    if (provider === 'frankfurter' && !(spec.type === 'fx' && (tf || '1d') === '1d')) {
+      return 'Frankfurter solo ofrece histórico diario de divisas (1d).';
+    }
     if (provider === 'yahoo' && !hasProxies()) {
       return 'Yahoo requiere un proxy CORS configurado (Ajustes → Mercado).';
     }
-    if (provider === 'auto' && !config.twelveKey && !hasProxies()) {
-      return 'Configure una clave de Twelve Data o un proxy CORS para acciones (Ajustes → Mercado).';
+    if (provider === 'auto' && !config.twelveKey && !config.finnhubKey && !config.alphaVantageKey && !hasProxies()) {
+      if (spec.type === 'fx') {
+        return 'No se pudo obtener datos FX (Frankfurter sin respuesta; configura clave o proxy en Ajustes → Mercado).';
+      }
+      return 'Configure una clave (Twelve Data, Finnhub o Alpha Vantage) o un proxy CORS para Yahoo en Ajustes → Mercado.';
     }
     return 'Sin proveedor disponible para ' + spec.id + '.';
   }
@@ -1341,14 +1782,14 @@
         commitStatus(function (s) { s.demo = true; s.provider = 'demo'; s.lastError = null; });
         return Promise.resolve(demoOrEmpty(spec, tf, limit, null));
       }
-      const err = noProviderError(spec);
+      const err = noProviderError(spec, tf);
       noteProviderFailure(spec, err);
       return Promise.resolve(demoOrEmpty(spec, tf, limit, err));
     }
 
     function attempt(index) {
       if (index >= attempts.length) {
-        const err = lastError || noProviderError(spec);
+        const err = lastError || noProviderError(spec, tf);
         noteProviderFailure(spec, err);
         return Promise.resolve(demoOrEmpty(spec, tf, limit, err));
       }
@@ -1393,7 +1834,7 @@
       spec = syntheticSpec('CUSTOM');
     }
     const tf = normalizeInterval(interval);
-    const limit = clamp(Math.floor(Number(opts.limit)) || 600, 5, 1200);
+    const limit = clamp(Math.floor(Number(opts.limit)) || 600, 5, MAX_LIMIT);
     const force = !!opts.force;
     // `noCache:true` para sondeos internos (vela en curso, cotización derivada):
     // nunca leen ni escriben la caché del gráfico.
@@ -1411,6 +1852,10 @@
         return demoOrEmpty(spec, tf, limit, 'Error interno: ' + (err && err.message ? err.message : err));
       });
     }).then(function (payload) {
+      if (payload && payload.meta && (payload.candles || []).length < limit) {
+        // El proveedor ya dio todo su histórico disponible: no refetchear.
+        payload.meta.capped = true;
+      }
       if (payload && !noCache) {
         cacheSet(key, {
           candles: payload.candles,
@@ -1475,21 +1920,12 @@
         });
       }
     } else {
-      const provider = String(config.stockProvider || 'auto');
-      const wantTd = provider === 'twelvedata' || (provider === 'auto' && !!config.twelveKey);
-      const wantYahoo = provider === 'yahoo' || provider === 'auto';
-      if (wantTd && config.twelveKey && sources.twelvedata) {
-        attempts.push({
-          source: 'twelvedata',
-          run: function () { return twelvedataQuote(sources.twelvedata); }
-        });
-      }
-      if (wantYahoo && sources.yahoo) {
-        attempts.push({
-          source: 'yahoo',
-          run: function () { return yahooQuote(sources.yahoo, deadline); }
-        });
-      }
+      const order = providerOrder(spec, '1d');
+      order.forEach(function (name) {
+        if (!providerAvailable(name, spec, '1d')) return;
+        const run = providerQuoteRun(name, spec, deadline);
+        if (run) attempts.push({ source: name, run: run });
+      });
     }
 
     // Último recurso: derivar la cotización de las propias velas del proveedor.
@@ -1569,17 +2005,28 @@
     return f.count >= 2 && (Date.now() - f.at) < 300000;
   }
 
+  function providerConfigured(name) {
+    if (name === 'twelvedata') return !!config.twelveKey;
+    if (name === 'finnhub') return !!config.finnhubKey;
+    if (name === 'alphavantage') return !!config.alphaVantageKey;
+    if (name === 'yahoo') return hasProxies();
+    if (name === 'frankfurter') return true; // sin clave
+    return false;
+  }
+
   function feedKind(spec) {
     if (!spec) return 'demo';
     if (spec.type === 'crypto') return getWebSocket() ? 'ws' : 'rest';
     if (failureActive(spec)) return isDemoAllowed() ? 'demo' : 'rest';
     const provider = String(config.stockProvider || 'auto');
     if (provider === 'demo') return isDemoAllowed() ? 'demo' : 'rest';
-    if (provider === 'twelvedata') return config.twelveKey ? 'rest' : (isDemoAllowed() ? 'demo' : 'rest');
-    if (provider === 'yahoo') return hasProxies() ? 'rest' : (isDemoAllowed() ? 'demo' : 'rest');
-    if (config.twelveKey) return 'rest';
-    if (hasProxies()) return 'rest';
-    return isDemoAllowed() ? 'demo' : 'rest';
+    if (provider === 'auto') {
+      if (config.twelveKey || config.finnhubKey || config.alphaVantageKey || hasProxies()) return 'rest';
+      if (spec.type === 'fx') return 'rest'; // Frankfurter es libre (sin clave)
+      return isDemoAllowed() ? 'demo' : 'rest';
+    }
+    if (provider === 'frankfurter') return spec.type === 'fx' ? 'rest' : (isDemoAllowed() ? 'demo' : 'rest');
+    return providerConfigured(provider) ? 'rest' : (isDemoAllowed() ? 'demo' : 'rest');
   }
 
   /* ============================================================
@@ -2221,19 +2668,34 @@
     });
   }
 
-  function stockFundamentals(spec) {
-    if (!config.twelveKey) {
-      return Promise.resolve({
-        ok: false,
-        source: null,
-        data: null,
-        error: 'Configura una clave de Twelve Data para fundamentales de acciones.'
+  function emptyFundData() {
+    return {
+      marketCap: null, volume24h: null, circulating: null, totalSupply: null, maxSupply: null,
+      ath: null, athChangePct: null, high52: null, low52: null, avgVolume: null,
+      pe: null, eps: null, dividendYield: null, beta: null, sector: null, industry: null,
+      changes: { d1: null, d7: null, d30: null, d90: null, y1: null }
+    };
+  }
+  /** Fusiona fuentes: el primer valor no nulo gana (orden de proveedores). */
+  function mergeFundData(target, src) {
+    if (!src) return target;
+    const scalar = ['marketCap', 'volume24h', 'circulating', 'totalSupply', 'maxSupply', 'ath',
+      'athChangePct', 'high52', 'low52', 'avgVolume', 'pe', 'eps', 'dividendYield', 'beta', 'sector', 'industry'];
+    for (let i = 0; i < scalar.length; i++) {
+      const k = scalar[i];
+      if ((target[k] == null) && src[k] != null) target[k] = src[k];
+    }
+    if (src.changes && target.changes) {
+      Object.keys(target.changes).forEach(function (k) {
+        if (target.changes[k] == null && src.changes[k] != null) target.changes[k] = src.changes[k];
       });
     }
+    return target;
+  }
+
+  function tdFundamentals(spec) {
     const sym = spec.sources && spec.sources.twelvedata;
-    if (!sym) return Promise.resolve({ ok: false, source: 'twelvedata', data: null, error: 'Símbolo sin fuente Twelve Data.' });
-    const cached = fundamentalsCacheGet(spec.id);
-    if (cached) return Promise.resolve(Object.assign({}, cached, { cached: true }));
+    if (!config.twelveKey || !sym) return Promise.resolve(null);
     const key = encodeURIComponent(config.twelveKey);
     const base = 'https://api.twelvedata.com';
     const profileP = httpJson(base + '/profile?symbol=' + encodeURIComponent(sym) + '&apikey=' + key);
@@ -2284,11 +2746,131 @@
         source: 'twelvedata',
         asOf: Date.now()
       };
-      const payload = { ok: true, source: 'twelvedata', data: data, error: null };
+      return { source: 'twelvedata', data: data };
+    }).catch(function () { return null; });
+  }
+
+  function finnhubFundamentals(spec) {
+    const sym = spec.sources && spec.sources.finnhub;
+    if (!config.finnhubKey || !sym) return Promise.resolve(null);
+    const token = encodeURIComponent(config.finnhubKey);
+    const metricP = httpJson(finnhubBase() + '/stock/metric?symbol=' + encodeURIComponent(sym) +
+      '&metric=all&token=' + token);
+    const profileP = httpJson(finnhubBase() + '/stock/profile2?symbol=' + encodeURIComponent(sym) +
+      '&token=' + token);
+    return Promise.all([metricP, profileP]).then(function (results) {
+      const metricRaw = results[0] && results[0].ok ? results[0].data : null;
+      const metric = metricRaw && metricRaw.metric ? metricRaw.metric : metricRaw;
+      const profile = results[1] && results[1].ok ? results[1].data : null;
+      if (!metric && !profile) return null;
+      const m = metric || {};
+      const mcMillions = firstNum(m, ['marketCapitalization']);
+      const mcProfile = firstNum(profile, ['marketCapitalization']);
+      const shares = firstNum(profile, ['shareOutstanding']);
+      const avgVolMillions = firstNum(m, ['3MonthAverageTradingVolume', '10DayAverageTradingVolume']);
+      const industry = (profile && (profile.finnhubIndustry || profile.industry)) || null;
+      const data = {
+        marketCap: mcMillions != null ? mcMillions * 1e6 : (mcProfile != null ? mcProfile * 1e6 : null),
+        volume24h: null,
+        circulating: shares != null ? shares * 1e6 : null,
+        totalSupply: null,
+        maxSupply: null,
+        ath: null,
+        athChangePct: null,
+        high52: firstNum(m, ['52WeekHigh']),
+        low52: firstNum(m, ['52WeekLow']),
+        avgVolume: avgVolMillions != null ? avgVolMillions * 1e6 : null,
+        pe: firstNum(m, ['peTTM', 'peBasicExclExtraTTM', 'peAnnual']),
+        eps: firstNum(m, ['epsTTM', 'epsBasicExclExtraItemsTTM']),
+        dividendYield: firstNum(m, ['dividendYieldIndicatedAnnual', 'currentDividendYieldTTM']),
+        beta: firstNum(m, ['beta']),
+        sector: industry,
+        industry: industry,
+        changes: { d1: null, d7: null, d30: null, d90: null, y1: null },
+        asOf: Date.now()
+      };
+      return { source: 'finnhub', data: data };
+    }).catch(function () { return null; });
+  }
+
+  function alphaVantageFundamentals(spec) {
+    const sym = spec.sources && spec.sources.alphavantage;
+    if (!config.alphaVantageKey || !sym) return Promise.resolve(null);
+    const url = alphaVantageBase() + '?function=OVERVIEW&symbol=' + encodeURIComponent(sym) +
+      '&apikey=' + encodeURIComponent(config.alphaVantageKey);
+    return httpJson(url).then(function (res) {
+      if (!res.ok) return null;
+      const d = res.data;
+      if (!d || d['Error Message'] || d['Note'] || d['Information']) return null;
+      if (!d.Symbol && !d.MarketCapitalization) return null;
+      const data = {
+        marketCap: toFloat(d.MarketCapitalization),
+        volume24h: toFloat(d.Volume),
+        circulating: toFloat(d.SharesOutstanding),
+        totalSupply: null,
+        maxSupply: null,
+        ath: null,
+        athChangePct: null,
+        high52: toFloat(d['52WeekHigh']),
+        low52: toFloat(d['52WeekLow']),
+        avgVolume: toFloat(d['3MonthAverageTradingVolume']),
+        pe: toFloat(d.PERatio),
+        eps: toFloat(d.EPS),
+        dividendYield: toFloat(d.DividendYield),
+        beta: toFloat(d.Beta),
+        sector: d.Sector || null,
+        industry: d.Industry || null,
+        changes: { d1: null, d7: null, d30: null, d90: null, y1: null },
+        asOf: Date.now()
+      };
+      return { source: 'alphavantage', data: data };
+    }).catch(function () { return null; });
+  }
+
+  /**
+   * Fundamentales de acciones/índices/ETF: fusiona las fuentes disponibles
+   * (Twelve Data, Finnhub, Alpha Vantage) en un único objeto normalizado.
+   */
+  function stockFundamentals(spec) {
+    const cached = fundamentalsCacheGet(spec.id);
+    if (cached) return Promise.resolve(Object.assign({}, cached, { cached: true }));
+    const sources = spec.sources || {};
+    const tasks = [];
+    if (config.twelveKey && sources.twelvedata) tasks.push(tdFundamentals(spec));
+    if (config.finnhubKey && sources.finnhub) tasks.push(finnhubFundamentals(spec));
+    if (config.alphaVantageKey && sources.alphavantage) tasks.push(alphaVantageFundamentals(spec));
+    if (!tasks.length) {
+      return Promise.resolve({
+        ok: false,
+        source: null,
+        data: null,
+        error: 'Configura una clave (Twelve Data, Finnhub o Alpha Vantage) para fundamentales de acciones.'
+      });
+    }
+    return Promise.all(tasks.map(function (p) {
+      return p.catch(function () { return null; });
+    })).then(function (results) {
+      const merged = emptyFundData();
+      const used = [];
+      for (let i = 0; i < results.length; i++) {
+        const r = results[i];
+        if (!r || !r.data) continue;
+        mergeFundData(merged, r.data);
+        if (used.indexOf(r.source) < 0) used.push(r.source);
+      }
+      if (!used.length) {
+        return {
+          ok: false, source: null, data: null,
+          error: 'No se pudieron obtener fundamentales de acciones (Twelve Data/Finnhub/Alpha Vantage).'
+        };
+      }
+      const source = used.join('+');
+      const data = Object.assign({}, merged, { source: source, asOf: Date.now() });
+      const payload = { ok: true, source: source, data: data, error: null };
       fundamentalsCacheSet(spec.id, payload);
       return payload;
     }).catch(function (err) {
-      return { ok: false, source: 'twelvedata', data: null, error: 'Twelve Data: ' + (err && err.message ? err.message : err) };
+      return { ok: false, source: null, data: null, error: 'Fundamentales: ' + ((err && err.message) || err) };
     });
   }
 
@@ -2336,7 +2918,12 @@
     config.pollSec = clamp(Math.floor(Number(config.pollSec)) || 20, 1, 300);
     config.demo = config.demo !== false;
     config.stockProvider = String(config.stockProvider || 'auto');
+    if (STOCK_PROVIDERS.indexOf(config.stockProvider) < 0) config.stockProvider = 'auto';
     config.cryptoHost = String(config.cryptoHost || DEFAULTS.cryptoHost);
+    config.twelveKey = String(config.twelveKey || '');
+    config.finnhubKey = String(config.finnhubKey || '');
+    config.alphaVantageKey = String(config.alphaVantageKey || '');
+    config.coingeckoKey = String(config.coingeckoKey || '');
     config.corsProxies = Array.isArray(config.corsProxies)
       ? config.corsProxies.filter(function (p) { return typeof p === 'string' && p.trim().length > 0; })
       : [];
@@ -2363,6 +2950,8 @@
       cryptoHost: config.cryptoHost,
       stockProvider: config.stockProvider,
       twelveKey: config.twelveKey,
+      finnhubKey: config.finnhubKey,
+      alphaVantageKey: config.alphaVantageKey,
       coingeckoKey: config.coingeckoKey,
       corsProxies: (config.corsProxies || []).slice(),
       demo: config.demo,
@@ -2394,7 +2983,10 @@
   const intervalMap = {
     binance: Object.assign({}, BINANCE_TF),
     twelvedata: Object.assign({}, TD_TF),
-    yahoo: Object.assign({}, YAHOO_TF)
+    yahoo: Object.assign({}, YAHOO_TF),
+    finnhub: Object.assign({}, FINNHUB_RES),
+    alphavantage: Object.assign({}, AV_INTRADAY, { '1d': 'TIME_SERIES_DAILY', '1w': 'TIME_SERIES_WEEKLY' }),
+    frankfurter: { '1d': 'daily' }
   };
 
   IV.Market = {

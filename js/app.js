@@ -98,12 +98,14 @@
     return {
       symbolId: 'BTCUSDT',
       interval: '1h',
+      range: 'auto',
       watchlist: DEFAULT_WATCHLIST.slice(),
       indicators: ['ema20', 'ema50'],
       pane: 'rsi',
       tab: 'ai',
       collapsed: { left: false, right: false },
       collapsedTouched: false,
+      layout: { left: null, right: null, paneRatio: null },
       settings: {
         theme: 'dark',
         viewMode: 'auto',
@@ -111,6 +113,8 @@
           cryptoHost: 'api.binance.com',
           stockProvider: 'auto',
           twelveKey: '',
+          finnhubKey: '',
+          alphaVantageKey: '',
           coingeckoKey: '',
           corsProxies: ['https://api.allorigins.win/raw?url={url}'],
           demo: true,
@@ -130,6 +134,18 @@
     };
   }
 
+  const RANGE_DEFS = [
+    { id: '1A', label: '1A', tf: '1d', limit: 400, title: 'Ver 1 año (velas diarias)' },
+    { id: '3A', label: '3A', tf: '1d', limit: 1200, title: 'Ver 3 años (velas diarias)' },
+    { id: '5A', label: '5A', tf: '1d', limit: 1900, title: 'Ver 5 años (velas diarias)' },
+    { id: 'all', label: 'Todo', tf: '1d', limit: 12000, title: 'Ver todo el histórico disponible (velas diarias)' }
+  ];
+
+  function rangeDef(id) {
+    for (let i = 0; i < RANGE_DEFS.length; i++) if (RANGE_DEFS[i].id === id) return RANGE_DEFS[i];
+    return null;
+  }
+
   function loadState() {
     const saved = U.storage.get(STATE_KEY, null);
     state = defaults();
@@ -143,6 +159,14 @@
     if (!Array.isArray(state.indicators)) state.indicators = ['ema20', 'ema50'];
     if (!state.settings || typeof state.settings !== 'object') state.settings = defaults().settings;
     state.settings = deepMerge(defaults().settings, state.settings);
+    if (!state.layout || typeof state.layout !== 'object') state.layout = { left: null, right: null, paneRatio: null };
+    if (state.range && state.range !== 'auto') {
+      const def = rangeDef(state.range);
+      if (def) state.interval = def.tf;
+      else state.range = 'auto';
+    } else {
+      state.range = 'auto';
+    }
     /* Clave de IA solo en la pestaña cuando el usuario no quiere guardarla */
     if (state.settings.ai.rememberKey === false) {
       try {
@@ -268,6 +292,7 @@
       IV.Market.init(state.settings.market);
 
       buildIntervals();
+      buildRangeBar();
       buildDrawToolbar();
       buildIndicatorsMenu();
       buildPaneMenu();
@@ -285,6 +310,14 @@
       renderWatchlist();
       bindChartEvents();
       applyViewMode();
+      reapplyLayout();
+
+      U.bus.on('chart:paneRatio', function (p) {
+        if (!p || !isFinite(p.ratio)) return;
+        state.layout.paneRatio = Math.max(0.12, Math.min(0.5, p.ratio));
+        saveState();
+      });
+      U.bus.on('portfolio:changed', syncPositionRays);
 
       loadSymbol({ initial: true, force: true });
       startClock();
@@ -428,6 +461,126 @@
     if (sbTf) sbTf.textContent = TF_LABEL[state.interval] || state.interval;
   }
 
+  /* ---------- Rangos históricos: 1A / 3A / 5A / Todo ---------- */
+  function buildRangeBar() {
+    const bar = U.$('#rangeBar');
+    if (!bar) return;
+    U.clear(bar);
+    RANGE_DEFS.forEach(function (def) {
+      bar.appendChild(el('button', {
+        class: 'range-btn' + (state.range === def.id ? ' active' : ''),
+        dataset: { range: def.id },
+        title: def.title,
+        onclick: function () { setRange(def.id); }
+      }, def.label));
+    });
+  }
+
+  function updateRangeButtons() {
+    U.$$('#rangeBar .range-btn').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.range === state.range);
+    });
+  }
+
+  function setRange(id) {
+    const def = rangeDef(id);
+    if (!def) return;
+    if (state.range === id) {
+      /* Volver a la vista automática */
+      state.range = 'auto';
+      saveState();
+      updateRangeButtons();
+      U.toast('Vista automática (últimas velas).', 'info', 2000);
+      loadSymbol({ force: true });
+      return;
+    }
+    state.range = id;
+    state.interval = def.tf;
+    saveState();
+    updateIntervalButtons();
+    updateRangeButtons();
+    U.toast('Rango: ' + (id === 'all' ? 'todo el histórico' : def.label) + ' · velas diarias', 'info', 2400);
+    loadSymbol({ force: true, rangeFit: true });
+  }
+
+  function clearRange() {
+    if (state.range === 'auto') return;
+    state.range = 'auto';
+    saveState();
+    updateRangeButtons();
+  }
+
+  function reapplyLayout() {
+    const left = U.$('#leftPanel');
+    const right = U.$('#rightPanel');
+    if (left && state.layout.left) left.style.width = state.layout.left + 'px';
+    if (right && state.layout.right) right.style.width = state.layout.right + 'px';
+    if (chart && chart.setPaneRatio && state.layout.paneRatio) {
+      try { chart.setPaneRatio(state.layout.paneRatio); } catch (_) { /* ignore */ }
+    }
+    setTimeout(function () { if (chart && chart.resize) chart.resize(); }, 40);
+  }
+
+  /* ---------- Divisores para redimensionar paneles (horizontal) ---------- */
+  function bindResizers() {
+    bindResizer('#resizerLeft', 'left', '#leftPanel', 180, 420);
+    bindResizer('#resizerRight', 'right', '#rightPanel', 260, 560);
+  }
+
+  function bindResizer(handleSel, side, panelSel, min, max) {
+    const handle = U.$(handleSel);
+    const panel = U.$(panelSel);
+    if (!handle || !panel) return;
+    let dragging = false;
+    let startX = 0;
+    let startW = 0;
+
+    handle.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      if (document.documentElement.getAttribute('data-view') === 'mobile') return;
+      if (U.$('#app').classList.contains(side + '-collapsed')) return;
+      dragging = true;
+      startX = e.clientX;
+      startW = panel.getBoundingClientRect().width;
+      handle.classList.add('dragging');
+      try { handle.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    handle.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      const delta = side === 'left' ? (e.clientX - startX) : (startX - e.clientX);
+      const otherSel = side === 'left' ? '#rightPanel' : '#leftPanel';
+      const other = U.$(otherSel);
+      const otherW = other && other.offsetParent !== null ? other.getBoundingClientRect().width : 0;
+      const vw = window.innerWidth || 1600;
+      const available = Math.max(min, vw - otherW - 330);
+      const w = Math.round(Math.max(min, Math.min(max, Math.min(available, startW + delta))));
+      panel.style.width = w + 'px';
+      state.layout[side] = w;
+      if (chart && chart.resize) chart.resize();
+    });
+
+    function endDrag() {
+      if (!dragging) return;
+      dragging = false;
+      handle.classList.remove('dragging');
+      saveState();
+      if (chart && chart.resize) chart.resize();
+    }
+    handle.addEventListener('pointerup', endDrag);
+    handle.addEventListener('pointercancel', endDrag);
+
+    handle.addEventListener('dblclick', function () {
+      state.layout[side] = null;
+      panel.style.width = '';
+      saveState();
+      if (chart && chart.resize) chart.resize();
+      U.toast('Ancho del panel restablecido.', 'info', 1800);
+    });
+  }
+
   function buildIndicatorsMenu() {
     const menu = U.$('#indMenu');
     if (!menu) return;
@@ -499,6 +652,20 @@
     else if (state.pane === 'macd') pane = { type: 'macd', fast: 12, slow: 26, signal: 9 };
     else if (state.pane === 'stoch') pane = { type: 'stoch', k: 14, d: 3 };
     try { chart.setPane(pane); } catch (e) { console.error('[pane]', e); }
+    if (pane && chart.setPaneRatio && state.layout.paneRatio) {
+      try { chart.setPaneRatio(state.layout.paneRatio); } catch (_) { /* ignore */ }
+    }
+  }
+
+  /* ============================================================
+   * Rayos de entrada de posiciones en el gráfico
+   * ============================================================ */
+  function syncPositionRays() {
+    if (!IV.Drawings || typeof IV.Drawings.syncPositionRays !== 'function') return;
+    if (!IV.Portfolio || typeof IV.Portfolio.entryLines !== 'function') return;
+    let lines = [];
+    try { lines = IV.Portfolio.entryLines(state.symbolId) || []; } catch (_) { lines = []; }
+    try { IV.Drawings.syncPositionRays(lines); } catch (e) { U.log('syncPositionRays', e); }
   }
 
   /* ============================================================
@@ -511,6 +678,7 @@
   function setInterval_(tf) {
     if (!U.TF[tf] || tf === state.interval) return Promise.resolve();
     state.interval = tf;
+    clearRange();
     saveState();
     updateIntervalButtons();
     return loadSymbol({ force: true });
@@ -534,7 +702,9 @@
     updateSymbolHeader(specFor(id));
 
     const spec = specFor(id);
-    const req = IV.Market.candles(spec, tf, { limit: 900, force: !!opts.force });
+    const rd = state.range !== 'auto' ? rangeDef(state.range) : null;
+    const reqLimit = rd ? rd.limit : 900;
+    const req = IV.Market.candles(spec, tf, { limit: reqLimit, force: !!opts.force });
 
     return Promise.resolve(req).then(function (res) {
       if (token !== loadToken) return;
@@ -551,11 +721,18 @@
       try { chart.setData(res.candles || [], { resetView: !opts.keepView }); } catch (e) { console.error('[chart.setData]', e); }
       applyIndicators();
       applyPane();
+      if (rd) {
+        try {
+          if (typeof chart.fitAll === 'function') chart.fitAll();
+          else if (typeof chart.fitContent === 'function') chart.fitContent();
+        } catch (e) { U.log('fitAll', e); }
+      }
 
       if (IV.Drawings && IV.Drawings.setSymbol) {
         try { IV.Drawings.setSymbol(id); } catch (e) { console.error('[drawings.setSymbol]', e); }
       }
       refreshAlertLines();
+      syncPositionRays();
 
       if (!res.candles || !res.candles.length) {
         setChartMessage(res.error ? 'Sin datos: ' + res.error : 'Sin datos para este símbolo y marco temporal.');
@@ -1645,16 +1822,28 @@
       class: 'select',
       onchange: function (e) { updateMarket({ stockProvider: e.target.value }); }
     },
-      opt('auto', mk.stockProvider, 'Automático (clave Twelve Data, luego Yahoo, luego demo)'),
-      opt('twelvedata', mk.stockProvider, 'Twelve Data (requiere clave gratuita)'),
-      opt('yahoo', mk.stockProvider, 'Yahoo Finance (vía proxy CORS)'),
+      opt('auto', mk.stockProvider, 'Automático (Twelve Data → Finnhub → Alpha Vantage → Yahoo → demo)'),
+      opt('twelvedata', mk.stockProvider, 'Twelve Data (clave gratuita · 800/día)'),
+      opt('finnhub', mk.stockProvider, 'Finnhub (clave gratuita · 60/min)'),
+      opt('alphavantage', mk.stockProvider, 'Alpha Vantage (clave gratuita · 25/día)'),
+      opt('yahoo', mk.stockProvider, 'Yahoo Finance (vía proxy CORS, sin clave)'),
       opt('demo', mk.stockProvider, 'Solo datos demo')
-    ), 'Las criptomonedas usan Binance y no necesitan clave.');
+    ), 'Las criptomonedas usan Binance y no necesitan clave. Puedes configurar varias claves gratuitas: Auto usará la primera disponible.');
 
-    const twelveField = field('Clave de Twelve Data (opcional)', el('input', {
-      class: 'input', type: 'text', placeholder: 'Introduce tu API key…', value: mk.twelveKey || '',
+    const twelveField = field('Clave de Twelve Data (gratis)', el('input', {
+      class: 'input', type: 'text', placeholder: 'API key de twelvedata.com', value: mk.twelveKey || '',
       onchange: function (e) { updateMarket({ twelveKey: e.target.value.trim() }); }
-    }), 'Gratis en twelvedata.com · permite acciones, índices, divisas y fundamentales.');
+    }), 'twelvedata.com · 800 peticiones/día gratis · acciones, índices, divisas y fundamentales.');
+
+    const finnhubField = field('Clave de Finnhub (gratis)', el('input', {
+      class: 'input', type: 'text', placeholder: 'API key de finnhub.io', value: mk.finnhubKey || '',
+      onchange: function (e) { updateMarket({ finnhubKey: e.target.value.trim() }); }
+    }), 'finnhub.io · plan gratuito (~60 peticiones/min) · cotizaciones, velas, perfil y métricas fundamentales de acciones.');
+
+    const alphaField = field('Clave de Alpha Vantage (gratis)', el('input', {
+      class: 'input', type: 'text', placeholder: 'API key de alphavantage.co', value: mk.alphaVantageKey || '',
+      onchange: function (e) { updateMarket({ alphaVantageKey: e.target.value.trim() }); }
+    }), 'alphavantage.co · 25 peticiones/día gratis · cotizaciones, series diarias y resumen fundamental (OVERVIEW).');
 
     const cgField = field('Clave demo de CoinGecko (opcional)', el('input', {
       class: 'input', type: 'text', placeholder: 'Opcional, evita límites de peticiones', value: mk.coingeckoKey || '',
@@ -1737,6 +1926,8 @@
     host.appendChild(cryptoHostField);
     host.appendChild(providerField);
     host.appendChild(twelveField);
+    host.appendChild(finnhubField);
+    host.appendChild(alphaField);
     host.appendChild(cgField);
     host.appendChild(proxyField);
     host.appendChild(pollField);
@@ -2114,12 +2305,17 @@
     on('#btnAI', 'click', function () { openTab('ai'); });
     on('#btnTheme', 'click', toggleTheme);
     on('#btnHelp', 'click', showHelp);
-    on('#btnFit', 'click', function () { if (chart && chart.fitContent) chart.fitContent(); });
+    on('#btnFit', 'click', function () {
+      if (!chart) return;
+      if (state.range !== 'auto' && typeof chart.fitAll === 'function') chart.fitAll();
+      else if (chart.fitContent) chart.fitContent();
+    });
     on('#btnSnapshot', 'click', snapshotChart);
     on('#btnCollapseLeft', 'click', function () { toggleCollapse('left'); });
     on('#btnCollapseRight', 'click', function () { toggleCollapse('right'); });
     on('#btnReopenLeft', 'click', function () { toggleCollapse('left'); });
     on('#btnReopenRight', 'click', function () { toggleCollapse('right'); });
+    bindResizers();
     on('#btnIndicators', 'click', function (e) { e.stopPropagation(); toggleDropdown('#indDropdown'); });
     on('#btnPane', 'click', function (e) { e.stopPropagation(); toggleDropdown('#paneDropdown'); });
 

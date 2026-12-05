@@ -36,6 +36,8 @@
     { key: 'avgPrice', label: 'P. medio' },
     { key: 'price', label: 'P. actual' }
   ];
+  /* Colores del rayo de entrada: según el precio actual frente al precio medio. */
+  const ENTRY_COLORS = { up: '#26a69a', down: '#ef5350', neutral: '#2962ff' };
 
   const state = {
     mounted: false,
@@ -162,7 +164,8 @@
       qty: qty,
       avgPrice: avgPrice,
       openedAt: isNum(raw.openedAt) ? raw.openedAt : Date.now(),
-      note: typeof raw.note === 'string' ? raw.note.slice(0, 200) : ''
+      note: typeof raw.note === 'string' ? raw.note.slice(0, 200) : '',
+      showEntryRay: raw.showEntryRay === true
     };
   }
 
@@ -202,6 +205,8 @@
       note: p.note || '',
       qty: qty,
       avgPrice: avg,
+      openedAt: isNum(p.openedAt) ? p.openedAt : null,
+      showEntryRay: p.showEntryRay === true,
       invested: invested,
       price: estimated ? null : quotedPrice,
       estimated: estimated,
@@ -320,6 +325,86 @@
       return (x - y) * sign;
     });
     return list;
+  }
+
+  /* ---------- Entradas de posición en el gráfico (SPEC §25) ---------- */
+  let entryDateFmt = null;
+
+  /** Fecha corta tipo «12 mar» para la etiqueta del rayo de entrada. */
+  function shortEntryDate(tsMs) {
+    try {
+      const date = new Date(isNum(tsMs) ? tsMs : 0);
+      if (!isFinite(date.getTime())) return '';
+      if (!entryDateFmt) {
+        try {
+          entryDateFmt = new Intl.DateTimeFormat(U.LOCALE || 'es-BO', {
+            day: '2-digit', month: 'short'
+          });
+        } catch (_) {
+          entryDateFmt = new Intl.DateTimeFormat('es', { day: '2-digit', month: 'short' });
+        }
+      }
+      return entryDateFmt.format(date).replace(/\.$/, '').replace(/-/g, ' ');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /** Etiqueta tipo «Compra 0,42 @ 48.200,00 · 12 mar». */
+  function entryLabel(position) {
+    const p = position || {};
+    const qty = toNum(p.qty);
+    const avg = toNum(p.avgPrice);
+    const date = shortEntryDate(isNum(p.openedAt) ? p.openedAt : 0);
+    let label = 'Compra ' + (isNum(qty) ? U.fmt.qty(qty) : '—') +
+      ' @ ' + (isNum(avg) ? U.fmt.price(avg) : '—');
+    if (date) label += ' · ' + date;
+    return label;
+  }
+
+  /** Verde si el precio actual supera el de compra, rojo si está por debajo. */
+  function entryColor(avgPrice, quotePrice) {
+    if (isNum(avgPrice) && isNum(quotePrice)) {
+      if (quotePrice > avgPrice) return ENTRY_COLORS.up;
+      if (quotePrice < avgPrice) return ENTRY_COLORS.down;
+    }
+    return ENTRY_COLORS.neutral;
+  }
+
+  /** Filas para IV.Drawings.syncPositionRays() (sin DOM). */
+  function buildEntryLines(positions, quotes, symbolId) {
+    const list = Array.isArray(positions) ? positions : [];
+    const map = quotes && typeof quotes === 'object' ? quotes : {};
+    const filter = symbolId === null || symbolId === undefined ? '' : String(symbolId);
+    const out = [];
+    list.forEach(function (p) {
+      if (!p || p.showEntryRay !== true) return;
+      if (filter && String(p.symbolId) !== filter) return;
+      const quote = map[p.symbolId];
+      const quotePrice = quote && isNum(quote.price) ? quote.price : null;
+      out.push({
+        positionId: p.id,
+        symbolId: p.symbolId,
+        t: (isNum(p.openedAt) ? p.openedAt : 0) / 1000,
+        price: p.avgPrice,
+        qty: p.qty,
+        label: entryLabel(p),
+        color: entryColor(p.avgPrice, quotePrice)
+      });
+    });
+    return out;
+  }
+
+  /** Alterna la marca de entrada de una posición sin mutar la lista original. */
+  function toggleEntryRay(positions, positionId) {
+    const list = Array.isArray(positions) ? positions : [];
+    let changed = false;
+    const next = list.map(function (p) {
+      if (!p || p.id !== positionId) return p;
+      changed = true;
+      return Object.assign({}, p, { showEntryRay: p.showEntryRay !== true });
+    });
+    return { positions: next, changed: changed };
   }
 
   /**
@@ -534,6 +619,9 @@
     '.pf-est-row .pf-row-sym,.pf-est-row .pf-meta,.pf-est-row .pf-meta-pnl{opacity:.86}',
     '.pf-row-actions{display:inline-flex;gap:2px;justify-content:flex-end;flex:0 0 auto}',
     '.pf-row-actions .btn{width:24px;height:24px;min-width:0;padding:0;line-height:1;font-size:13px;display:inline-flex;align-items:center;justify-content:center}',
+    '.pf-entry-toggle{font-size:12px}',
+    '.pf-entry-toggle.on{color:var(--accent,#2962ff);border-color:var(--accent,#2962ff)}',
+    '.pf-entry-badge{font-size:9.5px;padding:1px 6px;white-space:nowrap}',
     '.pf-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:22px 12px;text-align:center}',
     '.pf-empty-title{font-weight:600;color:var(--text,#e6e9f0)}',
     '.pf-foot{padding:0 4px;line-height:1.4}',
@@ -852,6 +940,12 @@
     );
 
     const left = U.el('div', { class: 'pf-row-meta-left' },
+      r.showEntryRay
+        ? U.el('span', {
+          class: 'badge info pf-entry-badge',
+          title: 'Entrada marcada en el gráfico'
+        }, 'En gráfico')
+        : null,
       U.el('span', { class: 'pf-meta', title: 'Cantidad × precio medio' },
         U.fmt.qty(r.qty) + ' × ' + U.fmt.price(r.avgPrice)),
       U.el('span', { class: 'pf-meta-sep', attrs: { 'aria-hidden': 'true' } }, '→'),
@@ -868,6 +962,20 @@
           title: 'P&L absoluto'
         }, (r.pnl > 0 ? '+' : '') + U.fmt.money(r.pnl, cur)),
       U.el('div', { class: 'pf-row-actions' },
+        U.el('button', {
+          class: 'btn ghost sm pf-entry-toggle' + (r.showEntryRay ? ' on' : ''),
+          type: 'button',
+          title: r.showEntryRay
+            ? 'Dejar de marcar la entrada en el gráfico'
+            : 'Marcar la entrada en el gráfico',
+          attrs: {
+            'aria-label': r.showEntryRay
+              ? 'Quitar la marca de entrada del gráfico'
+              : 'Marcar la entrada de ' + r.symbolLabel + ' en el gráfico',
+            'aria-pressed': r.showEntryRay ? 'true' : 'false'
+          },
+          on: { click: function () { toggleEntryMark(r.id); } }
+        }, r.showEntryRay ? '◉' : '○'),
         U.el('button', {
           class: 'btn ghost icon sm', type: 'button', title: 'Editar posición',
           attrs: { 'aria-label': 'Editar ' + r.symbolLabel },
@@ -1214,7 +1322,8 @@
           qty: toNum(draft.qty),
           avgPrice: toNum(draft.avgPrice),
           openedAt: existing ? existing.openedAt : Date.now(),
-          note: draft.note.slice(0, 200)
+          note: draft.note.slice(0, 200),
+          showEntryRay: existing ? existing.showEntryRay === true : false
         };
         if (existing) {
           state.data.positions = state.data.positions.map(function (p) {
@@ -1256,6 +1365,24 @@
   /* ============================================================
    * Acciones de cartera
    * ============================================================ */
+  /** Alterna «Marcar en el gráfico» de una posición, persiste y notifica. */
+  function toggleEntryMark(positionId) {
+    try {
+      const result = toggleEntryRay(state.data.positions, positionId);
+      if (!result.changed) return;
+      state.data.positions = result.positions;
+      saveData();
+      renderAll();
+      emit('portfolio:changed', positions());
+      const position = state.data.positions.filter(function (p) { return p.id === positionId; })[0];
+      toast(position && position.showEntryRay === true
+        ? 'Entrada marcada en el gráfico.'
+        : 'Marca de entrada quitada del gráfico.', 'info');
+    } catch (e) {
+      U.log('portfolio.toggleEntryMark', e);
+    }
+  }
+
   function removePosition(id) {
     try {
       const position = state.data.positions.filter(function (p) { return p.id === id; })[0];
@@ -1332,13 +1459,14 @@
       const byId = Object.create(null);
       state.data.positions.forEach(function (p) { byId[p.id] = p; });
       const headers = ['Símbolo', 'Identificador', 'Cantidad', 'Precio medio',
-        'Precio actual', 'Valor de mercado', 'P&L', 'P&L %', 'P&L día', 'Nota', 'Estimado'];
+        'Precio actual', 'Valor de mercado', 'P&L', 'P&L %', 'P&L día', 'Nota',
+        'En gráfico', 'Estimado'];
       const rows = sortRows(t.rows, state.sort.key, state.sort.dir).map(function (r) {
         const p = byId[r.id] || {};
         return [
           r.symbolLabel, r.symbolId, r.qty, r.avgPrice,
           r.estimated ? '' : r.price, r.value, r.pnl, r.pnlPct, r.dayPnl,
-          p.note || '', r.estimated ? 'sí' : 'no'
+          p.note || '', p.showEntryRay === true ? 'sí' : 'no', r.estimated ? 'sí' : 'no'
         ];
       });
       const csv = '\ufeff' + U.toCSV(rows, headers);
@@ -1459,6 +1587,16 @@
     try { return U.deepClone(state.data.positions); } catch (_) { return []; }
   }
 
+  /** Líneas de entrada (rayos) para las posiciones marcadas en el gráfico. */
+  function entryLines(symbolId) {
+    try {
+      return buildEntryLines(state.data.positions, state.quotes, symbolId);
+    } catch (e) {
+      U.log('portfolio.entryLines', e);
+      return [];
+    }
+  }
+
   function refresh() {
     try {
       if (!state.mounted) return;
@@ -1474,10 +1612,12 @@
   IV.Portfolio = {
     mount: mount,
     positions: positions,
+    entryLines: entryLines,
     refresh: refresh,
     /* Ampliación: lógica pura expuesta para pruebas y reutilización. */
     calc: {
       CONCENTRATION_LIMIT: CONCENTRATION_LIMIT,
+      ENTRY_COLORS: Object.assign({}, ENTRY_COLORS),
       SORT_FIELDS: SORT_FIELDS.map(function (field) {
         return { key: field.key, label: field.label };
       }),
@@ -1491,6 +1631,11 @@
       concentration: concentration,
       validatePosition: validatePosition,
       sortRows: sortRows,
+      shortEntryDate: shortEntryDate,
+      entryLabel: entryLabel,
+      entryColor: entryColor,
+      buildEntryLines: buildEntryLines,
+      toggleEntryRay: toggleEntryRay,
       parseImport: parseImport
     }
   };

@@ -28,7 +28,11 @@
   };
 
   const MIN_BARS = 20;
-  const MAX_BARS = 4000;
+  const MAX_BARS = 12000;                /* SPEC §22.2: fitAll hasta 12000 barras */
+  const COMPRESSED_BAR_SPACING = 1.6;    /* < 1.6 px/vela => modo comprimido */
+  const PANE_RATIO_MIN = 0.12;
+  const PANE_RATIO_MAX = 0.5;
+  const PANE_DIVIDER_HIT = 5;            /* ±5 px del divisor precio/oscilador */
 
   const FALLBACK_COLORS = {
     dark: {
@@ -588,6 +592,67 @@
     return { from: from, to: from + span };
   }
 
+  /* Vista para "Todo" (SPEC §22.2): todas las velas cargadas, respetando el
+   * mínimo de 20 y el máximo de 12000 barras visibles. Si la serie supera el
+   * máximo se muestran las 12000 más recientes. Pura y testeable con node. */
+  function fitAllView(n, maxBars) {
+    const count = Math.max(0, Math.floor(numOr(n, 0)));
+    const cap = Math.max(MIN_BARS, Math.min(MAX_BARS, Math.floor(numOr(maxBars, MAX_BARS))));
+    if (!(count > 0)) return { from: 0, to: 0 };
+    if (count > cap) return { from: count - cap, to: count };
+    return { from: 0, to: Math.max(MIN_BARS, count) };
+  }
+
+  /* Proporción del oscilador acotada al rango del contrato (SPEC §22.2). */
+  function clampPaneRatio(ratio) {
+    return clamp(numOr(Number(ratio), DEFAULTS.paneRatio), PANE_RATIO_MIN, PANE_RATIO_MAX);
+  }
+
+  /* Modo comprimido: demasiadas velas por píxel para dibujarlas por separado. */
+  function shouldCompress(barSpacing) {
+    return isNum(barSpacing) && barSpacing < COMPRESSED_BAR_SPACING;
+  }
+
+  /* Agrega velas en "buckets" (uno por columna de píxel aprox.) para el modo
+   * comprimido: high/low/close/open y volumen sumado por bucket. Pura. */
+  function compressCandles(candles, fromIdx, toIdx, buckets) {
+    const n = candles ? candles.length : 0;
+    const bc = Math.max(1, Math.floor(numOr(buckets, 1)));
+    const high = new Float64Array(bc);
+    const low = new Float64Array(bc);
+    const close = new Float64Array(bc);
+    const open = new Float64Array(bc);
+    const volume = new Float64Array(bc);
+    high.fill(NaN);
+    low.fill(NaN);
+    close.fill(NaN);
+    open.fill(NaN);
+    let a = clamp(Math.floor(numOr(fromIdx, 0)), 0, Math.max(0, n - 1));
+    let b = clamp(Math.floor(numOr(toIdx, n - 1)), 0, Math.max(0, n - 1));
+    if (!n || b < a) {
+      return { high: high, low: low, close: close, open: open, volume: volume, buckets: bc, first: a, last: -1 };
+    }
+    const count = b - a + 1;
+    for (let i = a; i <= b; i++) {
+      const c = candles[i];
+      if (!c) continue;
+      let k = Math.floor((i - a) / count * bc);
+      if (k < 0) k = 0;
+      else if (k >= bc) k = bc - 1;
+      if (!isNum(high[k])) {
+        high[k] = c.h;
+        low[k] = c.l;
+        open[k] = c.o;
+      } else {
+        if (c.h > high[k]) high[k] = c.h;
+        if (c.l < low[k]) low[k] = c.l;
+      }
+      close[k] = c.c;
+      if (c.v > 0) volume[k] += c.v;
+    }
+    return { high: high, low: low, close: close, open: open, volume: volume, buckets: bc, first: a, last: b };
+  }
+
   function visibleRangeIndices(view, n) {
     if (!(n > 0)) return { from: 0, to: -1, count: 0 };
     let a = clamp(Math.floor(numOr(view && view.from, 0)), 0, n - 1);
@@ -852,7 +917,7 @@
       rightAxis: clamp(Math.round(numOr(o.rightAxis, DEFAULTS.rightAxis)), 0, 400),
       timeAxis: clamp(Math.round(numOr(o.timeAxis, DEFAULTS.timeAxis)), 0, 120),
       initialBars: clamp(Math.round(numOr(o.initialBars, DEFAULTS.initialBars)), MIN_BARS, MAX_BARS),
-      paneRatio: clamp(numOr(o.paneRatio, DEFAULTS.paneRatio), 0.1, 0.55)
+      paneRatio: clamp(numOr(o.paneRatio, DEFAULTS.paneRatio), PANE_RATIO_MIN, PANE_RATIO_MAX)
     };
     this.container = container;
     this.el = null;
@@ -891,6 +956,9 @@
     this._destroyed = false;
     this._renderFails = 0;
     this._drag = null;
+    this._paneDrag = null;
+    this._paneHover = false;
+    this._paneRatioTimer = 0;
     this._suppressClick = false;
     this._suppressTimer = 0;
     this._cursor = '';
@@ -1126,6 +1194,12 @@
       try { clearTimeout(this._suppressTimer); } catch (_) { /* ignore */ }
       this._suppressTimer = 0;
     }
+    if (this._paneRatioTimer) {
+      try { clearTimeout(this._paneRatioTimer); } catch (_) { /* ignore */ }
+      this._paneRatioTimer = 0;
+    }
+    this._paneDrag = null;
+    this._paneHover = false;
     this._unbindEvents();
     if (this.el && this.el.parentNode) {
       try { this.el.parentNode.removeChild(this.el); } catch (_) { /* ignore */ }
@@ -1252,6 +1326,45 @@
     this.requestDraw();
   };
 
+  /* SPEC §22.2: fija la proporción del oscilador (clamp 0.12–0.5), recalcula
+   * la geometría, repinta y emite chart:paneRatio. */
+  Chart.prototype.setPaneRatio = function (ratio) {
+    if (this._destroyed) return false;
+    const value = Number(ratio);
+    if (!isFinite(value)) return false;
+    const next = clamp(value, PANE_RATIO_MIN, PANE_RATIO_MAX);
+    if (next === this.opts.paneRatio) return true;
+    this._applyPaneRatio(next);
+    this._emitPaneRatio(true);
+    return true;
+  };
+
+  Chart.prototype._applyPaneRatio = function (ratio) {
+    const value = Number(ratio);
+    if (!isFinite(value)) return false;
+    const next = clamp(value, PANE_RATIO_MIN, PANE_RATIO_MAX);
+    if (Math.abs(next - this.opts.paneRatio) < 1e-6) return false;
+    this.opts.paneRatio = next;
+    this._layoutDirty = true;
+    this._scaleDirty = true;
+    this._ticksDirty = true;
+    this.requestDraw();
+    return true;
+  };
+
+  /* Emisión de chart:paneRatio. Durante el arrastre se limita a ~8/s para no
+   * saturar a los listeners; al soltar se fuerza el valor final. */
+  Chart.prototype._emitPaneRatio = function (force) {
+    if (!force) {
+      if (this._paneRatioTimer) return;
+      const self = this;
+      this._paneRatioTimer = setTimeout(function () {
+        self._paneRatioTimer = 0;
+      }, 120);
+    }
+    emit('chart:paneRatio', { ratio: this.opts.paneRatio });
+  };
+
   Chart.prototype.setPriceLines = function (lines) {
     if (this._destroyed) return;
     const arr = Array.isArray(lines) ? lines : [];
@@ -1300,13 +1413,11 @@
    * ============================================================ */
 
   Chart.prototype._spanCap = function () {
-    /* DESVIACIÓN (mínima): además de "4000 o candles.length" (SPEC §7), el
-     * máximo de barras visibles se limita al ancho del área de velas para
-     * garantizar `barSpacing >= 1` en cualquier tamaño de contenedor. */
+    /* SPEC §22.2: hasta 12000 barras visibles. Con barSpacing < 1.6 px el modo
+     * comprimido sustituye a las velas, por lo que el tope ya no se recorta al
+     * ancho del área (ese recorte impedía fitAll en series largas). */
     const n = this._candles.length;
-    const base = Math.max(MIN_BARS, Math.min(MAX_BARS, n > 0 ? n : MAX_BARS));
-    const widthCap = this._plotW >= 1 ? Math.max(MIN_BARS, Math.floor(this._plotW)) : MAX_BARS;
-    return Math.max(MIN_BARS, Math.min(base, widthCap));
+    return Math.max(MIN_BARS, Math.min(MAX_BARS, n > 0 ? n : MAX_BARS));
   };
 
   Chart.prototype._capViewSpan = function () {
@@ -1633,6 +1744,24 @@
     this.requestDraw();
   };
 
+  /* SPEC §22.2: rango "Todo". Muestra todas las velas cargadas (from=0, to=n),
+   * respetando el mínimo de 20 y el máximo de 12000 barras visibles. Emite
+   * chart:visible y repinta. Devuelve true si pudo recolocar la vista. */
+  Chart.prototype.fitAll = function () {
+    if (this._destroyed) return false;
+    const n = this._candles.length;
+    if (!n) return false;
+    const v = fitAllView(n, MAX_BARS);
+    this._view.from = v.from;
+    this._view.to = v.to;
+    this._viewDirty = true;
+    this._ticksDirty = true;
+    this._scaleDirty = true;
+    this._emitVisible();
+    this.requestDraw();
+    return true;
+  };
+
   /* SPEC §18.2: centra en pantalla la vela cuyo `t` es el más cercano a
    * `time` manteniendo el zoom actual (nunca menos de 20 velas y sin superar
    * el cap de zoom vigente). `price` se acepta por contrato pero NO se usa:
@@ -1717,8 +1846,14 @@
     ctx.fillRect(0, 0, g.width, g.height);
     if (n > 0) {
       this._paintGrid(g);
-      if (this.opts.showVolume) this._paintVolume(g);
-      this._paintCandles(g);
+      if (shouldCompress(g.barSpacing)) {
+        /* SPEC §22.2: demasiadas velas por píxel => línea de cierre + banda */
+        if (this.opts.showVolume) this._paintVolumeCompressed(g);
+        this._paintCompressed(g);
+      } else {
+        if (this.opts.showVolume) this._paintVolume(g);
+        this._paintCandles(g);
+      }
       this._paintOverlays(g);
       this._paintPriceLines(g);
       this._paintLastPrice(g);
@@ -1827,13 +1962,111 @@
     }
   };
 
-  function strokeSeries(ctx, g, arr, range, color, width) {
+  /* Modo comprimido (SPEC §22.2): volumen agregado por columna de píxel. */
+  Chart.prototype._paintVolumeCompressed = function (g) {
+    const ctx = this._ctx;
+    const col = this._colors;
+    const plot = g.plot;
+    const n = this._candles.length;
+    const range = visibleRangeIndices(g.visible, n);
+    if (range.count <= 0 || !(plot.h > 0) || !(plot.w > 0)) return;
+    const buckets = clamp(Math.ceil(plot.w), 1, 4000);
+    const data = compressCandles(this._candles, range.from, range.to, buckets);
+    let maxV = 0;
+    for (let k = 0; k < buckets; k++) if (data.volume[k] > maxV) maxV = data.volume[k];
+    if (!(maxV > 0)) return;
+    const volH = plot.h * 0.18;
+    const baseY = plot.y + plot.h;
+    const bucketW = plot.w / buckets;
+    ctx.save();
+    ctx.globalAlpha = 0.28;
+    for (let k = 0; k < buckets; k++) {
+      const v = data.volume[k];
+      if (!(v > 0)) continue;
+      const h = (v / maxV) * volH;
+      if (!(h > 0)) continue;
+      const x = plot.x + (k + 0.5) * bucketW;
+      const up = isNum(data.close[k]) && isNum(data.open[k]) ? data.close[k] >= data.open[k] : true;
+      ctx.fillStyle = up ? col.up : col.down;
+      const bw = Math.max(1, Math.round(bucketW * 0.72));
+      ctx.fillRect(Math.round(x - bw / 2), Math.round(baseY - h), bw, Math.max(1, Math.round(h)));
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  };
+
+  /* Modo comprimido (SPEC §22.2): línea de cierre + banda high/low sutil, en
+   * lugar de velas individuales ilegibles. Ejes, último precio, leyenda,
+   * indicadores y volumen siguen dibujándose igual. */
+  Chart.prototype._paintCompressed = function (g) {
+    const ctx = this._ctx;
+    const col = this._colors;
+    const plot = g.plot;
+    const n = this._candles.length;
+    const range = visibleRangeIndices(g.visible, n);
+    if (range.count <= 0 || !(plot.h > 0) || !(plot.w > 0)) return;
+    const buckets = clamp(Math.ceil(plot.w), 1, 4000);
+    const data = compressCandles(this._candles, range.from, range.to, buckets);
+    const firstC = this._candles[data.first];
+    const lastC = this._candles[data.last];
+    if (!firstC || !lastC) return;
+    const color = lastC.c >= firstC.o ? col.up : col.down;
+    const bucketW = plot.w / buckets;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plot.x, plot.y, plot.w, plot.h);
+    ctx.clip();
+
+    /* Banda de máximos/mínimos */
+    let started = false;
+    ctx.beginPath();
+    for (let k = 0; k < buckets; k++) {
+      const v = data.high[k];
+      if (!isNum(v)) { started = false; continue; }
+      const x = plot.x + (k + 0.5) * bucketW;
+      const y = yForPrice(g, v);
+      if (!started) { ctx.moveTo(x, y); started = true; }
+      else ctx.lineTo(x, y);
+    }
+    if (started) {
+      for (let k = buckets - 1; k >= 0; k--) {
+        const v = data.low[k];
+        if (!isNum(v)) continue;
+        ctx.lineTo(plot.x + (k + 0.5) * bucketW, yForPrice(g, v));
+      }
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.16;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    /* Línea de cierre */
+    let startedClose = false;
+    ctx.beginPath();
+    for (let k = 0; k < buckets; k++) {
+      const v = data.close[k];
+      if (!isNum(v)) { startedClose = false; continue; }
+      const x = plot.x + (k + 0.5) * bucketW;
+      const y = yForPrice(g, v);
+      if (!startedClose) { ctx.moveTo(x, y); startedClose = true; }
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  function strokeSeries(ctx, g, arr, range, color, width, step) {
     if (!arr) return;
+    const s = Math.max(1, Math.floor(numOr(step, 1)));
     ctx.strokeStyle = color;
     ctx.lineWidth = width || 1.5;
     ctx.beginPath();
     let started = false;
-    for (let i = range.from; i <= range.to; i++) {
+    for (let i = range.from; i <= range.to; i += s) {
       const v = arr[i];
       if (!isNum(v)) { started = false; continue; }
       const x = xForIndex(g, i);
@@ -1841,14 +2074,25 @@
       if (!started) { ctx.moveTo(x, y); started = true; }
       else ctx.lineTo(x, y);
     }
+    if (s > 1) {
+      const iLast = range.from + Math.floor((range.to - range.from) / s) * s;
+      const v = arr[range.to];
+      if (iLast < range.to && isNum(v)) {
+        const x = xForIndex(g, range.to);
+        const y = yForPrice(g, v);
+        if (!started) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+    }
     ctx.stroke();
   }
 
-  function fillBand(ctx, g, upper, lower, range, color) {
+  function fillBand(ctx, g, upper, lower, range, color, step) {
     if (!upper || !lower) return;
+    const s = Math.max(1, Math.floor(numOr(step, 1)));
     ctx.beginPath();
     let started = false;
-    for (let i = range.from; i <= range.to; i++) {
+    for (let i = range.from; i <= range.to; i += s) {
       const v = upper[i];
       if (!isNum(v)) { started = false; continue; }
       const x = xForIndex(g, i);
@@ -1857,7 +2101,8 @@
       else ctx.lineTo(x, y);
     }
     if (!started) return;
-    for (let i = range.to; i >= range.from; i--) {
+    const lastAligned = range.from + Math.floor((range.to - range.from) / s) * s;
+    for (let i = lastAligned; i >= range.from; i -= s) {
       const v = lower[i];
       if (!isNum(v)) continue;
       ctx.lineTo(xForIndex(g, i), yForPrice(g, v));
@@ -1879,15 +2124,18 @@
     ctx.beginPath();
     ctx.rect(g.plot.x, g.plot.y, g.plot.w, g.plot.h);
     ctx.clip();
+    const step = shouldCompress(g.barSpacing)
+      ? clamp(Math.round(1 / Math.max(g.barSpacing, 1e-4)), 1, 64)
+      : 1;
     for (let k = 0; k < this._overlays.length; k++) {
       const ov = this._overlays[k];
       if (ov.type === 'bb') {
-        fillBand(ctx, g, ov.upper, ov.lower, range, ov.color);
-        strokeSeries(ctx, g, ov.upper, range, ov.color, 1);
-        strokeSeries(ctx, g, ov.lower, range, ov.color, 1);
-        strokeSeries(ctx, g, ov.mid, range, ov.color, 1.5);
+        fillBand(ctx, g, ov.upper, ov.lower, range, ov.color, step);
+        strokeSeries(ctx, g, ov.upper, range, ov.color, 1, step);
+        strokeSeries(ctx, g, ov.lower, range, ov.color, 1, step);
+        strokeSeries(ctx, g, ov.mid, range, ov.color, 1.5, step);
       } else {
-        strokeSeries(ctx, g, ov.values, range, ov.color, ov.width || 1.5);
+        strokeSeries(ctx, g, ov.values, range, ov.color, ov.width || 1.5, step);
       }
     }
     ctx.restore();
@@ -2008,8 +2256,11 @@
       ctx.lineTo(pane.x + pane.w, crisp(yFor(0)));
       ctx.stroke();
       const zero = yFor(0);
-      const bw = Math.max(1, Math.min(g.barSpacing * 0.6, 24));
-      for (let i = range.from; i <= range.to; i++) {
+      const step = shouldCompress(g.barSpacing)
+        ? clamp(Math.round(1 / Math.max(g.barSpacing, 1e-4)), 1, 64)
+        : 1;
+      const bw = Math.max(1, Math.min(g.barSpacing * 0.6 * step, 24));
+      for (let i = range.from; i <= range.to; i += step) {
         const v = series.hist[i];
         if (!isNum(v)) continue;
         const y = yFor(v);
@@ -2018,13 +2269,19 @@
         ctx.fillRect(Math.round(xForIndex(g, i) - bw / 2), Math.round(Math.min(zero, y)), Math.max(1, Math.round(bw)), Math.max(1, Math.round(Math.abs(y - zero))));
       }
       ctx.globalAlpha = 1;
-      strokePaneSeries(ctx, g, series.macd, range, yFor, PANE_COLORS.macd, 1.5);
-      strokePaneSeries(ctx, g, series.signalLine, range, yFor, PANE_COLORS.signal, 1.2);
+      strokePaneSeries(ctx, g, series.macd, range, yFor, PANE_COLORS.macd, 1.5, step);
+      strokePaneSeries(ctx, g, series.signalLine, range, yFor, PANE_COLORS.signal, 1.2, step);
     } else if (series.type === 'stoch') {
-      strokePaneSeries(ctx, g, series.kLine, range, yFor, PANE_COLORS.stochK, 1.3);
-      strokePaneSeries(ctx, g, series.dLine, range, yFor, PANE_COLORS.stochD, 1.1);
+      const step = shouldCompress(g.barSpacing)
+        ? clamp(Math.round(1 / Math.max(g.barSpacing, 1e-4)), 1, 64)
+        : 1;
+      strokePaneSeries(ctx, g, series.kLine, range, yFor, PANE_COLORS.stochK, 1.3, step);
+      strokePaneSeries(ctx, g, series.dLine, range, yFor, PANE_COLORS.stochD, 1.1, step);
     } else if (series.type === 'rsi') {
-      strokePaneSeries(ctx, g, series.values, range, yFor, series.color, 1.4);
+      const step = shouldCompress(g.barSpacing)
+        ? clamp(Math.round(1 / Math.max(g.barSpacing, 1e-4)), 1, 64)
+        : 1;
+      strokePaneSeries(ctx, g, series.values, range, yFor, series.color, 1.4, step);
     }
     ctx.restore();
 
@@ -2042,19 +2299,30 @@
     }
   };
 
-  function strokePaneSeries(ctx, g, arr, range, yFor, color, width) {
+  function strokePaneSeries(ctx, g, arr, range, yFor, color, width, step) {
     if (!arr) return;
+    const s = Math.max(1, Math.floor(numOr(step, 1)));
     ctx.strokeStyle = color;
     ctx.lineWidth = width || 1.2;
     ctx.beginPath();
     let started = false;
-    for (let i = range.from; i <= range.to; i++) {
+    for (let i = range.from; i <= range.to; i += s) {
       const v = arr[i];
       if (!isNum(v)) { started = false; continue; }
       const x = xForIndex(g, i);
       const y = yFor(v);
       if (!started) { ctx.moveTo(x, y); started = true; }
       else ctx.lineTo(x, y);
+    }
+    if (s > 1) {
+      const iLast = range.from + Math.floor((range.to - range.from) / s) * s;
+      const v = arr[range.to];
+      if (iLast < range.to && isNum(v)) {
+        const x = xForIndex(g, range.to);
+        const y = yFor(v);
+        if (!started) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
     }
     ctx.stroke();
   }
@@ -2083,10 +2351,25 @@
       ctx.stroke();
     }
     if (g.pane && g.pane.w > 0) {
+      /* Divisor redimensionable (SPEC §22.2): resalta al hover/arrastre y
+       * muestra un pequeño grip central como pista de que se puede arrastrar. */
+      const activeDivider = !!this._paneDrag || !!this._paneHover;
+      ctx.strokeStyle = activeDivider ? col.text2 : col.grid;
+      ctx.lineWidth = activeDivider ? 2 : 1;
       ctx.beginPath();
       ctx.moveTo(plot.x, crisp(g.pane.y));
       ctx.lineTo(plot.x + plot.w, crisp(g.pane.y));
       ctx.stroke();
+      ctx.lineWidth = 1;
+      if (activeDivider) {
+        ctx.save();
+        ctx.fillStyle = col.text2;
+        const gx = Math.round(plot.x + plot.w / 2);
+        for (let i = -1; i <= 1; i++) {
+          ctx.fillRect(gx - 8, Math.round(g.pane.y) + i * 3 - 1, 16, 1);
+        }
+        ctx.restore();
+      }
     }
     ctx.restore();
 
@@ -2448,11 +2731,51 @@
     try { this.el.style.cursor = next; } catch (_) { /* ignore */ }
   };
 
+  Chart.prototype._hideCrosshair = function () {
+    const ch = this._crosshair;
+    if (!ch.inside) return;
+    ch.inside = false;
+    ch.candle = null;
+    ch.index = null;
+    ch.price = null;
+    ch.time = null;
+    this.requestDraw();
+    emit('chart:crosshair', {
+      x: ch.x, y: ch.y, index: null, time: null, price: null,
+      inside: false, candle: null
+    });
+  };
+
+  Chart.prototype._suppressNextClick = function () {
+    this._suppressClick = true;
+    const self = this;
+    if (this._suppressTimer) {
+      try { clearTimeout(this._suppressTimer); } catch (_) { /* ignore */ }
+    }
+    this._suppressTimer = setTimeout(function () {
+      self._suppressTimer = 0;
+      self._suppressClick = false;
+    }, 0);
+  };
+
+  /* ¿El puntero está sobre el divisor precio/oscilador (±5 px, SPEC §22.2)? */
+  Chart.prototype._nearPaneDivider = function (g, pos) {
+    if (!g || !g.pane || !(g.pane.h > 0) || !(g.plot.w > 0)) return false;
+    if (pos.x < g.plot.x || pos.x > g.plot.x + g.plot.w) return false;
+    return Math.abs(pos.y - g.pane.y) <= PANE_DIVIDER_HIT;
+  };
+
   Chart.prototype._syncCursor = function (pos) {
     if (!this.el) return;
+    if (this._paneDrag) { this._setCursor('row-resize'); return; }
     if (this._drag) { this._setCursor('grabbing'); return; }
     const g = this._geoOrZero();
-    this._setCursor(this._pointInChart(g, pos) ? 'crosshair' : 'default');
+    const near = this._nearPaneDivider(g, pos);
+    if (near !== this._paneHover) {
+      this._paneHover = near;
+      this.requestDraw();
+    }
+    this._setCursor(near ? 'row-resize' : (this._pointInChart(g, pos) ? 'crosshair' : 'default'));
   };
 
   Chart.prototype._handlePointerDown = function (e) {
@@ -2460,6 +2783,29 @@
     if (e.button !== 0 && e.button !== 1) return;
     const pos = this._eventPos(e);
     const g = this._syncGeometry();
+    /* SPEC §22.2: arrastrar el divisor del oscilador (±5 px) redimensiona el
+     * panel y NO inicia pan. Se comprueba antes que cualquier otro arrastre. */
+    if (this._nearPaneDivider(g, pos)) {
+      this._paneDrag = {
+        id: e.pointerId,
+        usableH: Math.max(1, g.timeAxis.y),
+        moved: false
+      };
+      this._hideCrosshair();
+      try {
+        if (this.container.setPointerCapture && e.pointerId !== undefined) {
+          this.container.setPointerCapture(e.pointerId);
+        }
+      } catch (_) { /* sin captura */ }
+      try { e.preventDefault(); } catch (_) { /* ignore */ }
+      this._suppressClick = false;
+      if (this._suppressTimer) {
+        try { clearTimeout(this._suppressTimer); } catch (_) { /* ignore */ }
+        this._suppressTimer = 0;
+      }
+      this._setCursor('row-resize');
+      return;
+    }
     if (!this._pointInChart(g, pos)) return;
     this._drag = {
       id: e.pointerId,
@@ -2487,6 +2833,16 @@
   Chart.prototype._handlePointerMove = function (e) {
     if (this._destroyed) return;
     const pos = this._eventPos(e);
+    if (this._paneDrag) {
+      const usableH = this._paneDrag.usableH > 0 ? this._paneDrag.usableH : 1;
+      const ratio = (usableH - pos.y) / usableH;
+      if (this._applyPaneRatio(ratio)) {
+        this._paneDrag.moved = true;
+        this._emitPaneRatio(false);
+      }
+      this._syncCursor(pos);
+      return;
+    }
     if (this._drag) {
       const dx = pos.x - this._drag.startX;
       const dy = pos.y - this._drag.startY;
@@ -2537,6 +2893,20 @@
   };
 
   Chart.prototype._handlePointerUp = function (e) {
+    if (this._paneDrag) {
+      const paneDrag = this._paneDrag;
+      this._paneDrag = null;
+      try {
+        if (this.container.releasePointerCapture && paneDrag.id !== undefined) {
+          this.container.releasePointerCapture(paneDrag.id);
+        }
+      } catch (_) { /* sin captura */ }
+      /* Valor final garantizado aunque la emisión throttled estuviera en curso */
+      this._emitPaneRatio(true);
+      if (paneDrag.moved) this._suppressNextClick();
+      this._syncCursor(this._eventPos(e));
+      return;
+    }
     if (!this._drag) return;
     const drag = this._drag;
     this._drag = null;
@@ -2545,21 +2915,23 @@
         this.container.releasePointerCapture(drag.id);
       }
     } catch (_) { /* sin captura */ }
-    if (drag.moved) {
-      this._suppressClick = true;
-      const self = this;
-      if (this._suppressTimer) {
-        try { clearTimeout(this._suppressTimer); } catch (_) { /* ignore */ }
-      }
-      this._suppressTimer = setTimeout(function () {
-        self._suppressTimer = 0;
-        self._suppressClick = false;
-      }, 0);
-    }
+    if (drag.moved) this._suppressNextClick();
     this._syncCursor(this._eventPos(e));
   };
 
   Chart.prototype._handlePointerCancel = function () {
+    if (this._paneDrag) {
+      const paneDrag = this._paneDrag;
+      this._paneDrag = null;
+      try {
+        if (this.container.releasePointerCapture && paneDrag.id !== undefined) {
+          this.container.releasePointerCapture(paneDrag.id);
+        }
+      } catch (_) { /* sin captura */ }
+      this._emitPaneRatio(true);
+      this._setCursor('crosshair');
+      return;
+    }
     if (!this._drag) return;
     this._drag = null;
     this._setCursor('crosshair');
@@ -2567,22 +2939,15 @@
 
   Chart.prototype._handlePointerLeave = function () {
     if (this._destroyed) return;
-    const ch = this._crosshair;
-    if (!ch.inside) return;
-    ch.inside = false;
-    ch.candle = null;
-    ch.index = null;
-    ch.price = null;
-    ch.time = null;
-    this.requestDraw();
-    emit('chart:crosshair', {
-      x: ch.x, y: ch.y, index: null, time: null, price: null,
-      inside: false, candle: null
-    });
+    if (this._paneHover) {
+      this._paneHover = false;
+      this.requestDraw();
+    }
+    this._hideCrosshair();
   };
 
   Chart.prototype._handleWheel = function (e) {
-    if (this._destroyed || !this._candles.length) return;
+    if (this._destroyed || !this._candles.length || this._paneDrag) return;
     try { e.preventDefault(); } catch (_) { /* ignore */ }
     const g = this._syncGeometry();
     const pos = this._eventPos(e);
@@ -2690,6 +3055,10 @@
     timeForX: timeForX,
     barsSpan: barsSpan,
     fitView: fitView,
+    fitAllView: fitAllView,
+    clampPaneRatio: clampPaneRatio,
+    shouldCompress: shouldCompress,
+    compressCandles: compressCandles,
     zoomView: zoomView,
     panView: panView,
     clampViewPosition: clampViewPosition,

@@ -36,6 +36,10 @@
  *   dibujo y `getNotes` combina comentarios sueltos + notas asociadas. Los
  *   dibujos con nota muestran un pin pequeño en su ancla (excepto `comment`,
  *   que ya pinta su chip) y, al seleccionarlos, un chip con autor + texto.
+ * - SPEC §25: `syncPositionRays` mantiene un rayo horizontal `source:'position'`
+ *   por cada posición abierta (etiqueta de entrada), creando/actualizando/
+ *   eliminando solo esos auto-rayos del símbolo activo y conservando su `note`.
+ *   Los rayos de entrada pintan un chip pequeño con su etiqueta en el origen.
  */
 (function (global) {
   'use strict';
@@ -92,6 +96,14 @@
 
   /* Notas asociadas a cualquier dibujo (SPEC §21.2). */
   const NOTE_RADIUS = 7;         // radio del pin pequeño de nota
+
+  /* Rayos de entrada de posiciones (SPEC §25). */
+  const POS_RAY_SPAN = 7 * 86400;   // 7 días hacia la derecha (s)
+  const POS_LABEL_MAX_W = 220;      // ancho máximo del chip de etiqueta (px)
+  const POS_LABEL_MAX_LINES = 2;    // líneas visibles de la etiqueta
+  const POS_LABEL_PAD = 5;          // relleno interno del chip
+  const POS_LABEL_LINE_H = 14;      // alto de línea de la etiqueta
+  const POS_LABEL_GAP = 8;          // separación origen ↔ chip
 
   const UI_FONT = '"Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
 
@@ -408,23 +420,30 @@
   }
 
   /**
-   * Caja del chip del comentario, a la derecha del pin (o a la izquierda si
-   * no cabe) y recortada al plot para no salirse del gráfico.
+   * Caja de un chip anclado a un punto, a la derecha (o a la izquierda si no
+   * cabe) y recortada al plot. Por defecto usa la métrica del chip de
+   * comentario; `options` permite reutilizarla para chips más pequeños
+   * (etiqueta de rayo de entrada, SPEC §25): {maxW, pad, lineH, headerH, gap}.
    */
-  function commentLayout(anchorX, anchorY, headerW, textW, lineCount, plot) {
-    const pads = COMMENT_PAD;
+  function commentLayout(anchorX, anchorY, headerW, textW, lineCount, plot, options) {
+    const opt = options || {};
+    const pads = isNum(opt.pad) ? opt.pad : COMMENT_PAD;
+    const lineH = isNum(opt.lineH) ? opt.lineH : COMMENT_LINE_H;
+    const headerH = isNum(opt.headerH) ? opt.headerH : COMMENT_HEADER_H;
+    const maxW = isNum(opt.maxW) && opt.maxW > 0 ? opt.maxW : COMMENT_MAX_W;
+    const gap = isNum(opt.gap) && opt.gap >= 0 ? opt.gap : COMMENT_GAP;
     const lines = isNum(lineCount) && lineCount > 0 ? Math.floor(lineCount) : 1;
-    const innerW = Math.min(COMMENT_MAX_W, Math.max(
+    const innerW = Math.min(maxW, Math.max(
       isNum(headerW) ? headerW : 0,
       isNum(textW) ? textW : 0
     ));
     let w = Math.ceil(innerW) + pads * 2;
-    let h = Math.ceil(pads * 2 + COMMENT_HEADER_H + lines * COMMENT_LINE_H);
-    let x = anchorX + COMMENT_GAP;
+    let h = Math.ceil(pads * 2 + headerH + lines * lineH);
+    let x = anchorX + gap;
     let y = anchorY - h / 2;
     if (plot && isNum(plot.x) && isNum(plot.y) && isNum(plot.w) && isNum(plot.h) && plot.w > 0 && plot.h > 0) {
       const right = plot.x + plot.w - 4;
-      if (x + w > right) x = anchorX - COMMENT_GAP - w;
+      if (x + w > right) x = anchorX - gap - w;
       if (x < plot.x + 4) x = plot.x + 4;
       if (x + w > right) w = Math.max(40, right - x);
       if (y < plot.y + 4) y = plot.y + 4;
@@ -433,7 +452,7 @@
     }
     return {
       x: x, y: y, w: Math.max(40, w), h: h,
-      pad: pads, lineH: COMMENT_LINE_H, headerH: COMMENT_HEADER_H
+      pad: pads, lineH: lineH, headerH: headerH
     };
   }
 
@@ -646,6 +665,15 @@
       out.text = txt;
       // Al importar/persistir sin autor no se atribuye al perfil activo.
       out.author = normalizeAuthor(raw.author) || AUTHOR_FALLBACK;
+    }
+    // Rayo de entrada gestionado por la cartera (SPEC §25).
+    if (type === 'ray' && raw.source === 'position') {
+      out.source = 'position';
+      const pid = raw.positionId === null || raw.positionId === undefined ? '' : String(raw.positionId).trim();
+      if (pid) out.positionId = pid.slice(0, 120);
+      if (typeof raw.label === 'string' && raw.label.trim()) {
+        out.label = raw.label.replace(/\r\n?/g, '\n').trim().slice(0, 300);
+      }
     }
     // Nota asociada (SPEC §21.2): se conserva en cualquier tipo de dibujo.
     const note = cleanNote(raw.note, out.created, out.updated);
@@ -1500,6 +1528,64 @@
     }
   }
 
+  /* ============================================================
+   * Etiqueta de los rayos de entrada de posiciones (SPEC §25)
+   * ============================================================ */
+  /** Chip pequeño con la etiqueta del rayo de entrada, junto a su origen. */
+  function paintPositionRayLabels(ctx, g) {
+    const tc = themeColors();
+    for (let i = 0; i < state.drawings.length; i++) {
+      const d = state.drawings[i];
+      if (!d || d.type !== 'ray' || d.source !== 'position' || !d.label) continue;
+      let pts = null;
+      try { pts = screenPts(d); } catch (_) { pts = null; }
+      if (!pts || !pts.length) continue;
+      const a = pts[0];
+      const color = legibleColor(d.color || DEF_STYLE.color);
+      try {
+        ctx.save();
+        ctx.font = '11px ' + UI_FONT;
+        const measure = function (s) { return ctx.measureText(s).width; };
+        const wrapped = wrapCommentLines(d.label, POS_LABEL_MAX_W, POS_LABEL_MAX_LINES, measure);
+        const lines = wrapped.lines.length ? wrapped.lines : [''];
+        let textW = 0;
+        lines.forEach(function (l) { textW = Math.max(textW, measure(l)); });
+        const box = commentLayout(a.x, a.y, 0, textW, lines.length, g.plot, {
+          maxW: POS_LABEL_MAX_W,
+          pad: POS_LABEL_PAD,
+          lineH: POS_LABEL_LINE_H,
+          headerH: 0,
+          gap: POS_LABEL_GAP
+        });
+        ctx.setLineDash([]);
+        ctx.fillStyle = tc.bg;
+        ctx.globalAlpha = 0.9;
+        ctx.fillRect(box.x, box.y, box.w, box.h);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.7;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(box.x + 0.5, box.y + 0.5, Math.max(1, box.w - 1), Math.max(1, box.h - 1));
+        ctx.globalAlpha = 1;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = tc.text;
+        for (let l = 0; l < lines.length; l++) {
+          ctx.fillText(lines[l], box.x + box.pad, box.y + box.pad + l * box.lineH);
+        }
+        // Marcador del origen del rayo.
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+      } catch (err) {
+        logErr(err);
+      } finally {
+        try { ctx.restore(); } catch (_) { /* ignore */ }
+      }
+    }
+  }
+
   function paintDrawing(ctx, d, g, isDraft) {
     if (!d || !Array.isArray(d.points) || !d.points.length) return;
     const pts = screenPts(d);
@@ -1752,6 +1838,7 @@
       if (vd && vd.type !== 'comment') {
         try { paintDrawing(ctx, vd, g, true); } catch (err) { logErr(err); }
       }
+      try { paintPositionRayLabels(ctx, g); } catch (err) { logErr(err); }
       try { paintComments(ctx, g, vd); } catch (err) { logErr(err); }
       try { paintNotes(ctx, g); } catch (err) { logErr(err); }
       ctx.restore();
@@ -2270,6 +2357,139 @@
     notifyChange();
     schedulePaint();
     return true;
+  }
+
+  /* ============================================================
+   * Rayos de entrada de posiciones (SPEC §25)
+   * ============================================================ */
+
+  /**
+   * Sincroniza los rayos horizontales de entrada con las posiciones abiertas
+   * del símbolo activo. `entries` = [{positionId, symbolId, t, price, qty,
+   * label, color}].
+   *
+   * - Mantiene un rayo `source:'position'` por `positionId` (type ray, dashed,
+   *   width 1, desde `t` hacia la derecha `POS_RAY_SPAN` segundos, pendiente 0).
+   * - Crea los que faltan, actualiza t/price/label/color si cambiaron y elimina
+   *   los auto-rayos del símbolo activo cuyo `positionId` ya no está.
+   * - Conserva `note` y el resto de propiedades; no toca otros dibujos.
+   * - Persiste y emite `drawings:changed` solo si `created+updated+removed > 0`.
+   * - Devuelve {created, updated, removed}.
+   */
+  function syncPositionRays(entries) {
+    const result = { created: 0, updated: 0, removed: 0 };
+    if (!Array.isArray(entries) || !state.symbolId) return result;
+    const active = String(state.symbolId);
+
+    // 1) Entradas válidas del símbolo activo (última por positionId gana).
+    const wanted = [];
+    const wantedIndex = Object.create(null);
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (!e || typeof e !== 'object') continue;
+      if (e.symbolId !== null && e.symbolId !== undefined && String(e.symbolId) !== '' &&
+        String(e.symbolId) !== active) continue;
+      if (e.positionId === null || e.positionId === undefined || String(e.positionId).trim() === '') continue;
+      if (!isNum(e.t) || !isNum(e.price)) continue;
+      const pid = String(e.positionId).trim();
+      const item = {
+        positionId: pid,
+        t: roundTime(e.t),
+        price: roundPrice(e.price),
+        label: typeof e.label === 'string' ? e.label.replace(/\r\n?/g, '\n').trim().slice(0, 300) : '',
+        color: typeof e.color === 'string' && e.color.trim() ? cleanColor(e.color) : ''
+      };
+      if (Object.prototype.hasOwnProperty.call(wantedIndex, pid)) {
+        wanted[wantedIndex[pid]] = item;
+      } else {
+        wantedIndex[pid] = wanted.length;
+        wanted.push(item);
+      }
+    }
+
+    // 2) Auto-rayos actuales agrupados por positionId.
+    const autoByPosition = Object.create(null);
+    for (let i = 0; i < state.drawings.length; i++) {
+      const d = state.drawings[i];
+      if (!d || d.source !== 'position') continue;
+      const pid = d.positionId === null || d.positionId === undefined ? '' : String(d.positionId).trim();
+      (autoByPosition[pid] = autoByPosition[pid] || []).push(d);
+    }
+
+    const now = Date.now();
+    const keepId = Object.create(null);
+    for (let i = 0; i < wanted.length; i++) {
+      const e = wanted[i];
+      const bucket = autoByPosition[e.positionId];
+      const d = bucket && bucket.length ? bucket.shift() : null;
+      if (!d) {
+        const created = {
+          id: U.uid('drw'),
+          type: 'ray',
+          points: [
+            { t: e.t, price: e.price },
+            { t: e.t + POS_RAY_SPAN, price: e.price }
+          ],
+          color: e.color || state.style.color,
+          width: 1,
+          style: 'dashed',
+          source: 'position',
+          positionId: e.positionId,
+          created: now,
+          updated: now
+        };
+        if (e.label) created.label = e.label;
+        state.drawings.push(created);
+        keepId[created.id] = true;
+        result.created++;
+        continue;
+      }
+      keepId[d.id] = true;
+
+      // Coordenadas: rayo horizontal de 7 días desde el origen.
+      let changed = false;
+      const t2 = e.t + POS_RAY_SPAN;
+      if (!Array.isArray(d.points) || d.points.length < 2 ||
+        d.points[0].t !== e.t || d.points[0].price !== e.price ||
+        d.points[1].t !== t2 || d.points[1].price !== e.price) {
+        d.points = [
+          { t: e.t, price: e.price },
+          { t: t2, price: e.price }
+        ];
+        changed = true;
+      }
+      if (e.label) {
+        if (d.label !== e.label) { d.label = e.label; changed = true; }
+      } else if (d.label) {
+        delete d.label;
+        changed = true;
+      }
+      if (e.color && d.color !== e.color) { d.color = e.color; changed = true; }
+      if (changed) {
+        d.updated = now;
+        result.updated++;
+      }
+    }
+
+    // 3) Eliminar auto-rayos huérfanos o duplicados del símbolo activo.
+    for (let i = state.drawings.length - 1; i >= 0; i--) {
+      const d = state.drawings[i];
+      if (!d || d.source !== 'position' || keepId[d.id]) continue;
+      if (state.selectedId === d.id) {
+        state.selectedId = null;
+        notifySelection();
+      }
+      invalidateWrapCache(d.id);
+      state.drawings.splice(i, 1);
+      result.removed++;
+    }
+
+    if (result.created || result.updated || result.removed) {
+      persistSoon();
+      notifyChange();
+      schedulePaint();
+    }
+    return result;
   }
 
   /**
@@ -3001,6 +3221,9 @@
     setNote: setNote,
     getNotes: getNotes,
 
+    /* Rayos de entrada de posiciones (SPEC §25) */
+    syncPositionRays: syncPositionRays,
+
     setSymbol: setSymbol,
     refresh: refresh,
     save: save,
@@ -3045,6 +3268,9 @@
       COMMENT_MAX_SHIFT: COMMENT_MAX_SHIFT,
       AUTHOR_FALLBACK: AUTHOR_FALLBACK,
       NOTE_RADIUS: NOTE_RADIUS,
+      POS_RAY_SPAN: POS_RAY_SPAN,
+      POS_LABEL_MAX_W: POS_LABEL_MAX_W,
+      POS_LABEL_MAX_LINES: POS_LABEL_MAX_LINES,
       cleanCommentText: cleanCommentText,
       cleanNoteText: cleanNoteText,
       cleanNote: cleanNote,
