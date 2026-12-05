@@ -660,11 +660,59 @@
   /* ============================================================
    * Rayos de entrada de posiciones en el gráfico
    * ============================================================ */
+  function shortTouchDate(tSec) {
+    try {
+      const d = new Date(tSec * 1000);
+      if (!isFinite(d.getTime())) return '';
+      return d.toLocaleDateString('es', { day: '2-digit', month: 'short' }).replace(/\.$/, '');
+    } catch (_) {
+      try { return U.fmt.date(tSec); } catch (e) { return ''; }
+    }
+  }
+
+  /**
+   * Añade a cada línea de entrada el último toque del precio de compra:
+   * la vela más reciente (desde la compra) cuyo rango [low, high] lo contiene.
+   * Puro y tolerante con velas en segundos o milisegundos.
+   */
+  function computeLastTouches(lines, candles) {
+    const list = Array.isArray(lines) ? lines : [];
+    const bars = Array.isArray(candles) ? candles : [];
+    if (!list.length || !bars.length) return list;
+    return list.map(function (line) {
+      if (!line || !isFinite(Number(line.price)) || !isFinite(Number(line.t))) return line;
+      const price = Number(line.price);
+      let startS = Number(line.t);
+      if (startS > 1e12) startS = startS / 1000;
+      let lastT = null;
+      for (let i = bars.length - 1; i >= 0; i--) {
+        const c = bars[i];
+        if (!c || !isFinite(Number(c.t)) || !isFinite(Number(c.h)) || !isFinite(Number(c.l))) continue;
+        let ct = Number(c.t);
+        if (ct > 1e12) ct = ct / 1000;
+        if (ct < startS) break;
+        if (price >= Number(c.l) - 1e-9 && price <= Number(c.h) + 1e-9) {
+          lastT = ct;
+          break;
+        }
+      }
+      if (lastT == null) return line;
+      return Object.assign({}, line, {
+        lastTouchT: lastT,
+        lastTouchLabel: shortTouchDate(lastT)
+      });
+    });
+  }
+
   function syncPositionRays() {
     if (!IV.Drawings || typeof IV.Drawings.syncPositionRays !== 'function') return;
     if (!IV.Portfolio || typeof IV.Portfolio.entryLines !== 'function') return;
     let lines = [];
     try { lines = IV.Portfolio.entryLines(state.symbolId) || []; } catch (_) { lines = []; }
+    try {
+      const candles = chart && typeof chart.candles === 'function' ? chart.candles() : [];
+      lines = computeLastTouches(lines, candles);
+    } catch (e) { U.log('computeLastTouches', e); }
     try { IV.Drawings.syncPositionRays(lines); } catch (e) { U.log('syncPositionRays', e); }
   }
 
@@ -2463,7 +2511,10 @@
     /* Dibujos: coordenadas exactas y notas (arnés/capturas) */
     openCoordinatesEditor: openCoordinatesEditor,
     openDrawingNoteEditor: openDrawingNoteEditor,
-    renderStylebar: renderStylebar
+    renderStylebar: renderStylebar,
+    /* Último toque del precio de compra (SPEC §28) */
+    computeLastTouches: computeLastTouches,
+    syncPositionRays: syncPositionRays
   };
 
   // Arranque automático

@@ -105,6 +105,15 @@
   const POS_LABEL_LINE_H = 14;      // alto de línea de la etiqueta
   const POS_LABEL_GAP = 8;          // separación origen ↔ chip
 
+  /* Marca del último toque del precio de compra (SPEC §28). */
+  const LAST_TOUCH_RADIUS = 4;            // radio del punto
+  const LAST_TOUCH_FONT_PX = 10;          // tamaño de la etiqueta
+  const LAST_TOUCH_LABEL_H = 14;          // alto de la etiqueta
+  const LAST_TOUCH_LABEL_PAD = 4;         // relleno interno de la etiqueta
+  const LAST_TOUCH_LABEL_GAP = 8;         // separación punto ↔ etiqueta
+  const LAST_TOUCH_PREFIX = 'Últ. toque'; // texto fijo de la etiqueta
+  const LAST_TOUCH_LABEL_MAX = 40;        // longitud máxima de lastTouchLabel
+
   const UI_FONT = '"Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
 
   function svg(body) {
@@ -456,6 +465,49 @@
     };
   }
 
+  /** ¿Se solapan dos cajas {x,y,w,h}? */
+  function boxesOverlap(a, b) {
+    return !!a && !!b &&
+      a.x < b.x + b.w && a.x + a.w > b.x &&
+      a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  /**
+   * Layout puro de la marca del último toque (SPEC §28): punto en (touchX,
+   * touchY), línea sólida hasta el borde derecho del plot y etiqueta encima
+   * del punto (debajo si no cabe; clamp al plot y sin tapar `originBox`, el
+   * chip de compra). Devuelve {x, y, lineEndX, labelBox}.
+   */
+  function lastTouchLayout(touchX, touchY, labelW, plot, originBox) {
+    const pad = LAST_TOUCH_LABEL_PAD;
+    const w = Math.max(24, (isNum(labelW) ? labelW : 0) + pad * 2);
+    const h = LAST_TOUCH_LABEL_H;
+    const x = isNum(touchX) ? touchX : 0;
+    const y = isNum(touchY) ? touchY : 0;
+    let bx = x - w / 2;
+    let by = y - LAST_TOUCH_LABEL_GAP - h;
+    let lineEndX = null;
+    if (plot && isNum(plot.x) && isNum(plot.y) && isNum(plot.w) && isNum(plot.h) && plot.w > 0 && plot.h > 0) {
+      const left = plot.x + 3;
+      const right = plot.x + plot.w - 3;
+      const top = plot.y + 3;
+      const bottom = plot.y + plot.h - 3;
+      lineEndX = plot.x + plot.w;
+      if (bx < left) bx = left;
+      if (bx + w > right) bx = Math.max(left, right - w);
+      // Si la etiqueta pisa el chip de compra, se coloca encima o debajo de él.
+      if (originBox && boxesOverlap({ x: bx, y: by, w: w, h: h }, originBox)) {
+        const above = originBox.y - 3 - h;
+        by = above >= top ? above : (originBox.y + originBox.h + 3);
+      }
+      // Sin sitio arriba -> debajo del punto; luego clamp dentro del plot.
+      if (by < top) by = y + LAST_TOUCH_LABEL_GAP;
+      if (by + h > bottom) by = bottom - h;
+      if (by < top) by = top;
+    }
+    return { x: x, y: y, lineEndX: lineEndX, labelBox: { x: bx, y: by, w: w, h: h } };
+  }
+
   /**
    * Anti-solape de chips de comentarios (puro, testeable en node).
    *
@@ -629,6 +681,17 @@
     };
   }
 
+  /** Etiqueta corta del último toque (SPEC §28): una línea de texto limpia. */
+  function cleanLastTouchLabel(text) {
+    if (typeof text !== 'string') return '';
+    return text.replace(/\s+/g, ' ').trim().slice(0, LAST_TOUCH_LABEL_MAX);
+  }
+
+  /** `lastTouchT` normalizado (s) o null si no es un tiempo válido > 0. */
+  function cleanLastTouchT(value) {
+    return isNum(value) && value > 0 ? roundTime(value) : null;
+  }
+
   function cleanDrawing(raw, opts) {
     opts = opts || {};
     if (!raw || typeof raw !== 'object') return null;
@@ -666,13 +729,20 @@
       // Al importar/persistir sin autor no se atribuye al perfil activo.
       out.author = normalizeAuthor(raw.author) || AUTHOR_FALLBACK;
     }
-    // Rayo de entrada gestionado por la cartera (SPEC §25).
+    // Rayo de entrada gestionado por la cartera (SPEC §25/§28).
     if (type === 'ray' && raw.source === 'position') {
       out.source = 'position';
       const pid = raw.positionId === null || raw.positionId === undefined ? '' : String(raw.positionId).trim();
       if (pid) out.positionId = pid.slice(0, 120);
       if (typeof raw.label === 'string' && raw.label.trim()) {
         out.label = raw.label.replace(/\r\n?/g, '\n').trim().slice(0, 300);
+      }
+      // Marca del último toque (dato derivado, opcional).
+      const touchT = cleanLastTouchT(raw.lastTouchT);
+      if (touchT !== null) {
+        out.lastTouchT = touchT;
+        const touchLabel = cleanLastTouchLabel(raw.lastTouchLabel);
+        if (touchLabel) out.lastTouchLabel = touchLabel;
       }
     }
     // Nota asociada (SPEC §21.2): se conserva en cualquier tipo de dibujo.
@@ -1529,59 +1599,159 @@
   }
 
   /* ============================================================
-   * Etiqueta de los rayos de entrada de posiciones (SPEC §25)
+   * Marcas de los rayos de entrada de posiciones (SPEC §25/§28)
    * ============================================================ */
-  /** Chip pequeño con la etiqueta del rayo de entrada, junto a su origen. */
-  function paintPositionRayLabels(ctx, g) {
+  /** Caja y líneas del chip de compra (etiqueta del rayo) junto al origen. */
+  function positionOriginChipBox(ctx, g, d, a) {
+    ctx.save();
+    try {
+      ctx.font = '11px ' + UI_FONT;
+      const measure = function (s) { return ctx.measureText(s).width; };
+      const wrapped = wrapCommentLines(d.label, POS_LABEL_MAX_W, POS_LABEL_MAX_LINES, measure);
+      const lines = wrapped.lines.length ? wrapped.lines : [''];
+      let textW = 0;
+      lines.forEach(function (l) { textW = Math.max(textW, measure(l)); });
+      const box = commentLayout(a.x, a.y, 0, textW, lines.length, g.plot, {
+        maxW: POS_LABEL_MAX_W,
+        pad: POS_LABEL_PAD,
+        lineH: POS_LABEL_LINE_H,
+        headerH: 0,
+        gap: POS_LABEL_GAP
+      });
+      return { box: box, lines: lines };
+    } finally {
+      try { ctx.restore(); } catch (_) { /* ignore */ }
+    }
+  }
+
+  /** Pinta el chip de compra y el punto de origen de un rayo de entrada. */
+  function paintPositionOriginChip(ctx, g, chip, a, color) {
     const tc = themeColors();
+    const box = chip.box;
+    const lines = chip.lines;
+    ctx.save();
+    try {
+      ctx.setLineDash([]);
+      ctx.fillStyle = tc.bg;
+      ctx.globalAlpha = 0.9;
+      ctx.fillRect(box.x, box.y, box.w, box.h);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.7;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(box.x + 0.5, box.y + 0.5, Math.max(1, box.w - 1), Math.max(1, box.h - 1));
+      ctx.globalAlpha = 1;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.font = '11px ' + UI_FONT;
+      ctx.fillStyle = tc.text;
+      for (let l = 0; l < lines.length; l++) {
+        ctx.fillText(lines[l], box.x + box.pad, box.y + box.pad + l * box.lineH);
+      }
+      // Marcador del origen del rayo.
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    } finally {
+      try { ctx.restore(); } catch (_) { /* ignore */ }
+    }
+    return box;
+  }
+
+  /**
+   * Marca del último toque (SPEC §28): punto + línea sólida hasta el borde
+   * derecho + etiqueta «Últ. toque · fecha», solo si está dentro de la vista.
+   */
+  function paintPositionLastTouch(ctx, g, d, color, originBox) {
+    if (!isNum(d.lastTouchT) || d.lastTouchT <= 0) return;
+    const t = d.lastTouchT;
+    // "Dentro de la vista" se decide por la x proyectada (la geometría del
+    // chart expone `visible` en índices de vela, no en tiempo).
+    const x = chartX(t);
+    if (x === null) return;
+    const y = chartY(d.points[0].price);
+    if (y === null) return;
+    const plot = g.plot;
+    if (x < plot.x - 0.5 || x > plot.x + plot.w + 0.5) return;
+
+    const tc = themeColors();
+    const label = LAST_TOUCH_PREFIX + (d.lastTouchLabel ? ' · ' + d.lastTouchLabel : '');
+    let textW = 0;
+    try {
+      ctx.save();
+      ctx.font = LAST_TOUCH_FONT_PX + 'px ' + UI_FONT;
+      textW = ctx.measureText(label).width;
+    } finally {
+      try { ctx.restore(); } catch (_) { /* ignore */ }
+    }
+    const lay = lastTouchLayout(x, y, textW, plot, originBox);
+    const box = lay.labelBox;
+
+    ctx.save();
+    try {
+      ctx.setLineDash([]);
+      // Línea sólida del toque al borde derecho (más marcada que el rayo base).
+      const endX = lay.lineEndX === null ? plot.x + plot.w : lay.lineEndX;
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.9;
+      ctx.lineWidth = Math.max(1.2, isNum(d.width) ? d.width : 1);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(endX, y);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      // Punto relleno con borde del tema.
+      ctx.beginPath();
+      ctx.arc(x, y, LAST_TOUCH_RADIUS, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = tc.bg;
+      ctx.stroke();
+      // Etiqueta compacta «Últ. toque · fecha».
+      ctx.fillStyle = tc.bg;
+      ctx.globalAlpha = 0.9;
+      ctx.fillRect(box.x, box.y, box.w, box.h);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.7;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(box.x + 0.5, box.y + 0.5, Math.max(1, box.w - 1), Math.max(1, box.h - 1));
+      ctx.globalAlpha = 1;
+      ctx.font = LAST_TOUCH_FONT_PX + 'px ' + UI_FONT;
+      ctx.fillStyle = tc.text;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, box.x + LAST_TOUCH_LABEL_PAD, box.y + box.h / 2 + 0.5);
+    } finally {
+      try { ctx.restore(); } catch (_) { /* ignore */ }
+    }
+  }
+
+  /** Chips de compra y marcas de último toque de los rayos de entrada. */
+  function paintPositionRayLabels(ctx, g) {
     for (let i = 0; i < state.drawings.length; i++) {
       const d = state.drawings[i];
-      if (!d || d.type !== 'ray' || d.source !== 'position' || !d.label) continue;
+      if (!d || d.type !== 'ray' || d.source !== 'position') continue;
+      const hasLabel = !!(d.label && String(d.label).trim());
+      const hasTouch = isNum(d.lastTouchT) && d.lastTouchT > 0;
+      if (!hasLabel && !hasTouch) continue;
       let pts = null;
       try { pts = screenPts(d); } catch (_) { pts = null; }
       if (!pts || !pts.length) continue;
       const a = pts[0];
       const color = legibleColor(d.color || DEF_STYLE.color);
-      try {
-        ctx.save();
-        ctx.font = '11px ' + UI_FONT;
-        const measure = function (s) { return ctx.measureText(s).width; };
-        const wrapped = wrapCommentLines(d.label, POS_LABEL_MAX_W, POS_LABEL_MAX_LINES, measure);
-        const lines = wrapped.lines.length ? wrapped.lines : [''];
-        let textW = 0;
-        lines.forEach(function (l) { textW = Math.max(textW, measure(l)); });
-        const box = commentLayout(a.x, a.y, 0, textW, lines.length, g.plot, {
-          maxW: POS_LABEL_MAX_W,
-          pad: POS_LABEL_PAD,
-          lineH: POS_LABEL_LINE_H,
-          headerH: 0,
-          gap: POS_LABEL_GAP
-        });
-        ctx.setLineDash([]);
-        ctx.fillStyle = tc.bg;
-        ctx.globalAlpha = 0.9;
-        ctx.fillRect(box.x, box.y, box.w, box.h);
-        ctx.globalAlpha = 1;
-        ctx.strokeStyle = color;
-        ctx.globalAlpha = 0.7;
-        ctx.lineWidth = 1;
-        ctx.strokeRect(box.x + 0.5, box.y + 0.5, Math.max(1, box.w - 1), Math.max(1, box.h - 1));
-        ctx.globalAlpha = 1;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = tc.text;
-        for (let l = 0; l < lines.length; l++) {
-          ctx.fillText(lines[l], box.x + box.pad, box.y + box.pad + l * box.lineH);
-        }
-        // Marcador del origen del rayo.
-        ctx.beginPath();
-        ctx.arc(a.x, a.y, 2.5, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
-      } catch (err) {
-        logErr(err);
-      } finally {
-        try { ctx.restore(); } catch (_) { /* ignore */ }
+      let chip = null;
+      if (hasLabel) {
+        try { chip = positionOriginChipBox(ctx, g, d, a); } catch (err) { logErr(err); }
+      }
+      // La marca del toque se pinta antes para que el chip de compra quede encima.
+      if (hasTouch) {
+        try { paintPositionLastTouch(ctx, g, d, color, chip ? chip.box : null); } catch (err) { logErr(err); }
+      }
+      if (chip) {
+        try { paintPositionOriginChip(ctx, g, chip, a, color); } catch (err) { logErr(err); }
       }
     }
   }
@@ -2397,7 +2567,9 @@
         t: roundTime(e.t),
         price: roundPrice(e.price),
         label: typeof e.label === 'string' ? e.label.replace(/\r\n?/g, '\n').trim().slice(0, 300) : '',
-        color: typeof e.color === 'string' && e.color.trim() ? cleanColor(e.color) : ''
+        color: typeof e.color === 'string' && e.color.trim() ? cleanColor(e.color) : '',
+        lastTouchT: cleanLastTouchT(e.lastTouchT),
+        lastTouchLabel: cleanLastTouchLabel(e.lastTouchLabel)
       };
       if (Object.prototype.hasOwnProperty.call(wantedIndex, pid)) {
         wanted[wantedIndex[pid]] = item;
@@ -2439,6 +2611,11 @@
           updated: now
         };
         if (e.label) created.label = e.label;
+        // Marca del último toque (SPEC §28).
+        if (e.lastTouchT !== null) {
+          created.lastTouchT = e.lastTouchT;
+          if (e.lastTouchLabel) created.lastTouchLabel = e.lastTouchLabel;
+        }
         state.drawings.push(created);
         keepId[created.id] = true;
         result.created++;
@@ -2465,6 +2642,20 @@
         changed = true;
       }
       if (e.color && d.color !== e.color) { d.color = e.color; changed = true; }
+      // Marca del último toque (SPEC §28): se actualiza o se elimina si deja
+      // de venir (también si el valor recibido no es válido).
+      if (e.lastTouchT !== null) {
+        if (d.lastTouchT !== e.lastTouchT) { d.lastTouchT = e.lastTouchT; changed = true; }
+        if (e.lastTouchLabel) {
+          if (d.lastTouchLabel !== e.lastTouchLabel) { d.lastTouchLabel = e.lastTouchLabel; changed = true; }
+        } else if (d.lastTouchLabel !== undefined) {
+          delete d.lastTouchLabel;
+          changed = true;
+        }
+      } else {
+        if (d.lastTouchT !== undefined) { delete d.lastTouchT; changed = true; }
+        if (d.lastTouchLabel !== undefined) { delete d.lastTouchLabel; changed = true; }
+      }
       if (changed) {
         d.updated = now;
         result.updated++;
@@ -3271,6 +3462,14 @@
       POS_RAY_SPAN: POS_RAY_SPAN,
       POS_LABEL_MAX_W: POS_LABEL_MAX_W,
       POS_LABEL_MAX_LINES: POS_LABEL_MAX_LINES,
+      LAST_TOUCH_RADIUS: LAST_TOUCH_RADIUS,
+      LAST_TOUCH_LABEL_H: LAST_TOUCH_LABEL_H,
+      LAST_TOUCH_LABEL_MAX: LAST_TOUCH_LABEL_MAX,
+      LAST_TOUCH_PREFIX: LAST_TOUCH_PREFIX,
+      boxesOverlap: boxesOverlap,
+      lastTouchLayout: lastTouchLayout,
+      cleanLastTouchT: cleanLastTouchT,
+      cleanLastTouchLabel: cleanLastTouchLabel,
       cleanCommentText: cleanCommentText,
       cleanNoteText: cleanNoteText,
       cleanNote: cleanNote,
