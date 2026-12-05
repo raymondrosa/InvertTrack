@@ -122,6 +122,31 @@ $seed = @'
         { id: 'imp1', type: 'comment', points: [{ t: tI - 3600 * 6, price: 54900 }], text: 'Nota de ejemplo que viaja dentro del archivo .json.', author: 'Raymond', color: '#2962ff', width: 2, style: 'solid', created: nowI - 3600000 * 6, updated: nowI - 3600000 * 6 },
         { id: 'imp2', type: 'trendline', points: [{ t: tI - 3600 * 20, price: 56500 }, { t: tI - 3600 * 4, price: 54500 }], color: '#26a69a', width: 2, style: 'solid', created: nowI - 86400000, updated: nowI - 86400000 }
       ]);
+    } else if (sc === 'range-5a') {
+      st.settings.viewMode = 'desktop';
+      st.range = '5A';
+      st.interval = '1d';
+      U.storage.set(KEY, st);
+    } else if (sc === 'entry-ray') {
+      st.settings.viewMode = 'desktop';
+      st.tab = 'portfolio';
+      U.storage.set(KEY, st);
+      U.storage.set('portfolio.v1', {
+        cash: 1200,
+        currency: 'USD',
+        positions: [
+          { id: 'pos_btc_entry', symbolId: 'BTCUSDT', qty: 0.42, avgPrice: 52800, openedAt: Date.now() - 86400000 * 24, note: 'Entrada por ruptura', showEntryRay: true },
+          { id: 'pos_eth_entry', symbolId: 'ETHUSDT', qty: 2.1, avgPrice: 3300, openedAt: Date.now() - 86400000 * 12, note: '', showEntryRay: false }
+        ]
+      });
+    } else if (sc === 'resized') {
+      st.settings.viewMode = 'desktop';
+      st.layout = { left: 340, right: 480, paneRatio: 0.38 };
+      U.storage.set(KEY, st);
+    } else if (sc === 'stock-providers') {
+      st.tab = 'settings';
+      st.settings.viewMode = 'desktop';
+      U.storage.set(KEY, st);
     }
   } catch (e) { /* silencio: las capturas no deben romperse */ }
 })();
@@ -275,6 +300,27 @@ $scenario = @'
           }
         } catch (e) { /* ignore */ }
         await sleep(400);
+      } else if (sc === 'range-5a' || sc === 'resized') {
+        await sleep(1600);
+        forcePaint();
+      } else if (sc === 'entry-ray') {
+        IV.App.openTab('portfolio');
+        await waitFor(function () {
+          return document.querySelectorAll('#tab-portfolio .pf-row').length >= 1;
+        }, 12000);
+        await sleep(1200);
+      } else if (sc === 'stock-providers') {
+        IV.App.openTab('settings');
+        await waitFor(function () { return document.querySelector('#tab-settings'); }, 5000);
+        await sleep(400);
+        var titles2 = Array.prototype.slice.call(document.querySelectorAll('#tab-settings .section-title'));
+        for (var tj = 0; tj < titles2.length; tj++) {
+          if ((titles2[tj].textContent || '').indexOf('Datos de mercado') >= 0) {
+            titles2[tj].scrollIntoView({ block: 'start' });
+            break;
+          }
+        }
+        await sleep(700);
       } else if (sc === 'profiles') {
         IV.App.openProfiles();
         await sleep(700);
@@ -369,7 +415,11 @@ $all = @(
   @{ name = 'collapsed'; hash = 'collapsed'; w = 1600; h = 900; budget = 16000 },
   @{ name = 'ai-settings'; hash = 'ai-settings'; w = 1600; h = 900; budget = 18000 },
   @{ name = 'ray-note';  hash = 'ray-note';  w = 1600; h = 900; budget = 22000 },
-  @{ name = 'coords';    hash = 'coords';    w = 1600; h = 900; budget = 22000 }
+  @{ name = 'coords';    hash = 'coords';    w = 1600; h = 900; budget = 22000 },
+  @{ name = 'range-5a';  hash = 'range-5a';  w = 1600; h = 900; budget = 30000 },
+  @{ name = 'entry-ray'; hash = 'entry-ray'; w = 1600; h = 900; budget = 24000 },
+  @{ name = 'resized';   hash = 'resized';   w = 1600; h = 900; budget = 20000 },
+  @{ name = 'stock-providers'; hash = 'stock-providers'; w = 1600; h = 900; budget = 18000 }
 )
 
 if ($Only) {

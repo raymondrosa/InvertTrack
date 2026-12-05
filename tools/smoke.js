@@ -1479,6 +1479,220 @@ async function runTests() {
     return 'rayo e hline de prueba eliminados';
   });
 
+  /* ============================================================
+   * 5.16 Rangos, fitAll, pane ratio, rayos de posición y proveedores
+   *      (SPEC §22–§25)
+   * ============================================================ */
+  await test('market: candles 1d con limit 1200 (demo) devuelve > 400 velas coherentes', async function () {
+    const Market = IV('Market');
+    assert(Market && typeof Market.candles === 'function', 'IV.Market.candles no existe');
+    const res = await withTimeout(
+      Market.candles('BTCUSDT', '1d', { limit: 1200, force: true }),
+      12000, 'Market.candles(1d, limit 1200) timeout'
+    );
+    assert(res && typeof res === 'object', 'candles(1d) no devuelve objeto');
+    assertArray(res.candles, 'res.candles');
+    assert(res.candles.length > 400, 'solo ' + res.candles.length + ' velas diarias (se esperaban > 400)');
+    assert(res.demo === true, 'se esperaba demo:true offline (demo=' + String(res.demo) + ')');
+    let prevT = null;
+    for (let i = 0; i < res.candles.length; i++) {
+      const c = res.candles[i];
+      ['t', 'o', 'h', 'l', 'c', 'v'].forEach(function (k) { assertFinite(c[k], 'vela[' + i + '].' + k); });
+      assert(c.h >= Math.max(c.o, c.c) - 1e-6, 'vela[' + i + '] high < max(o,c)');
+      assert(c.l <= Math.min(c.o, c.c) + 1e-6, 'vela[' + i + '] low > min(o,c)');
+      if (prevT !== null) assert(c.t > prevT, 'velas diarias no ascendentes en índice ' + i);
+      prevT = c.t;
+    }
+    const big = await withTimeout(
+      Market.candles('BTCUSDT', '1d', { limit: 12000, force: true }),
+      15000, 'Market.candles(1d, limit 12000) timeout'
+    );
+    assertArray(big.candles, 'candles(limit 12000)');
+    assert(big.candles.length >= res.candles.length,
+      'limit 12000 devolvió menos velas que limit 1200 (' + big.candles.length + ' < ' + res.candles.length + ')');
+    assert(big.candles.length <= 12000, 'limit 12000 devolvió más de 12000 velas (' + big.candles.length + ')');
+    assert(big.candles.length > 1200,
+      'limit 12000 no amplió el histórico demo de 1d (' + big.candles.length + ' velas; SPEC §22.1: 1d ≈ 6000)');
+    return res.candles.length + ' velas 1d (limit 1200) · ' + big.candles.length + ' velas (limit 12000)';
+  });
+
+  await test('chart: fitAll() muestra todas las velas cargadas (from=0, to≈n)', function () {
+    assert(typeof chart.fitAll === 'function', 'chart.fitAll no existe (SPEC §22.2)');
+    const candles = win.IV.App.getContext().getCandles();
+    assertArray(candles, 'ctx.getCandles()');
+    const n = candles.length;
+    assert(n > 100, 'pocas velas para fitAll: ' + n);
+    let threw = null;
+    try { chart.fitAll(); } catch (e) { threw = e; }
+    assert(!threw, 'fitAll() lanzó: ' + (threw && threw.message));
+    const vis = chart.getVisible();
+    assert(vis && typeof vis === 'object', 'getVisible() inválido tras fitAll');
+    assertFinite(vis.from, 'getVisible().from tras fitAll');
+    assertFinite(vis.to, 'getVisible().to tras fitAll');
+    assert(Math.abs(vis.from) < 0.001, 'getVisible().from != 0 tras fitAll (' + describe(vis.from) + ')');
+    assert(vis.to >= n - 2, 'getVisible().to (' + describe(vis.to) + ') < n-2 (' + (n - 2) + ')');
+    assert(vis.to <= n + 0.5, 'getVisible().to (' + vis.to + ') > n (' + n + ')');
+    const g = chart.geometry();
+    assertFinite(g.barSpacing, 'geometry().barSpacing tras fitAll');
+    if (typeof chart.fitContent === 'function') chart.fitContent();
+    return 'n=' + n + ' · visible ' + round(vis.from) + '…' + round(vis.to);
+  });
+
+  await test('chart: setPaneRatio(0.35) no lanza y geometry().pane existe', function () {
+    assert(typeof chart.setPaneRatio === 'function', 'chart.setPaneRatio no existe (SPEC §22.2)');
+    chart.setPane({ type: 'rsi', period: 14 });
+    let threw = null;
+    try { chart.setPaneRatio(0.35); } catch (e) { threw = e; }
+    assert(!threw, 'setPaneRatio(0.35) lanzó: ' + (threw && threw.message));
+    const g = chart.geometry();
+    assert(g && g.pane && typeof g.pane === 'object', 'geometry().pane ausente tras setPaneRatio');
+    ['x', 'y', 'w', 'h'].forEach(function (k) { assertFinite(g.pane[k], 'geometry().pane.' + k); });
+    assert(g.pane.w > 0 && g.pane.h > 0, 'pane sin área (' + g.pane.w + '×' + g.pane.h + ')');
+    const ratio = g.pane.h / (g.plot.h + g.pane.h);
+    assert(ratio > 0.10 && ratio < 0.52, 'proporción efectiva del pane fuera de rango: ' + round(ratio));
+    chart.setPaneRatio(0.26);
+    return 'pane ' + g.pane.w + '×' + g.pane.h + ' · ratio≈' + round(ratio);
+  });
+
+  await test('drawings: syncPositionRays crea/actualiza/elimina rayos source position', function () {
+    const D = IV('Drawings');
+    assert(typeof D.syncPositionRays === 'function', 'IV.Drawings.syncPositionRays no existe (SPEC §25)');
+    const candles = win.IV.App.getContext().getCandles();
+    assertArray(candles, 'ctx.getCandles()');
+    assert(candles.length > 0, 'sin velas para anclar el rayo de posición');
+    const t0 = candles[0].t;
+    const entry = { positionId: 'p_smoke', symbolId: 'BTCUSDT', t: t0, price: 50000, label: 'Compra 0,5 @ 50.000' };
+    const bus = win.IV.util.bus;
+    let events = 0;
+    const off = bus.on('drawings:changed', function () { events++; });
+    try {
+      const created = D.syncPositionRays([entry]);
+      assert(created && typeof created === 'object', 'syncPositionRays() no devuelve objeto');
+      assertFinite(created.created, 'result.created');
+      assert(created.created >= 1, 'result.created=' + created.created);
+      let rays = D.getDrawings().filter(function (d) {
+        return d && d.type === 'ray' && d.source === 'position' && d.positionId === 'p_smoke';
+      });
+      assert(rays.length === 1, 'debería existir 1 rayo de posición "p_smoke", hay ' + rays.length);
+      const ray = rays[0];
+      assertArray(ray.points, 'ray.points');
+      assert(ray.points.length === 2, 'el rayo de posición debe tener 2 puntos (' + ray.points.length + ')');
+      assert(Math.abs(ray.points[0].t - t0) <= 1,
+        'punto[0].t del rayo no coincide con la primera vela (' + describe(ray.points[0].t) + ' != ' + t0 + ')');
+      assert(Math.abs(ray.points[0].price - 50000) <= 0.01,
+        'precio del rayo != 50000 (' + describe(ray.points[0].price) + ')');
+      assert(Math.abs(ray.points[1].price - ray.points[0].price) <= 1e-6, 'el rayo de posición debería ser horizontal');
+      assert(ray.style === 'dashed', 'style del rayo de posición != "dashed" (' + describe(ray.style) + ')');
+      assert(ray.width === 1, 'width del rayo de posición != 1 (' + describe(ray.width) + ')');
+      assert(ray.label === entry.label, 'label del rayo no coincide (' + describe(ray.label) + ')');
+      assert(events >= 1, 'drawings:changed no se emitió al crear el rayo de posición');
+      const dumpCreated = JSON.stringify(D.exportData());
+      assert(dumpCreated.indexOf('p_smoke') >= 0, 'exportData() no refleja el rayo de posición');
+      assert(D.setNote(ray.id, 'nota del rayo de posición') === true, 'setNote sobre el rayo de posición falló');
+
+      const updated = D.syncPositionRays([{
+        positionId: 'p_smoke', symbolId: 'BTCUSDT', t: t0, price: 51500, label: 'Compra 0,5 @ 51.500'
+      }]);
+      assertFinite(updated.updated, 'result.updated');
+      assert(updated.updated >= 1, 'result.updated=' + updated.updated);
+      rays = D.getDrawings().filter(function (d) { return d && d.type === 'ray' && d.positionId === 'p_smoke'; });
+      assert(rays.length === 1, 'la actualización duplicó el rayo (' + rays.length + ')');
+      assert(Math.abs(rays[0].points[0].price - 51500) <= 0.01,
+        'precio del rayo no se actualizó (' + describe(rays[0].points[0].price) + ')');
+      assert(rays[0].label === 'Compra 0,5 @ 51.500', 'label del rayo no se actualizó (' + describe(rays[0].label) + ')');
+      const noteKept = D.getNotes().filter(function (n) { return n && n.drawingId === rays[0].id; })[0];
+      assert(noteKept, 'syncPositionRays perdió la nota asociada al rayo');
+      assert(events >= 2, 'drawings:changed no se emitió al actualizar el rayo');
+
+      const removed = D.syncPositionRays([]);
+      assertFinite(removed.removed, 'result.removed');
+      assert(removed.removed >= 1, 'result.removed=' + removed.removed);
+      assert(D.getDrawings().filter(function (d) { return d && d.positionId === 'p_smoke'; }).length === 0,
+        'el rayo de posición no se eliminó con syncPositionRays([])');
+      assert(events >= 3, 'drawings:changed insuficientes (' + events + ')');
+    } finally {
+      off();
+    }
+    return 'rayo creado/actualizado/eliminado · ' + events + ' eventos drawings:changed';
+  });
+
+  await test('portfolio: entryLines() array y línea con t/price/label para showEntryRay', async function () {
+    const P = IV('Portfolio');
+    assert(P && typeof P.entryLines === 'function', 'IV.Portfolio.entryLines no existe (SPEC §25)');
+    const U = win.IV.util;
+    const initial = P.entryLines();
+    assertArray(initial, 'Portfolio.entryLines()');
+    const openedAt = Date.now() - 86400000;
+    U.storage.set('portfolio.v1', {
+      cash: 0,
+      currency: 'USD',
+      positions: [{
+        id: 'pos_smoke', symbolId: 'BTCUSDT', qty: 0.5, avgPrice: 50000,
+        openedAt: openedAt, note: 'smoke', showEntryRay: true
+      }]
+    });
+    try {
+      if (typeof P.refresh === 'function') {
+        await withTimeout(Promise.resolve(P.refresh()), 5000, 'Portfolio.refresh timeout');
+      }
+      const all = P.entryLines();
+      assertArray(all, 'entryLines() tras sembrar posición');
+      const line = all.filter(function (l) { return l && l.positionId === 'pos_smoke'; })[0];
+      assert(line, 'entryLines() no incluye la posición con showEntryRay');
+      assert(Math.abs(line.t - openedAt / 1000) <= 1,
+        'entryLine.t != openedAt/1000 (' + describe(line.t) + ' != ' + (openedAt / 1000) + ')');
+      assert(Math.abs(line.price - 50000) <= 0.01, 'entryLine.price != avgPrice (' + describe(line.price) + ')');
+      assert(typeof line.label === 'string' && line.label.length > 0, 'entryLine.label vacío');
+      assert(/50/.test(line.label), 'entryLine.label no incluye el precio: ' + line.label);
+      assert(line.symbolId === 'BTCUSDT', 'entryLine.symbolId != BTCUSDT (' + describe(line.symbolId) + ')');
+      const filtered = P.entryLines('BTCUSDT');
+      assertArray(filtered, 'entryLines("BTCUSDT")');
+      assert(filtered.some(function (l) { return l && l.positionId === 'pos_smoke'; }),
+        'entryLines("BTCUSDT") no incluye la posición');
+      const other = P.entryLines('ETHUSDT');
+      assertArray(other, 'entryLines("ETHUSDT")');
+      assert(!other.some(function (l) { return l && l.positionId === 'pos_smoke'; }),
+        'entryLines("ETHUSDT") no debe incluir la posición de BTC');
+      return 'entryLines() array (' + initial.length + '→' + all.length + ') · t=' + line.t + ' price=' + line.price;
+    } finally {
+      U.storage.set('portfolio.v1', { cash: 0, currency: 'USD', positions: [] });
+      try {
+        if (typeof P.refresh === 'function') {
+          await withTimeout(Promise.resolve(P.refresh()), 5000, 'Portfolio.refresh cleanup timeout');
+        }
+        const D = IV('Drawings');
+        if (D && typeof D.syncPositionRays === 'function') D.syncPositionRays([]);
+      } catch (_) { /* limpieza best-effort */ }
+    }
+  });
+
+  await test('ui: #rangeBar con 1A/3A/5A/Todo y divisores #resizerLeft/#resizerRight', function () {
+    const bar = doc.getElementById('rangeBar');
+    assert(bar, '#rangeBar no existe (SPEC §22.3/§24)');
+    const text = (bar.textContent || '').replace(/\s+/g, ' ');
+    ['1A', '3A', '5A', 'Todo'].forEach(function (label) {
+      assert(text.toLowerCase().indexOf(label.toLowerCase()) >= 0,
+        '#rangeBar no contiene "' + label + '" (texto: ' + text.slice(0, 200) + ')');
+    });
+    const left = doc.getElementById('resizerLeft');
+    const right = doc.getElementById('resizerRight');
+    assert(left, '#resizerLeft no existe (SPEC §24)');
+    assert(right, '#resizerRight no existe (SPEC §24)');
+    return 'rangeBar="' + text.trim().slice(0, 80) + '" · resizers presentes';
+  });
+
+  await test('ui: Ajustes muestra campos Finnhub y Alpha Vantage', function () {
+    const App = win.IV.App;
+    if (typeof App.openTab === 'function') App.openTab('settings');
+    const host = doc.getElementById('tab-settings');
+    assert(host, '#tab-settings no existe');
+    const text = host.textContent || '';
+    assert(/finnhub/i.test(text), 'Ajustes no menciona Finnhub (texto: ' + text.slice(0, 300) + ')');
+    assert(/alpha\s*vantage/i.test(text), 'Ajustes no menciona Alpha Vantage (texto: ' + text.slice(0, 300) + ')');
+    if (typeof App.openTab === 'function') App.openTab('ai');
+    return 'Ajustes incluye Finnhub y Alpha Vantage';
+  });
+
   /* ---------- 5.14 Estado final ---------- */
   await delay(100);
   await test('final: sin excepciones/rechazos no capturados durante el smoke', function () {
