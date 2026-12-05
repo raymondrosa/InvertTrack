@@ -48,6 +48,10 @@ Cada usuario tiene **perfiles independientes** (marcas, comentarios firmados, ca
 |---|---|
 | ![Fracción](tools/shots/fractional.png) | ![Chat IA](tools/shots/ai-chat.png) |
 
+| IA por sub-pestañas (Chat maximizado) | Análisis técnico en su pestaña |
+|---|---|
+| ![Sub-pestañas IA](tools/shots/ai-tabs.png) | ![Técnico](tools/shots/ai-tabs-technical.png) |
+
 | Vista tableta (forzada) | Vista móvil (automática) |
 |---|---|
 | ![Tableta](tools/shots/tablet.png) | ![Móvil](tools/shots/mobile.png) |
@@ -227,7 +231,8 @@ El catálogo de Ajustes → IA está ordenado **de gratis a pago** y recomienda 
 | **Pago económico** | DeepSeek, OpenAI (`gpt-4o-mini`), xAI Grok (`grok-3-mini`), Anthropic Claude (`Haiku`) | De más barato a más caro; precios orientativos en la propia app. |
 | **Personalizado** | Endpoint compatible OpenAI (proxy propio, LM Studio, vLLM…) | Útil si necesitas evitar CORS o usar un modelo propio. |
 
-- **Chat ampliable y natural:** el chat ocupa ahora el espacio disponible de la pestaña y tiene un botón **«⤢ Ampliar»** para verlo a pantalla completa del panel (Esc/«Restaurar» vuelve). Las respuestas del LLM usan un prompt conversacional (español cercano, frases cortas, sin volcar el JSON), con sugerencias como «¿Qué está pasando con BTC?».
+- **Sub-pestañas dentro de IA:** la pestaña se organiza en **Chat · Resumen · Técnico · Fundamental · Cartera**. El **Chat** es la vista por defecto y ocupa todo el alto del panel derecho; cada análisis tiene su propia pestaña con su botón y su salida, sin mezclarse. El botón **«⤢ Ampliar»** oculta también estado/barra y deja el chat al 100 % (Esc/«Restaurar» vuelve).
+- **Chat natural:** las respuestas del LLM usan un prompt conversacional (español cercano, frases cortas, sin volcar el JSON), con sugerencias como «¿Qué está pasando con BTC?».
 - **Buscar modelos gratis / más baratos:** en Ajustes → IA pulsa **«Buscar modelos disponibles»**. Consulta el catálogo *en vivo* de OpenRouter (público, sin clave): muestra primero los **gratuitos** y luego **los de pago ordenados del más barato al más caro** (precio por 1M de tokens), con botón **Usar** para cada uno. El catálogo cambia a menudo; el buscador evita quedarse con un modelo caducado.
 - **Fallback automático:** si el modelo configurado de OpenRouter ya no existe (404), la app consulta el catálogo y reintenta una vez con el primer modelo gratuito disponible, avisándote.
 - Si un proveedor bloquea CORS o no tienes clave, **Pollinations** funciona sin clave (con su límite de 1 respuesta/45 s) y siempre queda el motor local.
@@ -406,9 +411,9 @@ Cada visitante guarda sus propias marcas, comentarios y cartera en su navegador 
 
 Este proyecto se validó en tres niveles:
 
-1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.575), dibujos (80), gráfico (67), notas (13), cartera/alertas (62) e IA (33).
-2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **80 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, rangos, fitAll, rayos de entrada, Coinbase, Pollinations, buscador de modelos y **formatos numéricos localizados**).
-3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 33 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, rango 5 años, entrada de posición, paneles redimensionados, proveedores gratuitos, escalas ajustadas, cartera auditada, último toque de la compra, **Coinbase**, **IA gratis**, **buscador de modelos**, **posición fraccionaria** y **chat IA ampliado**) revisados visualmente.
+1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.575), dibujos (80), gráfico (67), notas (13), cartera/alertas (62) e IA (35).
+2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **85 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, rangos, fitAll, rayos de entrada, Coinbase, Pollinations, buscador de modelos y **formatos numéricos localizados**).
+3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 35 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, rango 5 años, entrada de posición, paneles redimensionados, proveedores gratuitos, escalas ajustadas, cartera auditada, último toque de la compra, **Coinbase**, **IA gratis**, **buscador de modelos**, **posición fraccionaria**, **chat IA ampliado**, **IA por sub-pestañas** y **Técnico en pestaña**) revisados visualmente.
 4. **Auditoría matemática de la cartera** (`tools/audit-portfolio.js`, incluida en `check-all`): **471 comprobaciones** de invariantes (P&L = valor − invertido, P&L del día, pesos de asignación al 100 %, precios sin cotización, fechas y duplicados) — **0 fallos**.
 
 Resultado final: **check-all en verde** (`tools/check-all.ps1`), arranque limpio (sin banner de error) y el archivo único `InverTrack.html` probado abriéndolo directamente desde disco.

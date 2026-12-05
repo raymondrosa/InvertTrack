@@ -1014,3 +1014,20 @@ El usuario reporta que con `.00005 BTC @ $49000` el rayo de entrada sale «casi 
 - Opcional: botón «Copiar» del último mensaje y estado «Pensando…» con puntos animados.
 - Tests: `CHAT_SYSTEM_PROMPT` incluye naturalidad/anti-JSON; mount incluye `#aiChatExpand`; clic alterna `ai-chat-focus`; no romper envío/historial/fallback local.
 
+---
+
+## 33. Pestaña IA con sub-pestañas (Chat, Resumen, Técnico, Fundamental, Cartera)
+
+Problema: las tarjetas de análisis, los botones de informes y el chat compiten por el espacio y se solapan; el usuario quiere **pestañas nuevas** para los análisis y **el chat maximizado**, todo dentro del panel derecho.
+
+- Barra de sub-pestañas dentro de `#tab-ai` (visible siempre):
+  **Chat · Resumen · Técnico · Fundamental · Cartera** (`data-ai-tab`, `role=tab`, `aria-selected`).
+  - **Chat** (por defecto): solo estado + barra + chat; el chat ocupa todo el alto restante (sin tarjetas ni salida). El botón «⤢ Ampliar» sigue disponible para ocultar también estado/barra/recomendación (`ai-chat-focus`) y maximizar al 100 %.
+  - **Resumen**: tarjetas actuales (veredicto, tendencia, RSI, MACD, ATR, soporte, patrón) + botón «Informe completo» y su salida.
+  - **Técnico / Fundamental / Cartera**: explicación breve, botón «Generar informe …» y **salida propia** de esa pestaña.
+- **Salidas separadas por pestaña**: `state.outputs = {technical, fundamental, full, portfolio}`; cada pestaña muestra su markdown guardado (no se mezclan), con placeholder propio si aún no se generó. `Copiar` copia la salida de la pestaña activa. Generar un informe cambia a su pestaña y transmite en streaming solo si está activa.
+- Al cambiar de símbolo se limpian las salidas (las tarjetas se recalculan); el chat conserva su historial.
+- La barra de acciones global desaparece (sustituida por el botón de cada pestaña). No romper `runReport`, «Detener», «Copiar», `ai-chat-focus`, estado del proveedor ni `refresh`.
+- API de UI: `api.setTab(name)` y `_internal.setAiTab(name)` para pruebas; `state.aiTab`.
+- Tests: 5 pestañas con roles/aria; por defecto Chat visible y tarjetas/salida ocultas; clic en Resumen muestra tarjetas; Técnico/Fundamental/Cartera muestran su botón y salida (ocultas las demás); los outputs no se mezclan (simulado con `_internal.setOutput` si aplica); «Ampliar» sigue funcionando; no regresión de chat.
+
