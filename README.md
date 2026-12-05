@@ -36,6 +36,14 @@ Cada usuario tiene **perfiles independientes** (marcas, comentarios firmados, ca
 |---|---|
 | ![Último toque](tools/shots/entry-touch.png) | ![Entrada](tools/shots/entry-ray.png) |
 
+| IA gratis sin clave (Pollinations) | Buscador de modelos gratis / más baratos |
+|---|---|
+| ![IA gratis](tools/shots/ai-free.png) | ![Buscador de modelos](tools/shots/ai-model-browser.png) |
+
+| Coinbase como fuente de cripto |
+|---|
+| ![Coinbase](tools/shots/coinbase.png) |
+
 | Vista tableta (forzada) | Vista móvil (automática) |
 |---|---|
 | ![Tableta](tools/shots/tablet.png) | ![Móvil](tools/shots/mobile.png) |
@@ -143,14 +151,20 @@ Pestaña **Cartera**.
 
 | Clase de activo | Proveedor por defecto | ¿Necesita clave? | Tiempo real |
 |---|---|---|---|
-| **Criptomonedas** | Binance REST + WebSocket | No | Sí (WebSocket, ~1 s) |
-| **Acciones, ETF** | Twelve Data / Finnhub / Alpha Vantage / Yahoo | Sí* | Polling cada 20 s |
+| **Criptomonedas** | Binance REST + WebSocket (o **Coinbase Exchange**) | No | Sí (Binance WebSocket; Coinbase por polling) |
+| **Acciones, ETF** | Twelve Data / Finnhub / Alpha Vantage / Yahoo / **Coinbase** | Sí* | Polling cada 20 s |
 | **Índices** | Twelve Data / Finnhub / Alpha Vantage / Yahoo | Sí* | Polling cada 20 s |
 | **Divisas / materias primas** | Twelve Data / Yahoo / Frankfurter (FX, sin clave) | Sí* | Polling cada 20 s |
 | **Fundamentales cripto** | CoinGecko | No | Bajo demanda |
 | **Fundamentales acciones** | Twelve Data / Finnhub / Alpha Vantage | Sí* | Bajo demanda |
 
 \* Sin clave, esos activos se muestran con **datos demo** claramente marcados. Las criptomonedas siguen siendo reales.
+
+### Coinbase (cripto gratis y acciones según región)
+
+- **Criptomonedas:** elige **Ajustes → Datos de mercado → Proveedor de criptomonedas → Coinbase**. Usa la API pública de Coinbase Exchange, **sin clave ni registro**, con velas y cotizaciones. En «Automático» se intenta Binance y, si falla, Coinbase.
+- **Acciones/ETF:** Coinbase también comercializa acciones, pero su API pública de acciones **depende de tu región y cuenta** y requiere un proxy CORS; por eso se ofrece como opción de **mejor esfuerzo** (`Proveedor para acciones → Coinbase`). Si tu región no las expone, la app lo indica y continúa con Twelve Data/Finnhub/Alpha Vantage/Yahoo/demo.
+- Las velas de Coinbase se paginan y se agregan para 4 h y 1 semana; el histórico corto nunca rompe el gráfico.
 
 ### Configurar acciones e índices reales (gratis)
 
@@ -204,10 +218,13 @@ El catálogo de Ajustes → IA está ordenado **de gratis a pago** y recomienda 
 
 | Nivel | Proveedores | Notas |
 |---|---|---|
-| **Gratis / local** | OpenRouter (modelos `:free`), Google Gemini, Groq, GitHub Models, Mistral, Cerebras, Ollama | No pagas nada (con límites). OpenRouter y Gemini son los más fáciles para empezar; Ollama funciona 100 % en tu equipo. |
+| **Gratis / local** | **Pollinations (sin clave)**, OpenRouter (modelos `:free`), Google Gemini, Groq, GitHub Models, Mistral, Cerebras, Ollama | No pagas nada (con límites). **Pollinations funciona en un clic sin configurar nada** (1 respuesta/45 s por IP). OpenRouter permite elegir entre muchos modelos gratuitos con la clave gratuita; Ollama funciona 100 % en tu equipo. |
 | **Pago económico** | DeepSeek, OpenAI (`gpt-4o-mini`), xAI Grok (`grok-3-mini`), Anthropic Claude (`Haiku`) | De más barato a más caro; precios orientativos en la propia app. |
 | **Personalizado** | Endpoint compatible OpenAI (proxy propio, LM Studio, vLLM…) | Útil si necesitas evitar CORS o usar un modelo propio. |
 
+- **Buscar modelos gratis / más baratos:** en Ajustes → IA pulsa **«Buscar modelos disponibles»**. Consulta el catálogo *en vivo* de OpenRouter (público, sin clave): muestra primero los **gratuitos** y luego **los de pago ordenados del más barato al más caro** (precio por 1M de tokens), con botón **Usar** para cada uno. El catálogo cambia a menudo; el buscador evita quedarse con un modelo caducado.
+- **Fallback automático:** si el modelo configurado de OpenRouter ya no existe (404), la app consulta el catálogo y reintenta una vez con el primer modelo gratuito disponible, avisándote.
+- Si un proveedor bloquea CORS o no tienes clave, **Pollinations** funciona sin clave (con su límite de 1 respuesta/45 s) y siempre queda el motor local.
 - Puedes pulsar **Probar la conexión de IA** en Ajustes para verificar clave, modelo y CORS.
 - **Privacidad:** la clave vive **solo en este navegador y en tu perfil**. Con «Guardar la clave en este navegador» desactivado, se mantiene únicamente en la pestaña actual y se olvida al cerrarla.
 
@@ -216,15 +233,16 @@ El catálogo de Ajustes → IA está ordenado **de gratis a pago** y recomienda 
 Puedes conectar un modelo de lenguaje para informes y respuestas más ricos:
 
 1. **Ajustes → Inteligencia artificial**.
-2. Elige proveedor: **OpenAI**, **DeepSeek**, **OpenRouter**, **Google Gemini** u **Otro (compatible OpenAI)**.
-3. Pega tu clave de API y el modelo (por ejemplo `gpt-4o-mini`, `deepseek-chat`, `gemini-2.0-flash`).
-4. Vuelve a la pestaña IA. El estado mostrará "IA conectada".
+2. Para empezar sin configurar nada pulsa **«Activar IA gratis (sin clave)»**: usa Pollinations y responde directamente (límite 1 respuesta/45 s).
+3. O elige proveedor: **OpenRouter**, **Google Gemini**, **Groq**, **DeepSeek**, **OpenAI**, **Anthropic** u **Otro**.
+4. Pega tu clave, y si quieres pulsa **Buscar modelos disponibles** para elegir un modelo gratuito o el más barato; también puedes escribir el modelo.
+5. Vuelve a la pestaña IA. El estado mostrará "IA conectada".
 
 Notas importantes:
 
 - La clave se guarda **solo en el `localStorage` de tu navegador** y se envía únicamente al proveedor que elijas. No pasa por ningún servidor de InverTrack (no existe).
-- Algunos proveedores bloquean peticiones directas desde el navegador por **CORS**. Si ves un error de red/CORS, usa otro proveedor, un endpoint con CORS habilitado o tu propio proxy.
-- OpenRouter tiene modelos gratuitos; sirve para probar sin gastar.
+- Algunos proveedores bloquean peticiones directas desde el navegador por **CORS**. Si ves un error de red/CORS, usa **Pollinations** (sin clave), **OpenRouter** (gratis), un endpoint con CORS habilitado o tu propio proxy; la app te indica alternativas en el propio error.
+- OpenRouter exige una clave gratuita pero tiene muchos modelos `:free`; usa el buscador para elegir el disponible en cada momento.
 - Sin clave, todo el análisis local sigue funcionando **sin internet**.
 
 ---
@@ -382,9 +400,9 @@ Cada visitante guarda sus propias marcas, comentarios y cartera en su navegador 
 
 Este proyecto se validó en tres niveles:
 
-1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.463), dibujos (80), gráfico (67), notas (13), cartera/alertas (57) e IA (24).
-2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **67 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, **rangos históricos**, **fitAll/modo comprimido**, **rayos de entrada** y **nuevas fuentes de datos**).
-3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 28 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, **rango 5 años**, **entrada de posición**, **paneles redimensionados**, **proveedores gratuitos**, **escalas ajustadas**, **cartera auditada** y **último toque de la compra**) revisados visualmente.
+1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.575), dibujos (80), gráfico (67), notas (13), cartera/alertas (57) e IA (30).
+2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **76 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, **rangos históricos**, **fitAll/modo comprimido**, **rayos de entrada**, **Coinbase**, **Pollinations** y **buscador de modelos**).
+3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 31 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, rango 5 años, entrada de posición, paneles redimensionados, proveedores gratuitos, escalas ajustadas, cartera auditada, último toque de la compra, **Coinbase**, **IA gratis** y **buscador de modelos**) revisados visualmente.
 4. **Auditoría matemática de la cartera** (`tools/audit-portfolio.js`, incluida en `check-all`): **471 comprobaciones** de invariantes (P&L = valor − invertido, P&L del día, pesos de asignación al 100 %, precios sin cotización, fechas y duplicados) — **0 fallos**.
 
 Resultado final: **check-all en verde** (`tools/check-all.ps1`), arranque limpio (sin banner de error) y el archivo único `InverTrack.html` probado abriéndolo directamente desde disco.

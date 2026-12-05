@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- InverTrack · build único generado 2026-12-05 11:15. Edita index.html + css/ + js/ y vuelve a ejecutar build.ps1 -->
+<!-- InverTrack · build único generado 2026-12-05 12:31. Edita index.html + css/ + js/ y vuelve a ejecutar build.ps1 -->
 
 <html lang="es" data-theme="dark">
 <head>
@@ -1752,6 +1752,47 @@ html[data-view="mobile"] .resizer { display: none; }
 /* En móvil los paneles son superposiciones: el ancho personalizado no aplica */
 html[data-view="mobile"] .left-panel { width: 250px !important; }
 html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
+
+/* ============================================================
+   13. BUSCADOR DE MODELOS DE IA
+   ============================================================ */
+.field-label {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-3);
+  margin-bottom: 5px;
+}
+.mb-list { max-height: 46vh; overflow: auto; margin-top: 8px; border-top: 1px solid var(--border); }
+.mb-section-title {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg, #0b0e15);
+  padding: 8px 2px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-3);
+}
+.mb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 2px;
+  border-top: 1px solid var(--border);
+}
+.mb-main { min-width: 0; }
+.mb-name { font-size: 12.5px; font-weight: 650; color: var(--text); }
+.mb-id { font-size: 11px; color: var(--text-3); word-break: break-all; margin-top: 1px; }
+.mb-meta { font-size: 10.5px; color: var(--text-3); margin-top: 2px; }
+.mb-side { display: flex; align-items: center; gap: 8px; flex: none; }
+.mb-price { font-size: 11px; font-weight: 700; color: var(--text-2); white-space: nowrap; }
+.mb-price.free { color: var(--up); }
 
 </style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23131722'/%3E%3Cpath d='M6 23l6-7 4 4 9-11' fill='none' stroke='%2326a69a' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
@@ -4146,33 +4187,42 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 /*!
  * InverTrack · js/market.js
  * Datos de mercado: catálogo curado de símbolos, proveedores (Binance REST+WS,
- * Twelve Data, Finnhub, Alpha Vantage, Yahoo vía proxies CORS, Frankfurter para
- * FX diario, CoinGecko), generador demo determinista, rangos históricos de hasta
- * 12000 velas, caché con TTL, deduplicación de peticiones, suscripciones
- * compartidas y fundamentales fusionados. Expone `IV.Market`.
- * Depende de `js/util.js` (IV.util). Autor: data-dev · 2026-12-03
+ * Coinbase Exchange y Advanced, Twelve Data, Finnhub, Alpha Vantage, Yahoo vía
+ * proxies CORS, Frankfurter para FX diario, CoinGecko), generador demo
+ * determinista, rangos históricos de hasta 12000 velas, caché con TTL,
+ * deduplicación de peticiones, suscripciones compartidas y fundamentales
+ * fusionados. Expone `IV.Market`. Depende de `js/util.js` (IV.util).
+ * Autor: data-dev · 2026-12-03
  *
  * Decisiones / DESVIACIONES documentadas:
  *  - `byId()` con id desconocido devuelve un spec sintético de tipo 'stock'
  *    (símbolo personalizado) para poder pedir datos por Twelve Data/Finnhub/
- *    Alpha Vantage/Yahoo.
+ *    Alpha Vantage/Yahoo/Coinbase.
  *  - Yahoo no soporta intervalo 4h: se pide 1h y se agrega en bloques de 4;
  *    la ventana se pide con `period1`/`period2` (SPEC §22.1).
  *  - Binance pagina hacia atrás con `endTime` (1000 velas/petición, máx. 14)
  *    para cubrir hasta 12000 velas; si el histórico se agota devuelve lo que hay.
  *  - Twelve Data recorta `outputsize` a 5000; Finnhub/Alpha Vantage recortan a
  *    la ventana/plan que permiten. Frankfurter solo aporta velas diarias (1d).
+ *  - Cripto: `cryptoSource` = auto | binance | coinbase (auto: Binance y, si
+ *    falla, Coinbase Exchange). Coinbase pagina candles con start/end (~300 por
+ *    petición) y agrega 30m/4h/1w desde 15m/1h/1d; sus quotes usan
+ *    /ticker + /stats y respetan el mapeo BTCUSDT → BTC-USD con /products.
+ *  - Coinbase Advanced para acciones/ETF es "mejor esfuerzo": requiere un proxy
+ *    CORS y depende de región/cuenta; si el producto no existe (404/403) se
+ *    devuelve un error claro y se sigue con el resto de proveedores/demo.
  *  - Orden auto de acciones/índices/FX: Twelve Data → Finnhub → Alpha Vantage →
- *    Yahoo → (Frankfurter en FX 1d) → demo. Los proveedores sin clave se ignoran.
+ *    Yahoo → Coinbase → (Frankfurter en FX 1d) → demo. Sin clave/proxy se omite.
  *  - La caché y la deduplicación incluyen el `limit` pedido; cuando el proveedor
  *    ya dio todo su histórico (`meta.capped`) se reutiliza la serie sin refetch.
  *  - CoinGecko solo se usa para fundamentales de cripto (su endpoint /ohlc no
- *    cubre los marcos del gráfico); las velas cripto vienen de Binance.
+ *    cubre los marcos del gráfico); las velas cripto vienen de Binance/Coinbase.
  *  - `candles()` intenta como máximo los proveedores configurados (y hosts de
  *    respaldo de Binance) con un presupuesto total de 16 s; nunca entra en
  *    bucles de reintento y nunca rechaza por histórico corto.
  *  - Extras públicos documentados: `shutdown()` (libera timers/WS/cachés, útil
- *    en tests) e `intervalMap` (mapeos de intervalos por proveedor, solo lectura).
+ *    en tests), `intervalMap` (mapeos de intervalos por proveedor, solo lectura)
+ *    y `_internal` (funciones puras de Coinbase para tests/arnés, SPEC §30).
  */
 (function (global) {
   'use strict';
@@ -4185,6 +4235,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
    * ============================================================ */
   const DEFAULTS = {
     cryptoHost: 'api.binance.com',
+    cryptoSource: 'auto',
     stockProvider: 'auto',
     twelveKey: '',
     finnhubKey: '',
@@ -4209,6 +4260,22 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   const BINANCE_PAGE = 1000;      // máximo de klines por petición de Binance
   const BINANCE_MAX_PAGES = 14;   // tope de paginación hacia atrás (SPEC §22.1)
   const TD_MAX_OUTPUT = 5000;     // outputsize máximo de Twelve Data
+  const CRYPTO_SOURCES = ['auto', 'binance', 'coinbase'];
+  const COINBASE_API = 'https://api.exchange.coinbase.com';
+  const COINBASE_ADV_API = 'https://api.coinbase.com/api/v3/brokerage/market';
+  // Granularidades válidas de Coinbase Exchange y factor de agregación por TF.
+  const COINBASE_GRAN = { '1m': 60, '5m': 300, '15m': 900, '30m': 900, '1h': 3600, '4h': 3600, '1d': 86400, '1w': 86400 };
+  const COINBASE_AGG = { '30m': 2, '4h': 4, '1w': 7 };
+  const COINBASE_PAGE = 300;          // ~300 velas por petición (Exchange API)
+  const COINBASE_MAX_PAGES = 40;      // tope de paginación (12000 velas fuente)
+  const COINBASE_PRODUCTS_TTL = 600000; // 10 min para la lista /products
+  const COINBASE_ADV_GRAN = {
+    '1m': 'ONE_MINUTE', '5m': 'FIVE_MINUTE', '15m': 'FIFTEEN_MINUTE', '30m': 'THIRTY_MINUTE',
+    '1h': 'ONE_HOUR', '4h': 'ONE_HOUR', '1d': 'ONE_DAY', '1w': 'ONE_DAY'
+  };
+  const COINBASE_ADV_AGG = { '4h': 4, '1w': 7 };
+  const COINBASE_ADV_PAGE = 350;      // límite por petición de candles Advanced
+  const COINBASE_ADV_MAX_PAGES = 30;
 
   const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d', '1w'];
   const BINANCE_TF = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '4h': '4h', '1d': '1d', '1w': '1w' };
@@ -4221,7 +4288,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   };
   const FINNHUB_RES = { '1m': '1', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '4h': '60', '1d': 'D', '1w': 'W' };
   const AV_INTRADAY = { '1m': '1min', '5m': '5min', '15m': '15min', '30m': '30min', '1h': '60min', '4h': '60min' };
-  const STOCK_PROVIDERS = ['auto', 'twelvedata', 'finnhub', 'alphavantage', 'yahoo', 'frankfurter', 'demo'];
+  const STOCK_PROVIDERS = ['auto', 'twelvedata', 'finnhub', 'alphavantage', 'yahoo', 'coinbase', 'frankfurter', 'demo'];
   const WS_BASES = {
     'api.binance.com': 'wss://stream.binance.com:9443',
     'data-api.binance.vision': 'wss://data-stream.binance.vision',
@@ -4514,6 +4581,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       basePrice: base,
       sources: {
         binance: sym,
+        coinbase: baseSym + '-USD',
         coingecko: cg,
         twelvedata: baseSym + '/USD',
         yahoo: baseSym + '-USD'
@@ -4524,7 +4592,10 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     return {
       id: row[0], label: row[0], name: row[1], type: 'stock', currency: 'USD', exchange: row[3] || 'NASDAQ',
       basePrice: row[2],
-      sources: { twelvedata: row[0], yahoo: row[0], finnhub: row[0], alphavantage: row[0] }
+      sources: {
+        twelvedata: row[0], yahoo: row[0], finnhub: row[0], alphavantage: row[0],
+        coinbase: row[0] + '-USD'
+      }
     };
   }
   function indexSpec(row) {
@@ -4554,7 +4625,10 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     return {
       id: row[0], label: row[0], name: row[1], type: 'etf', currency: 'USD', exchange: row[3] || 'NYSE Arca',
       basePrice: row[2],
-      sources: { twelvedata: row[0], yahoo: row[0], finnhub: row[0], alphavantage: row[0] }
+      sources: {
+        twelvedata: row[0], yahoo: row[0], finnhub: row[0], alphavantage: row[0],
+        coinbase: row[0] + '-USD'
+      }
     };
   }
 
@@ -4594,7 +4668,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       currency: 'USD',
       exchange: 'Personalizado',
       basePrice: 100,
-      sources: { twelvedata: clean, yahoo: clean, finnhub: clean, alphavantage: clean },
+      sources: { twelvedata: clean, yahoo: clean, finnhub: clean, alphavantage: clean, coinbase: clean + '-USD' },
       custom: true
     };
   }
@@ -4644,6 +4718,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     quotes: new Map(),
     failures: new Map(),
     fundamentals: new Map(),
+    coinbaseProducts: null,   // {at, ids:Set} de /products (Exchange API)
+    coinbaseProductsInflight: null,
     quoteSubs: new Set(),
     klineSubs: new Map(),
     poller: null,
@@ -4669,7 +4745,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       provider: 'demo',
       demo: config.demo !== false,
       lastError: null,
-      crypto: { connected: false, host: config.cryptoHost },
+      crypto: { connected: false, host: config.cryptoHost, source: config.cryptoSource || 'auto' },
       stocks: { provider: config.stockProvider || 'auto', ok: false },
       ts: Date.now()
     };
@@ -4686,7 +4762,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       provider: s.provider,
       demo: !!s.demo,
       lastError: s.lastError || null,
-      crypto: { connected: !!s.crypto.connected, host: s.crypto.host },
+      crypto: { connected: !!s.crypto.connected, host: s.crypto.host, source: s.crypto.source || 'auto' },
       stocks: { provider: s.stocks.provider, ok: !!s.stocks.ok }
     });
   }
@@ -4698,7 +4774,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       provider: s.provider,
       demo: !!s.demo,
       lastError: s.lastError || null,
-      crypto: { connected: !!s.crypto.connected, host: s.crypto.host },
+      crypto: { connected: !!s.crypto.connected, host: s.crypto.host, source: s.crypto.source || 'auto' },
       stocks: { provider: s.stocks.provider, ok: !!s.stocks.ok },
       ts: s.ts
     };
@@ -5441,6 +5517,33 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     return out.length > limit ? out.slice(out.length - limit) : out;
   }
 
+  /** Paso (segundos) más habitual entre velas (mediana de diferencias). */
+  function medianStepSec(candles) {
+    if (!Array.isArray(candles) || candles.length < 2) return 0;
+    const diffs = [];
+    for (let i = 1; i < candles.length; i++) {
+      const d = candles[i].t - candles[i - 1].t;
+      if (isNum(d) && d > 0) diffs.push(d);
+    }
+    if (!diffs.length) return 0;
+    diffs.sort(function (a, b) { return a - b; });
+    const mid = Math.floor(diffs.length / 2);
+    return diffs.length % 2 ? diffs[mid] : (diffs[mid - 1] + diffs[mid]) / 2;
+  }
+
+  /**
+   * Agrupa `factor` velas consecutivas a partir del paso real de la serie:
+   * 4h desde 1h (factor 4), 1w desde 1d (factor 7). Función pura.
+   */
+  function aggregateCandlesByFactor(candles, factor) {
+    const cs = sanitizeCandles(candles, MAX_LIMIT);
+    const f = Math.max(2, Math.floor(Number(factor)) || 2);
+    if (cs.length < 2) return cs.slice();
+    const step = medianStepSec(cs);
+    if (!step) return cs.slice();
+    return aggregateCandles(cs, step * f, MAX_LIMIT);
+  }
+
   function yahooCandles(symbol, tf, limit, deadline) {
     if (!hasProxies()) {
       return Promise.resolve({ error: 'Yahoo requiere un proxy CORS configurado (Ajustes → Mercado).', noNetwork: true });
@@ -5774,6 +5877,421 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   }
 
   /* ============================================================
+   * Proveedores: Coinbase Exchange API (cripto directo, CORS OK)
+   * https://api.exchange.coinbase.com · SPEC §30
+   * ============================================================ */
+  function coinbaseTimeMs(v) {
+    if (v == null) return Date.now();
+    const n = Number(v);
+    if (isNum(n) && n > 0) return n > 1e12 ? n : n * 1000;
+    const ms = Date.parse(String(v));
+    return isNaN(ms) ? Date.now() : ms;
+  }
+
+  /** BTCUSDT → BTC-USD; respeta guiones/barras y pares USDC. Función pura. */
+  function coinbaseProductId(symbol) {
+    const raw = String(symbol == null ? '' : symbol).trim().toUpperCase();
+    if (!raw) return '';
+    if (raw.indexOf('-') >= 0) return raw;               // ya es BTC-USD
+    if (raw.indexOf('/') >= 0) return raw.replace('/', '-');
+    let m = /^([A-Z0-9]{2,12})USDT$/.exec(raw);          // BTCUSDT → BTC-USD
+    if (m) return m[1] + '-USD';
+    m = /^([A-Z0-9]{2,12})USDC$/.exec(raw);              // BTCUSDC → BTC-USDC
+    if (m) return m[1] + '-USDC';
+    m = /^([A-Z0-9]{2,12})USD$/.exec(raw);               // BTCUSD → BTC-USD
+    if (m) return m[1] + '-USD';
+    if (/^[A-Z0-9]{2,12}$/.test(raw)) return raw + '-USD';
+    return raw;
+  }
+
+  /** Producto Coinbase del spec (BTCUSDT → BTC-USD; respeta pares con guion). */
+  function coinbaseDerivedProduct(spec) {
+    const sources = (spec && spec.sources) || {};
+    if (sources.coinbase && typeof sources.coinbase === 'string') return sources.coinbase.toUpperCase();
+    return coinbaseProductId(spec && spec.id);
+  }
+
+  /** Filas de /candles de Coinbase Exchange: [t, low, high, open, close, volume] DESC → ASC. */
+  function parseCoinbaseCandles(rows) {
+    const out = [];
+    if (!Array.isArray(rows)) return out;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!Array.isArray(r) || r.length < 6) continue;
+      const t = Number(r[0]);
+      const o = toFloat(r[3]);
+      const h = toFloat(r[2]);
+      const l = toFloat(r[1]);
+      const c = toFloat(r[4]);
+      const v = toFloat(r[5]);
+      if (!isNum(t) || o == null || h == null || l == null || c == null) continue;
+      out.push({ t: t, o: o, h: h, l: l, c: c, v: v == null || v < 0 ? 0 : v });
+    }
+    out.sort(function (a, b) { return a.t - b.t; });
+    const uniqOut = [];
+    for (let i = 0; i < out.length; i++) {
+      if (uniqOut.length && uniqOut[uniqOut.length - 1].t === out[i].t) uniqOut[uniqOut.length - 1] = out[i];
+      else uniqOut.push(out[i]);
+    }
+    return uniqOut;
+  }
+
+  /** Velas de Coinbase Advanced: [{start, low, high, open, close, volume}] → ASC. */
+  function parseCoinbaseAdvancedCandles(list) {
+    const rows = [];
+    if (!Array.isArray(list)) return rows;
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i];
+      if (!r) continue;
+      rows.push([Number(r.start), r.low, r.high, r.open, r.close, r.volume]);
+    }
+    return parseCoinbaseCandles(rows);
+  }
+
+  /** Producto Advanced → campos de cotización normalizados (puro). */
+  function parseCoinbaseProduct(data) {
+    if (!data || typeof data !== 'object') return null;
+    const price = toFloat(data.price);
+    if (price == null) return null;
+    const pct = toFloat(data.price_percentage_change_24h);
+    let change = null;
+    if (pct != null && (100 + pct) !== 0) change = (price * pct) / (100 + pct);
+    return {
+      price: price,
+      change: change,
+      changePct: pct,
+      high: toFloat(data.high_24h),
+      low: toFloat(data.low_24h),
+      volume: toFloat(data.volume_24h)
+    };
+  }
+
+  function coinbaseProductCandidates(spec) {
+    const primary = coinbaseDerivedProduct(spec);
+    const parts = primary.split('-');
+    const base = parts[0];
+    const quote = parts[1] || 'USD';
+    const out = [primary];
+    if (quote === 'USDT') out.push(base + '-USD', base + '-USDC');
+    else if (quote === 'USD') out.push(base + '-USDC');
+    else if (quote === 'USDC') out.push(base + '-USD');
+    return uniq(out);
+  }
+
+  /** Lista /products cacheada 10 min (para elegir BTC-USD/BTC-USDC/...). */
+  function coinbaseProductsList() {
+    const hit = state.coinbaseProducts;
+    if (hit && (Date.now() - hit.at) < COINBASE_PRODUCTS_TTL) return Promise.resolve(hit.ids);
+    if (state.coinbaseProductsInflight) return state.coinbaseProductsInflight;
+    const p = httpJson(COINBASE_API + '/products').then(function (res) {
+      let ids = null;
+      if (res.ok && Array.isArray(res.data)) {
+        ids = new Set();
+        for (let i = 0; i < res.data.length; i++) {
+          const row = res.data[i];
+          const id = row && (row.id || row.product_id);
+          if (id) ids.add(String(id).toUpperCase());
+        }
+      }
+      state.coinbaseProductsInflight = null;
+      if (ids && ids.size) state.coinbaseProducts = { at: Date.now(), ids: ids };
+      return ids;
+    }, function () {
+      state.coinbaseProductsInflight = null;
+      return null;
+    });
+    state.coinbaseProductsInflight = p;
+    return p;
+  }
+
+  function coinbaseResolveCandidates(spec) {
+    return coinbaseProductsList().then(function (ids) {
+      const candidates = coinbaseProductCandidates(spec);
+      if (!ids || !ids.size) return { candidates: candidates };
+      const existing = candidates.filter(function (c) { return ids.has(c.toUpperCase()); });
+      if (existing.length) return { candidates: existing };
+      const base = candidates[0].split('-')[0];
+      const byBase = [];
+      ids.forEach(function (id) {
+        if (id.split('-')[0] === base && byBase.length < 4) byBase.push(id);
+      });
+      if (byBase.length) return { candidates: byBase };
+      return { candidates: [], error: 'Coinbase no tiene el producto ' + candidates.join(' / ') + '.' };
+    });
+  }
+
+  /**
+   * Velas Coinbase Exchange: arrays [t, low, high, open, close, volume] DESC,
+   * ~300 por petición → paginación hacia atrás con start/end; 30m/4h/1w se
+   * agregan desde 15m/1h/1d respectivamente.
+   */
+  function coinbaseExchangeCandles(product, tf, limit, deadline) {
+    const gran = COINBASE_GRAN[tf] || 3600;
+    const factor = COINBASE_AGG[tf] || 1;
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    const wantSrc = Math.min(want * factor, COINBASE_PAGE * COINBASE_MAX_PAGES);
+    let collected = [];
+    let pages = 0;
+    let end = Math.floor(Date.now() / 1000);
+    let lastError = null;
+
+    function finish() {
+      if (!collected.length) return { error: lastError || ('Coinbase: sin velas para ' + product) };
+      let candles = sanitizeCandles(collected, COINBASE_PAGE * COINBASE_MAX_PAGES);
+      if (factor > 1) candles = aggregateCandles(candles, gran * factor, want);
+      candles = candles.slice(Math.max(0, candles.length - want));
+      return {
+        candles: candles,
+        source: 'coinbase',
+        meta: { product: product, granularity: gran, pages: pages, partial: candles.length < want, aggregated: factor > 1 }
+      };
+    }
+
+    function page() {
+      if (collected.length >= wantSrc || pages >= COINBASE_MAX_PAGES) return Promise.resolve(finish());
+      if (Date.now() > deadline) { lastError = 'Coinbase: presupuesto de espera agotado'; return Promise.resolve(finish()); }
+      const windowSize = Math.min(COINBASE_PAGE, wantSrc - collected.length);
+      const start = end - windowSize * gran;
+      const startIso = new Date(start * 1000).toISOString();
+      const endIso = new Date(end * 1000).toISOString();
+      const url = COINBASE_API + '/products/' + encodeURIComponent(product) + '/candles?granularity=' + gran +
+        '&start=' + encodeURIComponent(startIso) + '&end=' + encodeURIComponent(endIso);
+      return httpJson(url).then(function (res) {
+        if (!res.ok) { lastError = 'Coinbase: ' + (res.error || 'sin respuesta'); return finish(); }
+        if (!Array.isArray(res.data) || !res.data.length) { lastError = 'Coinbase: sin más histórico'; return finish(); }
+        const rows = parseCoinbaseCandles(res.data);
+        if (!rows.length) { lastError = 'Coinbase: velas no parseables'; return finish(); }
+        collected = rows.concat(collected);
+        pages++;
+        const oldest = rows[0].t;
+        if (oldest >= end) { lastError = 'Coinbase: sin progreso'; return finish(); }
+        end = oldest - gran;
+        return page();
+      }, function (err) {
+        lastError = 'Coinbase: ' + (err && err.message ? err.message : err);
+        return finish();
+      });
+    }
+    return page();
+  }
+
+  function coinbaseCandles(spec, tf, limit, deadline) {
+    return coinbaseResolveCandidates(spec).then(function (resolved) {
+      if (resolved.error) return { error: resolved.error };
+      const candidates = resolved.candidates || [];
+      let lastError = 'Coinbase: sin respuesta';
+      function attempt(i) {
+        if (i >= candidates.length || Date.now() > deadline) return Promise.resolve({ error: lastError });
+        return coinbaseExchangeCandles(candidates[i], tf, limit, deadline).then(function (r) {
+          if (r && r.candles && r.candles.length) return r;
+          lastError = (r && r.error) || lastError;
+          return attempt(i + 1);
+        });
+      }
+      return attempt(0);
+    });
+  }
+
+  /** Cotización cripto Coinbase: /ticker (precio) + /stats (open/high/low/vol). */
+  function coinbaseQuote(spec, deadline) {
+    return coinbaseResolveCandidates(spec).then(function (resolved) {
+      if (resolved.error) return { error: resolved.error };
+      const candidates = resolved.candidates || [];
+      let lastError = 'Coinbase: sin cotización';
+      function attempt(i) {
+        if (i >= candidates.length || Date.now() > deadline) return Promise.resolve({ error: lastError });
+        const product = candidates[i];
+        const baseUrl = COINBASE_API + '/products/' + encodeURIComponent(product);
+        return Promise.all([
+          httpJson(baseUrl + '/stats'),
+          httpJson(baseUrl + '/ticker')
+        ]).then(function (results) {
+          const stats = results[0] && results[0].ok ? results[0].data : null;
+          const ticker = results[1] && results[1].ok ? results[1].data : null;
+          if (!stats && !ticker) { lastError = 'Coinbase: sin datos para ' + product; return attempt(i + 1); }
+          const tickerPrice = toFloat(ticker && ticker.price);
+          const price = tickerPrice != null ? tickerPrice : toFloat(stats && stats.last);
+          if (price == null) { lastError = 'Coinbase: sin precio para ' + product; return attempt(i + 1); }
+          const open = toFloat(stats && stats.open);
+          const change = open != null ? price - open : null;
+          let volume = toFloat(stats && stats.volume);
+          if (volume == null) volume = toFloat(ticker && ticker.volume);
+          return {
+            quote: {
+              id: null,
+              price: price,
+              change: change,
+              changePct: open ? (change / open) * 100 : null,
+              high: toFloat(stats && stats.high),
+              low: toFloat(stats && stats.low),
+              volume: volume,
+              ts: coinbaseTimeMs(ticker && ticker.time),
+              source: 'coinbase',
+              demo: false
+            }
+          };
+        });
+      }
+      return attempt(0);
+    });
+  }
+
+  /* ============================================================
+   * Proveedores: Coinbase Advanced API (acciones/ETF, mejor esfuerzo)
+   * Requiere proxy CORS (api.coinbase.com no permite CORS directo).
+   * Productos tipo TICKER-USD / TICKER-USDC; disponibilidad depende de
+   * región y cuenta (404/403 => error claro).
+   * ============================================================ */
+  const COINBASE_ADV_STEP = {
+    ONE_MINUTE: 60, FIVE_MINUTE: 300, FIFTEEN_MINUTE: 900, THIRTY_MINUTE: 1800,
+    ONE_HOUR: 3600, TWO_HOUR: 7200, SIX_HOUR: 21600, ONE_DAY: 86400
+  };
+
+  function coinbaseAdvancedCandidates(spec) {
+    const out = [];
+    const sources = (spec && spec.sources) || {};
+    if (sources.coinbase && typeof sources.coinbase === 'string') out.push(sources.coinbase.toUpperCase());
+    const id = String((spec && spec.id) || '').toUpperCase();
+    out.push(id + '-USD', id + '-USDC');
+    return uniq(out);
+  }
+
+  function coinbaseAdvancedJson(path, deadline) {
+    if (!hasProxies()) {
+      return Promise.resolve({ error: 'Coinbase Advanced requiere un proxy CORS configurado (Ajustes → Mercado).', noNetwork: true });
+    }
+    const urls = proxyUrls(COINBASE_ADV_API + path);
+    let lastError = 'Coinbase: sin respuesta';
+    let region = false;
+    function attempt(i) {
+      if (i >= urls.length || Date.now() > deadline) return Promise.resolve({ error: lastError, region: region });
+      return httpJson(urls[i]).then(function (res) {
+        if (!res.ok) {
+          if (res.status === 404 || res.status === 403) region = true;
+          lastError = 'Coinbase: ' + (res.error || 'sin respuesta');
+          return attempt(i + 1);
+        }
+        return { data: res.data, region: region };
+      });
+    }
+    return attempt(0);
+  }
+
+  function coinbaseAdvancedCandlesForProduct(product, tf, gran, factor, want, deadline) {
+    const step = COINBASE_ADV_STEP[gran] || 86400;
+    const wantSrc = Math.min(want * factor, COINBASE_ADV_PAGE * COINBASE_ADV_MAX_PAGES);
+    let collected = [];
+    let pages = 0;
+    let end = Math.floor(Date.now() / 1000);
+    let lastError = null;
+    let region = false;
+
+    function finish() {
+      if (!collected.length) return { error: lastError || ('Coinbase: sin velas para ' + product), region: region };
+      let candles = sanitizeCandles(collected, COINBASE_ADV_PAGE * COINBASE_ADV_MAX_PAGES);
+      if (factor > 1) candles = aggregateCandles(candles, step * factor, want);
+      candles = candles.slice(Math.max(0, candles.length - want));
+      return {
+        candles: candles,
+        source: 'coinbase',
+        meta: { product: product, granularity: gran, pages: pages, partial: candles.length < want, aggregated: factor > 1 }
+      };
+    }
+
+    function page() {
+      if (collected.length >= wantSrc || pages >= COINBASE_ADV_MAX_PAGES) return Promise.resolve(finish());
+      if (Date.now() > deadline) { lastError = 'Coinbase: presupuesto de espera agotado'; return Promise.resolve(finish()); }
+      const windowSize = Math.min(COINBASE_ADV_PAGE, wantSrc - collected.length);
+      const start = end - windowSize * step;
+      const path = '/products/' + encodeURIComponent(product) + '/candles?start=' +
+        encodeURIComponent(new Date(start * 1000).toISOString()) + '&end=' +
+        encodeURIComponent(new Date(end * 1000).toISOString()) + '&granularity=' + gran + '&limit=' + windowSize;
+      return coinbaseAdvancedJson(path, deadline).then(function (res) {
+        if (res.error) {
+          lastError = res.error;
+          region = region || !!res.region;
+          return finish();
+        }
+        const list = res.data && Array.isArray(res.data.candles) ? res.data.candles : null;
+        if (!list || !list.length) { lastError = 'Coinbase: sin más histórico'; return finish(); }
+        const rows = parseCoinbaseAdvancedCandles(list);
+        if (!rows.length) { lastError = 'Coinbase: velas no parseables'; return finish(); }
+        collected = rows.concat(collected);
+        pages++;
+        const oldest = rows[0].t;
+        if (oldest >= end) { lastError = 'Coinbase: sin progreso'; return finish(); }
+        end = oldest - step;
+        return page();
+      }).catch(function (err) {
+        lastError = 'Coinbase: ' + (err && err.message ? err.message : err);
+        return finish();
+      });
+    }
+    return page();
+  }
+
+  function coinbaseAdvancedCandles(spec, tf, limit, deadline) {
+    const gran = COINBASE_ADV_GRAN[tf] || 'ONE_DAY';
+    const factor = COINBASE_ADV_AGG[tf] || 1;
+    const want = clamp(Math.floor(Number(limit)) || 600, 5, MAX_LIMIT);
+    const candidates = coinbaseAdvancedCandidates(spec);
+    let regionHit = false;
+    function attempt(i) {
+      if (i >= candidates.length) {
+        return Promise.resolve({
+          error: regionHit
+            ? 'Coinbase no expone acciones en tu región/cuenta (' + spec.id + ').'
+            : 'Coinbase: sin datos para ' + spec.id + '.',
+          region: regionHit
+        });
+      }
+      return coinbaseAdvancedCandlesForProduct(candidates[i], tf, gran, factor, want, deadline).then(function (r) {
+        if (r && r.candles && r.candles.length) return r;
+        if (r && r.region) regionHit = true;
+        return attempt(i + 1);
+      });
+    }
+    return attempt(0);
+  }
+
+  function coinbaseAdvancedQuote(spec, deadline) {
+    const candidates = coinbaseAdvancedCandidates(spec);
+    let regionHit = false;
+    function attempt(i) {
+      if (i >= candidates.length) {
+        return Promise.resolve({
+          error: regionHit
+            ? 'Coinbase no expone acciones en tu región/cuenta (' + spec.id + ').'
+            : 'Coinbase: sin cotización para ' + spec.id + '.'
+        });
+      }
+      return coinbaseAdvancedJson('/products/' + encodeURIComponent(candidates[i]), deadline).then(function (res) {
+        if (res.error) {
+          if (res.region) regionHit = true;
+          return attempt(i + 1);
+        }
+        const parsed = parseCoinbaseProduct(res.data);
+        if (!parsed) return attempt(i + 1);
+        return {
+          quote: {
+            id: null,
+            price: parsed.price,
+            change: parsed.change,
+            changePct: parsed.changePct,
+            high: parsed.high,
+            low: parsed.low,
+            volume: parsed.volume,
+            ts: Date.now(),
+            source: 'coinbase',
+            demo: false
+          }
+        };
+      });
+    }
+    return attempt(0);
+  }
+
+  /* ============================================================
    * Resolución de proveedores
    * ============================================================ */
   /* ============================================================
@@ -5787,16 +6305,21 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     if (name === 'yahoo') return !!sources.yahoo; // el proxy se valida dentro (falla rápido)
     if (name === 'frankfurter') return spec.type === 'fx' && !!frankfurterPair(spec) && tf === '1d';
     if (name === 'binance') return spec.type === 'crypto' && !!sources.binance;
+    // Coinbase Advanced (acciones/ETF) es "mejor esfuerzo": sin proxy no se intenta.
+    if (name === 'coinbase') {
+      if (spec.type !== 'stock' && spec.type !== 'etf' && spec.type !== 'index') return false;
+      return hasProxies();
+    }
     return false;
   }
 
-  /** Orden auto: Twelve Data → Finnhub → Alpha Vantage → Yahoo → [Frankfurter FX] → demo. */
+  /** Orden auto: Twelve Data → Finnhub → Alpha Vantage → Yahoo → Coinbase → demo. */
   function providerOrder(spec, tf) {
     const provider = String(config.stockProvider || 'auto');
     if (provider === 'demo') return [];
     const order = [];
     if (provider === 'auto') {
-      order.push('twelvedata', 'finnhub', 'alphavantage', 'yahoo');
+      order.push('twelvedata', 'finnhub', 'alphavantage', 'yahoo', 'coinbase');
       if (spec.type === 'fx' && tf === '1d') order.push('frankfurter');
     } else {
       order.push(provider);
@@ -5823,6 +6346,9 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     if (name === 'frankfurter') {
       return function () { return frankfurterCandles(spec, tf, limit); };
     }
+    if (name === 'coinbase') {
+      return function () { return coinbaseAdvancedCandles(spec, tf, limit, deadline); };
+    }
     return null;
   }
 
@@ -5833,6 +6359,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     if (name === 'alphavantage') return function () { return alphaVantageQuote(sources.alphavantage); };
     if (name === 'yahoo') return function () { return yahooQuote(sources.yahoo, deadline); };
     if (name === 'frankfurter') return function () { return frankfurterQuote(spec); };
+    if (name === 'coinbase') return function () { return coinbaseAdvancedQuote(spec, deadline); };
     return null;
   }
 
@@ -5842,17 +6369,22 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     const sources = spec.sources || {};
 
     if (spec.type === 'crypto') {
-      const sym = sources.binance || spec.id;
-      binanceHosts().forEach(function (host) {
-        attempts.push({
-          source: 'binance',
-          run: function () { return binanceKlines(sym, tf, limit, host, deadline); }
+      const cryptoSource = String(config.cryptoSource || 'auto');
+      const wantBinance = cryptoSource === 'auto' || cryptoSource === 'binance';
+      const wantCoinbase = cryptoSource === 'auto' || cryptoSource === 'coinbase';
+      if (wantBinance) {
+        const sym = sources.binance || spec.id;
+        binanceHosts().forEach(function (host) {
+          attempts.push({
+            source: 'binance',
+            run: function () { return binanceKlines(sym, tf, limit, host, deadline); }
+          });
         });
-      });
-      if (config.twelveKey && sources.twelvedata) {
+      }
+      if (wantCoinbase) {
         attempts.push({
-          source: 'twelvedata',
-          run: function () { return twelvedataCandles(sources.twelvedata, tf, limit); }
+          source: 'coinbase',
+          run: function () { return coinbaseCandles(spec, tf, limit, deadline); }
         });
       }
       return attempts;
@@ -5869,7 +6401,14 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 
   function noProviderError(spec, tf) {
     if (spec.type === 'crypto') {
-      return 'No se pudo obtener datos de Binance (hosts: ' + binanceHosts().join(', ') + ').';
+      const cryptoSource = String(config.cryptoSource || 'auto');
+      if (cryptoSource === 'binance') {
+        return 'No se pudo obtener datos de Binance (hosts: ' + binanceHosts().join(', ') + ').';
+      }
+      if (cryptoSource === 'coinbase') {
+        return 'No se pudo obtener datos de Coinbase para ' + spec.id + '.';
+      }
+      return 'No se pudo obtener datos de Binance ni Coinbase para ' + spec.id + '.';
     }
     const provider = String(config.stockProvider || 'auto');
     if (provider === 'twelvedata' && !config.twelveKey) {
@@ -5887,11 +6426,14 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     if (provider === 'yahoo' && !hasProxies()) {
       return 'Yahoo requiere un proxy CORS configurado (Ajustes → Mercado).';
     }
+    if (provider === 'coinbase' && !hasProxies()) {
+      return 'Coinbase Advanced requiere un proxy CORS configurado (Ajustes → Mercado); Coinbase no expone acciones en tu región/cuenta sin él.';
+    }
     if (provider === 'auto' && !config.twelveKey && !config.finnhubKey && !config.alphaVantageKey && !hasProxies()) {
       if (spec.type === 'fx') {
         return 'No se pudo obtener datos FX (Frankfurter sin respuesta; configura clave o proxy en Ajustes → Mercado).';
       }
-      return 'Configure una clave (Twelve Data, Finnhub o Alpha Vantage) o un proxy CORS para Yahoo en Ajustes → Mercado.';
+      return 'Configure una clave (Twelve Data, Finnhub o Alpha Vantage) o un proxy CORS para Yahoo/Coinbase en Ajustes → Mercado.';
     }
     return 'Sin proveedor disponible para ' + spec.id + '.';
   }
@@ -6051,17 +6593,22 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     const deadline = Date.now() + PROVIDER_BUDGET;
 
     if (spec.type === 'crypto') {
-      const sym = sources.binance || spec.id;
-      binanceHosts().forEach(function (host) {
-        attempts.push({
-          source: 'binance',
-          run: function () { return binanceTickers([sym], host); }
+      const cryptoSource = String(config.cryptoSource || 'auto');
+      const wantBinance = cryptoSource === 'auto' || cryptoSource === 'binance';
+      const wantCoinbase = cryptoSource === 'auto' || cryptoSource === 'coinbase';
+      if (wantBinance) {
+        const sym = sources.binance || spec.id;
+        binanceHosts().forEach(function (host) {
+          attempts.push({
+            source: 'binance',
+            run: function () { return binanceTickers([sym], host); }
+          });
         });
-      });
-      if (config.twelveKey && sources.twelvedata) {
+      }
+      if (wantCoinbase) {
         attempts.push({
-          source: 'twelvedata',
-          run: function () { return twelvedataQuote(sources.twelvedata); }
+          source: 'coinbase',
+          run: function () { return coinbaseQuote(spec, deadline); }
         });
       }
     } else {
@@ -6155,13 +6702,21 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     if (name === 'finnhub') return !!config.finnhubKey;
     if (name === 'alphavantage') return !!config.alphaVantageKey;
     if (name === 'yahoo') return hasProxies();
+    if (name === 'coinbase') return hasProxies(); // Advanced API exige proxy CORS
     if (name === 'frankfurter') return true; // sin clave
     return false;
   }
 
+  function cryptoUsesWs() {
+    return String(config.cryptoSource || 'auto') !== 'coinbase' && !!getWebSocket();
+  }
+
   function feedKind(spec) {
     if (!spec) return 'demo';
-    if (spec.type === 'crypto') return getWebSocket() ? 'ws' : 'rest';
+    if (spec.type === 'crypto') {
+      if (String(config.cryptoSource || 'auto') === 'coinbase') return 'rest';
+      return getWebSocket() ? 'ws' : 'rest';
+    }
     if (failureActive(spec)) return isDemoAllowed() ? 'demo' : 'rest';
     const provider = String(config.stockProvider || 'auto');
     if (provider === 'demo') return isDemoAllowed() ? 'demo' : 'rest';
@@ -6197,7 +6752,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 
   function desiredStreams() {
     const map = new Map();
-    if (!getWebSocket()) return map;
+    if (!getWebSocket() || String(config.cryptoSource || 'auto') === 'coinbase') return map;
     state.klineSubs.forEach(function (entry) {
       if (entry.spec.type !== 'crypto') return;
       const sym = binanceSymbolOf(entry.spec);
@@ -6218,7 +6773,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   }
 
   function needsWs() {
-    if (!getWebSocket()) return false;
+    if (!cryptoUsesWs()) return false;
     let need = false;
     state.klineSubs.forEach(function (entry) {
       if (need) return;
@@ -6447,16 +7002,42 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     let chain = Promise.resolve();
     if (cryptoSpecs.length) {
       chain = chain.then(function () {
+        const cryptoSource = String(config.cryptoSource || 'auto');
+        const wantBinance = cryptoSource === 'auto' || cryptoSource === 'binance';
+        const wantCoinbase = cryptoSource === 'auto' || cryptoSource === 'coinbase';
+        function deliverDemo() {
+          if (isDemoAllowed()) cryptoSpecs.forEach(function (spec) { deliverQuote(spec.id, demoQuote(spec), 'demo'); });
+          return null;
+        }
+        function coinbaseFallback() {
+          if (!wantCoinbase) {
+            cryptoSpecs.forEach(function (spec) { noteProviderFailure(spec, 'Sin cotización cripto disponible.'); });
+            return deliverDemo();
+          }
+          let cbChain = Promise.resolve();
+          cryptoSpecs.forEach(function (spec) {
+            cbChain = cbChain.then(function () {
+              return coinbaseQuote(spec, Date.now() + PROVIDER_BUDGET).then(function (res) {
+                if (res && res.quote && isNum(res.quote.price)) {
+                  res.quote.id = spec.id;
+                  noteProviderSuccess(spec, 'coinbase', { ws: false });
+                  deliverQuote(spec.id, res.quote, 'coinbase');
+                  return;
+                }
+                noteProviderFailure(spec, (res && res.error) || 'Coinbase sin cotización.');
+                if (isDemoAllowed()) deliverQuote(spec.id, demoQuote(spec), 'demo');
+              });
+            });
+          });
+          return cbChain;
+        }
+        if (!wantBinance) return coinbaseFallback();
         const symbols = cryptoSpecs.map(function (s) { return binanceSymbolOf(s); }).filter(Boolean);
-        if (!symbols.length) return null;
+        if (!symbols.length) return coinbaseFallback();
         let hostList = binanceHosts();
         let idx = 0;
         function attemptHost() {
-          if (idx >= hostList.length) {
-            cryptoSpecs.forEach(function (spec) { noteProviderFailure(spec, 'Binance ticker no disponible.'); });
-            if (isDemoAllowed()) cryptoSpecs.forEach(function (spec) { deliverQuote(spec.id, demoQuote(spec), 'demo'); });
-            return null;
-          }
+          if (idx >= hostList.length) return coinbaseFallback();
           const host = hostList[idx++];
           return binanceTickers(symbols, host).then(function (res) {
             if (!res || !res.quotes) return attemptHost();
@@ -6515,8 +7096,10 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
         const spec = byId(id);
         const kind = feedKind(spec);
         if (kind === 'demo') { if (isDemoAllowed()) needDemo = true; }
-        else if (spec.type === 'crypto') needWs = true;
-        else needPoll = true;
+        else if (spec.type === 'crypto') {
+          if (cryptoUsesWs()) needWs = true;
+          else needPoll = true; // cryptoSource:'coinbase' → REST
+        } else needPoll = true;
       });
       if (needWs && !state.wsReady) needPoll = true; // respaldo REST mientras conecta
 
@@ -6577,7 +7160,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   function watchMode(spec) {
     const kind = feedKind(spec);
     if (kind === 'demo') return isDemoAllowed() ? 'demo' : 'poll';
-    if (spec.type === 'crypto') return getWebSocket() ? 'ws' : 'poll';
+    if (spec.type === 'crypto') return cryptoUsesWs() ? 'ws' : 'poll';
     return 'poll';
   }
 
@@ -7064,6 +7647,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     config.demo = config.demo !== false;
     config.stockProvider = String(config.stockProvider || 'auto');
     if (STOCK_PROVIDERS.indexOf(config.stockProvider) < 0) config.stockProvider = 'auto';
+    config.cryptoSource = String(config.cryptoSource || 'auto');
+    if (CRYPTO_SOURCES.indexOf(config.cryptoSource) < 0) config.cryptoSource = 'auto';
     config.cryptoHost = String(config.cryptoHost || DEFAULTS.cryptoHost);
     config.twelveKey = String(config.twelveKey || '');
     config.finnhubKey = String(config.finnhubKey || '');
@@ -7081,6 +7666,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     state.quotes.clear();
     state.failures.clear();
     state.fundamentals.clear();
+    state.coinbaseProducts = null;
+    state.coinbaseProductsInflight = null;
     state.wsDisabledUntil = 0;
     state.status = freshStatus();
     state.lastStatusSnap = '';
@@ -7093,6 +7680,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   function getConfig() {
     return {
       cryptoHost: config.cryptoHost,
+      cryptoSource: config.cryptoSource,
       stockProvider: config.stockProvider,
       twelveKey: config.twelveKey,
       finnhubKey: config.finnhubKey,
@@ -7120,6 +7708,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     state.quotes.clear();
     state.failures.clear();
     state.fundamentals.clear();
+    state.coinbaseProducts = null;
+    state.coinbaseProductsInflight = null;
   }
 
   /* ============================================================
@@ -7131,7 +7721,23 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     yahoo: Object.assign({}, YAHOO_TF),
     finnhub: Object.assign({}, FINNHUB_RES),
     alphavantage: Object.assign({}, AV_INTRADAY, { '1d': 'TIME_SERIES_DAILY', '1w': 'TIME_SERIES_WEEKLY' }),
-    frankfurter: { '1d': 'daily' }
+    frankfurter: { '1d': 'daily' },
+    coinbase: Object.assign({}, COINBASE_GRAN),
+    coinbaseAdvanced: Object.assign({}, COINBASE_ADV_GRAN)
+  };
+
+  /**
+   * Funciones puras expuestas para tests/arnés (no forman parte del contrato
+   * de UI; SPEC §30). No cambian la API pública.
+   */
+  const _internal = {
+    coinbaseProductId: coinbaseProductId,
+    parseCoinbaseCandles: parseCoinbaseCandles,
+    parseCoinbaseAdvancedCandles: parseCoinbaseAdvancedCandles,
+    parseCoinbaseProduct: parseCoinbaseProduct,
+    aggregateCandles: aggregateCandlesByFactor,       // (candles, factor)
+    aggregateCandlesByBucket: aggregateCandles,       // (candles, bucketSec, limit)
+    medianStepSec: medianStepSec
   };
 
   IV.Market = {
@@ -7147,7 +7753,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     fundamentals: fundamentals,
     getStatus: getStatus,
     shutdown: shutdown,
-    intervalMap: intervalMap
+    intervalMap: intervalMap,
+    _internal: _internal
   };
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -18557,6 +19164,15 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       corsHint: 'No usa red.'
     },
     {
+      id: 'pollinations', label: 'Pollinations (gratis, sin clave)', kind: 'pollinations', tier: 'free', rank: 0,
+      baseUrl: 'https://text.pollinations.ai/openai', model: 'openai',
+      models: ['openai', 'openai-fast', 'gpt-oss'],
+      keyUrl: 'https://pollinations.ai', noKey: true,
+      priceLabel: 'Gratis sin clave · 1 respuesta/45 s por IP',
+      note: 'La opción más rápida para empezar: funciona sin clave ni configuración. Servicio público con límite de 1 respuesta cada 45 s por IP (HTTP 402 FREE_LIMIT); si necesitas más, usa OpenRouter con un modelo «:free» u Ollama local.',
+      corsHint: 'CORS verificado desde el navegador (incluido file://). No usa streaming: la respuesta llega completa.'
+    },
+    {
       id: 'ollama', label: 'Ollama (modelos locales)', kind: 'openai', tier: 'free', rank: 1,
       baseUrl: 'http://localhost:11434/v1', model: 'llama3.2',
       models: ['llama3.2', 'qwen2.5', 'mistral', 'gemma2'],
@@ -18567,17 +19183,16 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     },
     {
       id: 'openrouter', label: 'OpenRouter', kind: 'openai', tier: 'free', rank: 2,
-      baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat-v3-0324:free',
+      baseUrl: 'https://openrouter.ai/api/v1', model: 'baidu/ernie-5.5-flash-preview:free',
       models: [
-        'deepseek/deepseek-chat-v3-0324:free',
-        'meta-llama/llama-3.3-70b-instruct:free',
-        'google/gemini-2.0-flash-exp:free',
-        'qwen/qwen-2.5-72b-instruct:free',
-        'anthropic/claude-3.5-haiku'
+        'baidu/ernie-5.5-flash-preview:free',
+        'recursive/flint-v1.1:free',
+        'liquid/lfm-3-1.7b:free',
+        '~recursive/flint-latest:free'
       ],
       keyUrl: 'https://openrouter.ai/keys',
       priceLabel: 'Gratis con modelos «:free»; de pago muy barato en el resto',
-      note: 'Un solo proveedor con muchísimos modelos (OpenAI, Claude, Llama, Gemini…). Elige un modelo terminado en «:free» para coste cero.',
+      note: 'Un solo proveedor con muchísimos modelos. El catálogo cambia: el modelo por defecto puede caducar (InverTrack reintenta solo con otro gratuito). Usa «Buscar modelos» para ver los «:free» disponibles ahora.',
       corsHint: 'Permite CORS desde el navegador; añade HTTP-Referer/X-Title si quieres aparecer en su ranking.'
     },
     {
@@ -20507,12 +21122,20 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     return s;
   }
 
+  /** ¿El cuerpo del error indica el límite gratuito de Pollinations (FREE_LIMIT)? */
+  function isFreeLimitMessage(text) {
+    const t = String(text == null ? '' : text).toLowerCase();
+    return /free_limit|free limit|rate.?limit|too many requests|1 (reply|request) every|45 ?(s|sec|seconds)/.test(t);
+  }
+
   function httpLLMError(status, detail) {
     let msg;
     if (status === 401 || status === 403) {
       msg = 'Clave de API inválida o sin permisos (HTTP ' + status + '). Revisa la clave y el modelo en Ajustes → IA.';
     } else if (status === 402) {
-      msg = 'La cuenta del proveedor no tiene saldo o crédito (HTTP 402).';
+      msg = isFreeLimitMessage(detail)
+        ? 'El proveedor limita las peticiones gratuitas (HTTP 402): has alcanzado el cupo temporal.'
+        : 'La cuenta del proveedor no tiene saldo o crédito (HTTP 402).';
     } else if (status === 404) {
       msg = 'Modelo o URL no encontrados (HTTP 404). Revisa «model» y «baseUrl» en Ajustes → IA.';
     } else if (status === 429) {
@@ -20529,22 +21152,53 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 
   function llmErrorMarkdown(err) {
     const kind = (err && err.ivKind) || 'error';
+    const status = err && err.status;
     const title = '**No se pudo generar la respuesta con el LLM.**';
     if (kind === 'abort') return '_Generación detenida._';
     if (kind === 'timeout') {
-      return title + '\n\n- La petición superó el límite de **60 segundos**. Reintenta o usa un modelo más rápido.\n\n' +
+      return title + '\n\n- La petición superó el límite de **60 segundos**. Reintenta o usa un modelo más rápido.\n' +
+        '- Si el proveedor es lento, prueba **Pollinations (gratis, sin clave)** u **OpenRouter con un modelo «:free»**.\n' +
         '- El **motor local** sigue disponible sin conexión.';
     }
     if (kind === 'network') {
-      return title + '\n\n- No se pudo conectar con el proveedor (posible **bloqueo CORS** o falta de internet).\n' +
-        '- Prueba un proveedor con CORS habilitado (**OpenAI, DeepSeek, OpenRouter, Gemini**) o configura un proxy CORS con el proveedor **Personalizado**.\n' +
+      return title + '\n\n- El navegador no pudo conectar («Failed to fetch»): el proveedor puede estar **bloqueando CORS** o no hay red.\n' +
+        '- Prueba **Pollinations (gratis, sin clave)** u **OpenRouter con un modelo «:free»**: permiten CORS desde el navegador.\n' +
+        '- También puedes usar un proxy CORS con el proveedor **Personalizado**.\n' +
         '- El **motor local** sigue disponible sin conexión.';
     }
     if (kind === 'config') {
       return title + '\n\n- ' + String((err && err.message) || 'Configura el proveedor en Ajustes → IA.') + '\n' +
+        '- Si no quieres configurar nada, elige **Pollinations (gratis, sin clave)** en Ajustes → IA.\n' +
+        '- El **motor local** sigue disponible sin conexión.';
+    }
+    if (kind === 'http' && status === 402 && isFreeLimitMessage((err && err.message) || '')) {
+      return title + '\n\n- **Pollinations limita a 1 respuesta cada 45 s por IP** (HTTP 402, FREE_LIMIT).\n' +
+        '- Espera unos segundos y vuelve a intentarlo, o usa **OpenRouter con un modelo «:free»** u **Ollama** (gratis, en local).\n' +
+        '- El **motor local** sigue disponible sin conexión.';
+    }
+    if (kind === 'http' && status === 402) {
+      return title + '\n\n- ' + String((err && err.message) || 'La cuenta no tiene saldo o crédito (HTTP 402).') + '\n' +
+        '- Revisa la facturación del proveedor o usa una opción gratuita (**OpenRouter «:free»** u **Ollama**).\n' +
+        '- El **motor local** sigue disponible sin conexión.';
+    }
+    if (kind === 'http' && (status === 400 || status === 404)) {
+      return title + '\n\n- ' + String((err && err.message) || 'El modelo o la URL no existen.') + '\n' +
+        '- Abre **Ajustes → IA → Buscar modelos** y elige uno disponible: primero los **gratis** y luego los **más económicos**.\n' +
+        '- En **OpenRouter**, un modelo terminado en «:free» no cuesta nada (InverTrack reintenta una vez con otro gratuito si el elegido ya no existe).\n' +
+        '- El **motor local** sigue disponible sin conexión.';
+    }
+    if (kind === 'http' && (status === 401 || status === 403)) {
+      return title + '\n\n- ' + String((err && err.message) || 'Clave de API inválida.') + '\n' +
+        '- Revisa la clave en Ajustes → IA o cambia de proveedor. **Pollinations** funciona sin clave.\n' +
+        '- El **motor local** sigue disponible sin conexión.';
+    }
+    if (kind === 'http' && status === 429) {
+      return title + '\n\n- ' + String((err && err.message) || 'Límite de peticiones alcanzado.') + '\n' +
+        '- Espera un momento o usa un modelo gratuito con otra cuota (**Pollinations** u **OpenRouter «:free»**).\n' +
         '- El **motor local** sigue disponible sin conexión.';
     }
     return title + '\n\n- ' + String((err && err.message) || 'Error desconocido del proveedor.') + '\n' +
+      '- Prueba **Pollinations (gratis, sin clave)** u **OpenRouter con un modelo «:free»**.\n' +
       '- El **motor local** sigue disponible sin conexión.';
   }
 
@@ -20580,6 +21234,14 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     if (!u) return '';
     if (/\/chat\/completions(\?|$)/i.test(u)) return u;
     return u + '/chat/completions';
+  }
+
+  /** Endpoint OpenAI-compatible NO streaming de Pollinations. */
+  function pollinationsUrl(baseUrl) {
+    const u = trimBaseUrl(baseUrl);
+    if (!u) return 'https://text.pollinations.ai/openai';
+    if (/\/openai$/i.test(u)) return u;
+    return u + '/openai';
   }
 
   function geminiUrl(cfg) {
@@ -20677,6 +21339,19 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 
   /** URL, cabeceras y cuerpo mínimos (sin streaming) para probar un proveedor. */
   function probeRequestSpec(cfg, meta) {
+    if (meta.kind === 'pollinations') {
+      return {
+        url: pollinationsUrl(cfg.baseUrl),
+        headers: { 'Content-Type': 'application/json' },
+        body: {
+          model: cfg.model || 'openai',
+          messages: [{ role: 'user', content: 'ping' }],
+          max_tokens: 8,
+          temperature: 0,
+          stream: false
+        }
+      };
+    }
     if (meta.kind === 'anthropic') {
       return {
         url: anthropicUrl(cfg.baseUrl),
@@ -20738,6 +21413,12 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     const choices = Array.isArray(obj.choices) ? obj.choices : [];
     const msg = choices[0] && choices[0].message;
     if (msg && typeof msg.content === 'string') return msg.content;
+    if (msg && Array.isArray(msg.content)) {
+      return msg.content.map(function (part) {
+        return part && typeof part.text === 'string' ? part.text : '';
+      }).join('').trim();
+    }
+    if (choices[0] && typeof choices[0].text === 'string') return choices[0].text;
     return '';
   }
 
@@ -20748,6 +21429,9 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       return 'Clave de API inválida o sin permisos (HTTP ' + status + ').' + keyHint;
     }
     if (status === 402) {
+      if (isFreeLimitMessage(detail)) {
+        return 'Pollinations limita a 1 respuesta cada 45 s por IP (HTTP 402, FREE_LIMIT). Espera unos segundos y vuelve a probar, o usa OpenRouter «:free» u Ollama.';
+      }
       return 'La cuenta no tiene saldo o crédito (HTTP 402). Revisa la facturación del proveedor.';
     }
     if (status === 404) {
@@ -21010,6 +21694,16 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
           generationConfig: { temperature: cfg.temperature, maxOutputTokens: cfg.maxTokens }
         };
         extract = extractGeminiDelta;
+      } else if (meta.kind === 'pollinations') {
+        url = pollinationsUrl(cfg.baseUrl);
+        if (!url) throw makeLLMError('config', 'Falta la URL base de Pollinations en Ajustes → IA.');
+        body = {
+          model: cfg.model || 'openai',
+          messages: [{ role: 'system', content: system }].concat(messages),
+          temperature: cfg.temperature,
+          max_tokens: cfg.maxTokens,
+          stream: false
+        };
       } else {
         url = completionsUrl(normalizeBaseUrl(cfg.provider, cfg.baseUrl));
         if (!url) throw makeLLMError('config', 'Falta la URL base del proveedor en Ajustes → IA.');
@@ -21035,7 +21729,35 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
         const status = res && typeof res.status === 'number' ? res.status : 0;
         let detail = '';
         try { detail = await res.text(); } catch (_) { detail = ''; }
+        if (cfg.provider === 'openrouter' && (status === 400 || status === 404) && !opts.__fallbackTried) {
+          const fallback = await findOpenRouterFallback(cfg, opts);
+          if (fallback) {
+            toast('Modelo «' + cfg.model + '» no disponible; usando «' + fallback + '» (gratis).', 'warn');
+            return await requestLLM(Object.assign({}, opts, {
+              config: Object.assign({}, cfg, { model: fallback }),
+              __fallbackTried: true
+            }));
+          }
+        }
         throw httpLLMError(status, detail);
+      }
+
+      if (meta.kind === 'pollinations') {
+        let raw = '';
+        try { raw = typeof res.text === 'function' ? await res.text() : ''; } catch (_) { raw = ''; }
+        let data = null;
+        if (raw) { try { data = JSON.parse(raw); } catch (_) { data = null; } }
+        let content = probeResponseText('openai', data);
+        if (!content && data && data.error) {
+          throw makeLLMError('http', 'Pollinations: ' +
+            shortDetail(typeof data.error === 'string' ? data.error : JSON.stringify(data.error)));
+        }
+        if (!content) {
+          throw makeLLMError('http', 'Pollinations devolvió una respuesta vacía. Reintenta o elige otro modelo.');
+        }
+        text = content;
+        emit(content);
+        return { text, provider: cfg.provider, model: cfg.model };
       }
 
       await pumpSSE(res, extract, function (piece) {
@@ -21053,6 +21775,364 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       throw makeLLMError('network', 'No se pudo conectar con el proveedor de IA (red o CORS).');
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  /* ============================================================
+   * Buscador de modelos: IV.AI.listModels (gratis / más baratos)
+   * ============================================================ */
+  const MODEL_CACHE_MS = 10 * 60 * 1000;
+  const MODELS_TIMEOUT_MS = 12000;
+  const MODEL_CACHE = Object.create(null);
+
+  function clearModelCache() {
+    Object.keys(MODEL_CACHE).forEach(function (k) { delete MODEL_CACHE[k]; });
+  }
+
+  function priceNumber(value) {
+    if (typeof value === 'number' && isFinite(value)) return value;
+    if (typeof value === 'string' && value.trim() !== '' && isFinite(Number(value))) return Number(value);
+    return null;
+  }
+
+  /** Descarta modelos que no producen texto (embeddings, imagen, audio, etc.). */
+  function isNonTextModel(id) {
+    return /embedding|whisper|tts|dall-e|davinci|moderation|audio|image|vision-ocr|transcribe|rerank|realtime|sora|veo|imagen|stable-diffusion|clip|guard/i
+      .test(String(id || ''));
+  }
+
+  /** OpenRouter: gratis primero y luego por precio combinado por 1M de tokens. */
+  function normalizeOpenRouterModels(payload) {
+    const list = payload && Array.isArray(payload.data) ? payload.data : (Array.isArray(payload) ? payload : []);
+    const models = [];
+    list.forEach(function (item) {
+      if (!item || typeof item !== 'object') return;
+      const id = String(item.id || '').trim();
+      if (!id || isNonTextModel(id)) return;
+      const arch = item.architecture && typeof item.architecture === 'object' ? item.architecture : {};
+      const outMods = Array.isArray(arch.output_modalities) ? arch.output_modalities : [];
+      const modality = String(arch.modality || '').replace(/\s+/g, '');
+      let textOut = true;
+      if (outMods.length) {
+        textOut = outMods.indexOf('text') >= 0 && outMods.every(function (m) { return m === 'text'; });
+      } else if (modality) {
+        textOut = modality.split('->').pop() === 'text';
+      }
+      if (!textOut) return;
+      const pricing = item.pricing && typeof item.pricing === 'object' ? item.pricing : {};
+      const promptPrice = priceNumber(pricing.prompt);
+      const completionPrice = priceNumber(pricing.completion);
+      const pricePer1M = (promptPrice != null || completionPrice != null)
+        ? ((promptPrice || 0) + (completionPrice || 0)) * 1e6
+        : null;
+      const free = pricePer1M != null ? pricePer1M <= 0 : /:free$/i.test(id);
+      models.push({
+        id,
+        name: String(item.name || id),
+        provider: id.split('/')[0] || '',
+        context: numOrNull(item.context_length),
+        promptPrice,
+        completionPrice,
+        pricePer1M,
+        free
+      });
+    });
+    models.sort(function (a, b) {
+      if (a.free !== b.free) return a.free ? -1 : 1;
+      const pa = a.pricePer1M == null ? Infinity : a.pricePer1M;
+      const pb = b.pricePer1M == null ? Infinity : b.pricePer1M;
+      if (pa !== pb) return pa - pb;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+    return models;
+  }
+
+  /** Pollinations: modelos gratuitos sin clave (incluye alias como «openai»). */
+  function normalizePollinationsModels(payload) {
+    const list = Array.isArray(payload) ? payload
+      : (payload && Array.isArray(payload.data) ? payload.data
+        : (payload && Array.isArray(payload.models) ? payload.models : []));
+    const models = [];
+    list.forEach(function (item) {
+      let id = '';
+      let name = '';
+      let context = null;
+      let aliases = [];
+      if (typeof item === 'string') {
+        id = item.trim();
+        name = id;
+      } else if (item && typeof item === 'object') {
+        id = String(item.name || item.id || '').trim();
+        name = String(item.description ? (item.name || item.id) : (item.name || item.id || '')).trim();
+        context = numOrNull(item.context_length || item.context);
+        aliases = Array.isArray(item.aliases) ? item.aliases : [];
+        const out = Array.isArray(item.output_modalities) ? item.output_modalities : [];
+        if (out.length && out.indexOf('text') < 0) return;
+      }
+      if (!id) return;
+      const entry = { id, name: name || id, provider: 'pollinations', context, promptPrice: 0, completionPrice: 0, pricePer1M: 0, free: true };
+      models.push(entry);
+      aliases.forEach(function (alias) {
+        const a = String(alias || '').trim();
+        if (!a || a === id) return;
+        if (models.some(function (m) { return m.id === a; })) return;
+        models.push({ id: a, name: (name || id) + ' (alias)', provider: 'pollinations', context, promptPrice: 0, completionPrice: 0, pricePer1M: 0, free: true, alias: true });
+      });
+    });
+    models.sort(function (a, b) { return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0); });
+    return models;
+  }
+
+  function normalizeGeminiModels(payload) {
+    const list = payload && Array.isArray(payload.models) ? payload.models
+      : (payload && Array.isArray(payload.data) ? payload.data : (Array.isArray(payload) ? payload : []));
+    const models = [];
+    list.forEach(function (item) {
+      if (!item || typeof item !== 'object') return;
+      const methods = Array.isArray(item.supportedGenerationMethods) ? item.supportedGenerationMethods : [];
+      if (methods.length && methods.indexOf('generateContent') < 0) return;
+      const id = String(item.name || item.id || '').replace(/^models\//, '').trim();
+      if (!id || isNonTextModel(id)) return;
+      models.push({
+        id,
+        name: String(item.displayName || item.display_name || id),
+        provider: 'gemini',
+        context: numOrNull(item.inputTokenLimit || item.context_length),
+        promptPrice: null,
+        completionPrice: null,
+        pricePer1M: null,
+        free: false
+      });
+    });
+    models.sort(function (a, b) { return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0); });
+    return models;
+  }
+
+  function normalizeGenericModels(payload, providerId) {
+    const list = Array.isArray(payload) ? payload
+      : (payload && Array.isArray(payload.data) ? payload.data
+        : (payload && Array.isArray(payload.models) ? payload.models : []));
+    const models = [];
+    list.forEach(function (item) {
+      if (!item) return;
+      let id = '';
+      let name = '';
+      let context = null;
+      if (typeof item === 'string') {
+        id = item.trim();
+        name = id;
+      } else {
+        id = String(item.id || item.name || item.model || '').replace(/^models\//, '').trim();
+        name = String(item.display_name || item.displayName || item.name || item.id || '').trim();
+        context = numOrNull(item.context_length || item.context_window || item.max_context_length || item.inputTokenLimit);
+      }
+      if (!id || isNonTextModel(id)) return;
+      models.push({
+        id,
+        name: name || id,
+        provider: providerId,
+        context,
+        promptPrice: null,
+        completionPrice: null,
+        pricePer1M: null,
+        free: false
+      });
+    });
+    models.sort(function (a, b) { return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0); });
+    return models;
+  }
+
+  function normalizeModelsPayload(meta, payload) {
+    if (!meta) return [];
+    if (meta.id === 'openrouter') return normalizeOpenRouterModels(payload);
+    if (meta.id === 'pollinations') return normalizePollinationsModels(payload);
+    if (meta.id === 'gemini') return normalizeGeminiModels(payload);
+    return normalizeGenericModels(payload, meta.id);
+  }
+
+  function getCurrentAiSettings() {
+    if (state.ctx && typeof state.ctx.getSettings === 'function') {
+      try {
+        const all = state.ctx.getSettings();
+        if (all && all.ai && typeof all.ai === 'object') return all.ai;
+      } catch (_) { /* sin ajustes */ }
+    }
+    return null;
+  }
+
+  /** Config efectiva para listar modelos (no exige que sea el proveedor activo). */
+  function resolveProviderConfig(providerId, config) {
+    const meta = providerMeta(providerId);
+    const src = config && typeof config === 'object' ? config : {};
+    const srcProvider = src.provider ? normalizeProviderId(src.provider) : '';
+    const srcMatches = srcProvider ? srcProvider === meta.id : true;
+    const current = getCurrentAiSettings();
+    const sameCurrent = !!(current && normalizeProviderId(current.provider) === meta.id);
+    const pick = function (key) {
+      if (srcMatches && src[key] != null && src[key] !== '') return src[key];
+      if (sameCurrent && current[key] != null) return current[key];
+      return '';
+    };
+    return normalizeProviderConfig({
+      provider: meta.id,
+      baseUrl: pick('baseUrl'),
+      apiKey: pick('apiKey'),
+      model: pick('model'),
+      temperature: pick('temperature'),
+      maxTokens: pick('maxTokens')
+    });
+  }
+
+  function listModelsMissing(cfg, meta) {
+    const out = [];
+    if (!cfg.baseUrl) out.push('la URL base');
+    const publicCatalog = meta.id === 'openrouter' || meta.id === 'pollinations';
+    if (!publicCatalog && !meta.noKey && !cfg.apiKey) out.push('la clave de API');
+    return out;
+  }
+
+  function modelsRequestFor(meta, cfg) {
+    const base = normalizeBaseUrl(meta.id, cfg.baseUrl);
+    const headers = {};
+    let url = '';
+    if (meta.id === 'openrouter') {
+      url = 'https://openrouter.ai/api/v1/models';
+    } else if (meta.id === 'pollinations') {
+      url = 'https://text.pollinations.ai/models';
+    } else if (meta.id === 'gemini') {
+      url = base + '/models?key=' + encodeURIComponent(cfg.apiKey || '');
+    } else if (meta.id === 'anthropic') {
+      url = anthropicUrl(base).replace(/\/v1\/messages$/i, '/v1/models');
+      headers['x-api-key'] = cfg.apiKey || '';
+      headers['anthropic-version'] = ANTHROPIC_VERSION;
+      headers['anthropic-dangerous-direct-browser-access'] = 'true';
+    } else if (meta.id === 'ollama') {
+      url = base.replace(/\/v1$/i, '') + '/api/tags';
+    } else {
+      url = base + '/models';
+      if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
+    }
+    return { url, headers };
+  }
+
+  function modelsNote(meta) {
+    if (!meta) return '';
+    if (meta.id === 'openrouter') return 'Catálogo público de OpenRouter: gratis primero y luego el precio por 1M de tokens. Cambia a menudo.';
+    if (meta.id === 'pollinations') return 'Modelos gratuitos sin clave de Pollinations (servicio público con límites).';
+    if (meta.id === 'ollama') return 'Modelos instalados en tu Ollama local (gratis).';
+    return 'Lista del proveedor; el precio depende de tu cuenta (consulta su web).';
+  }
+
+  function modelsHttpError(status, meta) {
+    const label = meta && meta.label ? meta.label : 'el proveedor';
+    const keyHint = meta && meta.keyUrl ? ' Consigue o revisa la clave en ' + meta.keyUrl + '.' : '';
+    if (status === 401 || status === 403) return 'Clave de API inválida o sin permisos para listar los modelos de ' + label + '.' + keyHint;
+    if (status === 404) return 'El proveedor no expone el listado de modelos en esa URL. Escribe el modelo a mano.';
+    if (status === 429) return 'Límite de peticiones al consultar modelos (HTTP 429). Espera un momento.';
+    if (status >= 500) return 'El proveedor está fallando al listar modelos (HTTP ' + status + '). Reintenta más tarde.';
+    return 'No se pudieron listar los modelos de ' + label + ' (HTTP ' + status + ').';
+  }
+
+  /**
+   * Lista modelos de un proveedor con caché de 10 min.
+   * @param {string} providerId id del catálogo
+   * @param {object} [config] configuración ai (o campos sueltos del proveedor)
+   * @param {object} [opts] {force, fetchImpl, timeoutMs} (los dos últimos, solo tests)
+   * @returns {Promise<{ok, models, source, cached, error, note}>}
+   */
+  async function listModels(providerId, config, opts) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    let meta = providerMeta(providerId);
+    try {
+      if (meta.id === 'none') {
+        return { ok: true, models: [], source: 'local', cached: false, error: null, note: 'El motor local no usa modelos externos.' };
+      }
+      const cfg = resolveProviderConfig(meta.id, config);
+      const missing = listModelsMissing(cfg, meta);
+      if (missing.length) {
+        return {
+          ok: false, models: [], source: meta.id, cached: false,
+          error: 'Falta configurar ' + joinSpanish(missing) + ' en Ajustes → IA para listar modelos.',
+          note: modelsNote(meta)
+        };
+      }
+      const cacheKey = meta.id + '|' + cfg.baseUrl;
+      const hit = MODEL_CACHE[cacheKey];
+      if (!safeOpts.force && hit && (Date.now() - hit.at) < MODEL_CACHE_MS) {
+        return Object.assign({}, hit.value, { cached: true });
+      }
+      const fetchFn = safeOpts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+      if (!fetchFn) {
+        return { ok: false, models: [], source: meta.id, cached: false, error: 'Este navegador no permite peticiones fetch.', note: modelsNote(meta) };
+      }
+      const req = modelsRequestFor(meta, cfg);
+      if (!req.url) {
+        return { ok: false, models: [], source: meta.id, cached: false, error: 'Falta la URL base del proveedor.', note: modelsNote(meta) };
+      }
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timeoutMs = numOrNull(safeOpts.timeoutMs) != null ? Math.max(100, safeOpts.timeoutMs) : MODELS_TIMEOUT_MS;
+      let timedOut = false;
+      const timer = controller ? setTimeout(function () {
+        timedOut = true;
+        try { controller.abort(); } catch (_) { /* ignorar */ }
+      }, timeoutMs) : null;
+      try {
+        const res = await fetchFn(req.url, {
+          method: 'GET',
+          headers: req.headers,
+          signal: controller ? controller.signal : undefined
+        });
+        const status = res && typeof res.status === 'number' ? res.status : 0;
+        let raw = '';
+        try { raw = typeof res.text === 'function' ? await res.text() : ''; } catch (_) { raw = ''; }
+        if (!res || res.ok !== true) {
+          return { ok: false, models: [], source: meta.id, cached: false, error: modelsHttpError(status, meta), note: modelsNote(meta) };
+        }
+        let payload = null;
+        try { payload = JSON.parse(raw); } catch (_) { payload = null; }
+        const models = normalizeModelsPayload(meta, payload);
+        if (!models.length) {
+          return { ok: false, models: [], source: meta.id, cached: false, error: 'El proveedor no devolvió modelos utilizables. Escribe el modelo a mano.', note: modelsNote(meta) };
+        }
+        const value = { ok: true, models, source: meta.id, cached: false, error: null, note: modelsNote(meta) };
+        MODEL_CACHE[cacheKey] = { at: Date.now(), value };
+        return value;
+      } catch (err) {
+        if (timedOut) {
+          return { ok: false, models: [], source: meta.id, cached: false, error: 'El proveedor no respondió al listar modelos (timeout de ' + Math.round(timeoutMs / 1000) + ' s).', note: modelsNote(meta) };
+        }
+        return {
+          ok: false, models: [], source: meta.id, cached: false,
+          error: 'No se pudo consultar el catálogo de ' + meta.label + ' (red o CORS).' +
+            (meta.corsHint ? ' ' + meta.corsHint : '') + ' Puedes escribir el modelo a mano.',
+          note: modelsNote(meta)
+        };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch (err) {
+      return {
+        ok: false, models: [], source: meta ? meta.id : String(providerId || ''), cached: false,
+        error: 'Error inesperado al listar modelos: ' + String((err && err.message) || err),
+        note: ''
+      };
+    }
+  }
+
+  /** Primer modelo gratuito del catálogo OpenRouter (para auto-fallback). */
+  async function findOpenRouterFallback(cfg, opts) {
+    try {
+      const res = await listModels('openrouter', cfg, {
+        fetchImpl: opts && opts.fetchImpl,
+        timeoutMs: opts && opts.timeoutMs
+      });
+      if (!res || !res.ok || !Array.isArray(res.models)) return '';
+      const current = String((cfg && cfg.model) || '');
+      const pick = res.models.filter(function (m) { return m && m.id && m.id !== current && m.free; })[0] ||
+        res.models.filter(function (m) { return m && m.id && m.id !== current; })[0];
+      return pick ? String(pick.id) : '';
+    } catch (_) {
+      return '';
     }
   }
 
@@ -21797,7 +22877,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     refs.reco = mk('div', { class: 'ai-reco hidden' },
       mk('span', { class: 'ai-reco-text' },
         mk('strong', { text: 'Empieza gratis: ' }),
-        'OpenRouter (modelos «:free»), Google Gemini (nivel gratuito) y Groq (límite generoso).'),
+        'Pollinations (gratis sin clave, 1 respuesta/45 s), OpenRouter (modelos «:free») y Gemini/Groq (nivel gratuito).'),
       mk('button', {
         class: 'btn sm ghost',
         attrs: { type: 'button' },
@@ -21938,13 +23018,15 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
    * API pública
    * ============================================================ */
   IV.AI = {
-    VERSION: '1.1.0',
+    VERSION: '1.2.0',
     /** Catálogo ordenado de proveedores (gratis/local → pago barato → premium). */
     PROVIDERS: PROVIDERS,
     /** Entrada del catálogo para un id (con alias y fallback). */
     providerMeta: providerMeta,
     /** Prueba mínima de un proveedor: {ok, status, ms, message, model, provider}. */
     probeProvider: probeProvider,
+    /** Lista modelos gratis/económicos: {ok, models, source, cached, error, note}. */
+    listModels: listModels,
     mount: mount,
     buildReport: buildReport,
     localAnswer: localAnswer,
@@ -21976,6 +23058,28 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       probeRequestSpec: probeRequestSpec,
       probeResponseText: probeResponseText,
       requestLLM: requestLLM,
+      listModels: listModels,
+      clearModelCache: clearModelCache,
+      findOpenRouterFallback: findOpenRouterFallback,
+      MODEL_CACHE_MS: MODEL_CACHE_MS,
+      MODELS_TIMEOUT_MS: MODELS_TIMEOUT_MS,
+      normalizeOpenRouterModels: normalizeOpenRouterModels,
+      normalizePollinationsModels: normalizePollinationsModels,
+      normalizeModelsOpenRouter: normalizeOpenRouterModels,
+      normalizeModelsPollinations: normalizePollinationsModels,
+      normalizeModelsGemini: normalizeGeminiModels,
+      normalizeModelsGeneric: normalizeGenericModels,
+      normalizeGeminiModels: normalizeGeminiModels,
+      normalizeGenericModels: normalizeGenericModels,
+      normalizeModelsPayload: normalizeModelsPayload,
+      resolveProviderConfig: resolveProviderConfig,
+      modelsRequestFor: modelsRequestFor,
+      modelsNote: modelsNote,
+      modelsHttpError: modelsHttpError,
+      priceNumber: priceNumber,
+      isNonTextModel: isNonTextModel,
+      isFreeLimitMessage: isFreeLimitMessage,
+      pollinationsUrl: pollinationsUrl,
       llmErrorMarkdown: llmErrorMarkdown,
       buildCards: buildCards,
       buildPlan: buildPlan,
@@ -22033,7 +23137,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   /* Catálogo de respaldo de proveedores de IA. IV.AI.PROVIDERS (js/ai.js) tiene prioridad. */
   const FALLBACK_AI_PROVIDERS = [
     { id: 'none', label: 'Motor local (sin clave)', kind: 'none', tier: 'local', rank: 0, baseUrl: '', model: '', models: [], priceLabel: 'Gratis', noKey: true, note: 'Análisis técnico y fundamental calculado en tu navegador, sin internet ni claves.' },
-    { id: 'openrouter', label: 'OpenRouter', kind: 'openai', tier: 'free', rank: 1, baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat-v3-0324:free', models: ['deepseek/deepseek-chat-v3-0324:free', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.0-flash-exp:free'], priceLabel: 'Gratis', keyUrl: 'https://openrouter.ai/keys', note: 'Muchos modelos gratuitos con límite diario. Suele permitir CORS desde el navegador.' },
+    { id: 'pollinations', label: 'Pollinations (gratis, sin clave)', kind: 'pollinations', tier: 'free', rank: 1, baseUrl: 'https://text.pollinations.ai/openai', model: 'openai', models: ['openai'], priceLabel: 'Gratis', noKey: true, note: 'Servicio público gratuito: funciona sin clave ni configuración (con límites de uso).' },
+    { id: 'openrouter', label: 'OpenRouter', kind: 'openai', tier: 'free', rank: 2, baseUrl: 'https://openrouter.ai/api/v1', model: 'baidu/ernie-5.5-flash-preview:free', models: ['baidu/ernie-5.5-flash-preview:free', 'recursive/flint-v1.1:free', 'liquid/lfm-3-1.7b:free'], priceLabel: 'Gratis', keyUrl: 'https://openrouter.ai/keys', note: 'Muchos modelos gratuitos con límite diario. El catálogo cambia: usa «Buscar modelos».' },
     { id: 'gemini', label: 'Google Gemini', kind: 'gemini', tier: 'free', rank: 2, baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash', models: ['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash'], priceLabel: 'Gratis (nivel)', keyUrl: 'https://aistudio.google.com/apikey', note: 'Nivel gratuito con límite por minuto; CORS permitido.' },
     { id: 'groq', label: 'Groq', kind: 'openai', tier: 'free', rank: 3, baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'], priceLabel: 'Gratis (nivel)', keyUrl: 'https://console.groq.com/keys', note: 'Nivel gratuito generoso y respuestas muy rápidas.' },
     { id: 'github', label: 'GitHub Models', kind: 'openai', tier: 'free', rank: 4, baseUrl: 'https://models.inference.ai.azure.com', model: 'gpt-4o-mini', models: ['gpt-4o-mini', 'gpt-4o', 'Llama-3.3-70B-Instruct'], priceLabel: 'Gratis (cuota)', keyUrl: 'https://github.com/settings/tokens', note: 'Usa un token de GitHub con permiso models:read; cuota gratuita limitada.' },
@@ -22084,6 +23189,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   let lastDataInfo = { source: '—', demo: false, updatedAt: 0, count: 0, error: '' };
   let settingsRendered = false;
   let pickerOpen = false;
+  let modelBrowserOpen = false;
   let lastErrToast = 0;
   let appliedViewMode = null;
   const SESSION_AI_KEY = 'invertrack.aiKey.session';
@@ -22105,6 +23211,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
         viewMode: 'auto',
         market: {
           cryptoHost: 'api.binance.com',
+          cryptoSource: 'auto',
           stockProvider: 'auto',
           twelveKey: '',
           finnhubKey: '',
@@ -23860,17 +24967,28 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       opt('api.binance.us', mk.cryptoHost, 'api.binance.us (EE. UU.)')
     ), 'Si Binance no responde en tu país, prueba otro servidor.');
 
+    const cryptoSourceField = field('Proveedor de criptomonedas', el('select', {
+      class: 'select',
+      attrs: { id: 'cryptoSel' },
+      onchange: function (e) { updateMarket({ cryptoSource: e.target.value }); }
+    },
+      opt('auto', mk.cryptoSource, 'Automático (Binance y, si falla, Coinbase)'),
+      opt('binance', mk.cryptoSource, 'Binance (WebSocket en tiempo real)'),
+      opt('coinbase', mk.cryptoSource, 'Coinbase Exchange (sin clave; datos públicos)')
+    ), 'Coinbase es gratis y sin clave; también ofrece acciones, pero su API pública de acciones depende de tu región/cuenta.');
+
     const providerField = field('Proveedor para acciones, índices y divisas', el('select', {
       class: 'select',
       onchange: function (e) { updateMarket({ stockProvider: e.target.value }); }
     },
-      opt('auto', mk.stockProvider, 'Automático (Twelve Data → Finnhub → Alpha Vantage → Yahoo → demo)'),
+      opt('auto', mk.stockProvider, 'Automático (Twelve Data → Finnhub → Alpha Vantage → Yahoo → Coinbase → demo)'),
       opt('twelvedata', mk.stockProvider, 'Twelve Data (clave gratuita · 800/día)'),
       opt('finnhub', mk.stockProvider, 'Finnhub (clave gratuita · 60/min)'),
       opt('alphavantage', mk.stockProvider, 'Alpha Vantage (clave gratuita · 25/día)'),
+      opt('coinbase', mk.stockProvider, 'Coinbase (acciones; según región/cuenta, vía proxy)'),
       opt('yahoo', mk.stockProvider, 'Yahoo Finance (vía proxy CORS, sin clave)'),
       opt('demo', mk.stockProvider, 'Solo datos demo')
-    ), 'Las criptomonedas usan Binance y no necesitan clave. Puedes configurar varias claves gratuitas: Auto usará la primera disponible.');
+    ), 'Las criptomonedas usan Binance/Coinbase y no necesitan clave. Puedes configurar varias claves gratuitas: Auto usará la primera disponible.');
 
     const twelveField = field('Clave de Twelve Data (gratis)', el('input', {
       class: 'input', type: 'text', placeholder: 'API key de twelvedata.com', value: mk.twelveKey || '',
@@ -23966,6 +25084,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 
     host.appendChild(el('div', { class: 'section-title', style: { marginTop: '16px' } }, 'Datos de mercado'));
     host.appendChild(cryptoHostField);
+    host.appendChild(cryptoSourceField);
     host.appendChild(providerField);
     host.appendChild(twelveField);
     host.appendChild(finnhubField);
@@ -24027,13 +25146,13 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     const nodes = [];
     const list = aiProviders();
     const selected = aiProviderById(ai.provider);
-    const recOrder = ['openrouter', 'gemini', 'groq', 'github', 'mistral', 'cerebras', 'ollama'];
+    const recOrder = ['pollinations', 'openrouter', 'gemini', 'groq', 'github', 'mistral', 'cerebras', 'ollama'];
     const freeList = list.filter(function (p) { return p.tier === 'free'; })
       .sort(function (a, b) {
         const ia = recOrder.indexOf(a.id); const ib = recOrder.indexOf(b.id);
         return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
       })
-      .slice(0, 4);
+      .slice(0, 5);
     if (!freeList.length) freeList.push.apply(freeList, list.filter(isFreeProvider).filter(function (p) { return p.id !== 'none'; }).slice(0, 4));
 
     /* Recomendación: gratis primero */
@@ -24049,8 +25168,20 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     });
     nodes.push(el('div', { class: 'ai-rec' },
       el('div', { class: 'ai-rec-title', text: 'Empieza gratis (recomendado)' }),
-      el('div', { class: 'ai-rec-sub', text: 'Opciones con nivel gratuito o locales. Si necesitas más calidad o cuota, más abajo están las de pago ordenadas de la más económica a la más cara.' }),
-      el('div', { class: 'ai-rec-list' }, recItems)
+      el('div', { class: 'ai-rec-sub', text: 'Pollinations funciona sin clave ni configuración. El resto de opciones gratuitas requieren una clave gratuita; las de pago están ordenadas de la más económica a la más cara.' }),
+      el('div', { class: 'ai-rec-list' }, recItems),
+      el('div', { class: 'row', style: { marginTop: '8px', flexWrap: 'wrap' } },
+        el('button', {
+          class: 'btn sm', attrs: { id: 'btnFreeAi' },
+          title: 'Configurar Pollinations (gratis, sin clave)',
+          onclick: activateFreeAi
+        }, 'Activar IA gratis (sin clave)'),
+        el('button', {
+          class: 'btn ghost sm', attrs: { id: 'btnModelBrowserRec' },
+          title: 'Buscar modelos gratuitos y los más económicos',
+          onclick: function () { openModelBrowser(ai.provider); }
+        }, 'Buscar modelos gratis / económicos')
+      )
     ));
 
     /* Selector agrupado por tier */
@@ -24103,6 +25234,14 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       onchange: function (e) { updateSettings({ ai: { model: e.target.value.trim() } }); }
     });
     nodes.push(field('Modelo', el('div', {}, modelInput, datalist), 'Elige un modelo del proveedor. En los gratuitos suele haber el sufijo «:free».'));
+    nodes.push(el('div', { class: 'row', style: { marginTop: '6px', flexWrap: 'wrap' } },
+      el('button', {
+        class: 'btn ghost sm', attrs: { id: 'btnModelBrowser' },
+        title: 'Consulta el catálogo actual: modelos gratis y los más baratos',
+        onclick: function () { openModelBrowser(selected.id); }
+      }, 'Buscar modelos disponibles (gratis / más baratos)'),
+      el('span', { class: 'hint', text: 'El catálogo se consulta en vivo; los modelos gratuitos cambian con el tiempo.' })
+    ));
     if ((selected.models || []).length) {
       nodes.push(el('div', { class: 'model-chips' }, selected.models.map(function (m) {
         return el('button', {
@@ -24177,7 +25316,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       U.toast('La prueba de conexión requiere el módulo de IA actualizado.', 'warn', 4000);
       return;
     }
-    if (ai.provider && ai.provider !== 'none' && ai.provider !== 'ollama' && !ai.apiKey) {
+    const meta = aiProviderById(ai.provider);
+    if (ai.provider && ai.provider !== 'none' && ai.provider !== 'custom' && meta && !meta.noKey && !ai.apiKey) {
       U.toast('Escribe primero la clave de API del proveedor.', 'warn');
       return;
     }
@@ -24194,7 +25334,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
         ];
         if (!res.ok) {
           rows.push(el('div', { class: 'divider' }));
-          rows.push(el('p', { class: 'hint', text: 'Si el detalle menciona CORS, prueba otro proveedor (OpenRouter/Gemini suelen permitirlo), un proxy propio o desactiva temporalmente el bloqueador del navegador. Revisa también que el modelo exista y que la clave tenga crédito.' }));
+          rows.push(el('p', { class: 'hint', text: 'Si el detalle menciona CORS, prueba Pollinations (gratis, sin clave) u OpenRouter, un proxy propio o desactiva temporalmente el bloqueador del navegador. Revisa también que el modelo exista (usa «Buscar modelos») y que la clave tenga crédito.' }));
+          rows.push(el('button', { class: 'btn ghost sm', onclick: function () { openModelBrowser(ai.provider); } }, 'Buscar modelos disponibles'));
         }
         U.modal({ title: 'Prueba de conexión de IA', body: el('div', { class: 'col' }, rows), actions: [{ label: 'Cerrar', kind: 'primary' }] });
       }, function (err) {
@@ -24203,6 +25344,194 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     } catch (e) {
       U.toast('No se pudo probar la conexión: ' + e.message, 'error');
     }
+  }
+
+  /* ============================================================
+   * IA gratis y buscador de modelos (SPEC §29)
+   * ============================================================ */
+  function activateFreeAi() {
+    const meta = aiProviderById('pollinations');
+    if (!meta || meta.id !== 'pollinations') {
+      U.toast('El proveedor gratuito Pollinations no está disponible en este módulo de IA.', 'warn', 4500);
+      return;
+    }
+    state.settings.ai.provider = 'pollinations';
+    state.settings.ai.baseUrl = meta.baseUrl || 'https://text.pollinations.ai/openai';
+    state.settings.ai.model = meta.model || 'openai';
+    saveState();
+    U.bus.emit('app:settings', { settings: state.settings });
+    renderSettings();
+    U.toast('IA gratuita activada: ' + meta.label + '. Pulsa «Probar la conexión de IA» o pregunta en la pestaña IA.', 'success', 5200);
+  }
+
+  function modelPriceLabel(m) {
+    if (!m || m.pricePer1M == null || !isFinite(m.pricePer1M)) return 'según proveedor';
+    const v = Number(m.pricePer1M);
+    if (v <= 0) return 'Gratis';
+    if (v < 0.01) return '$' + v.toFixed(4) + ' / 1M';
+    if (v < 1) return '$' + v.toFixed(3) + ' / 1M';
+    return '$' + v.toFixed(2) + ' / 1M';
+  }
+
+  function openModelBrowser(initialSource) {
+    if (!IV.AI || typeof IV.AI.listModels !== 'function') {
+      U.toast('El buscador de modelos se activará al recargar con el módulo de IA actualizado.', 'warn', 4500);
+      return;
+    }
+    if (modelBrowserOpen) return;
+    modelBrowserOpen = true;
+    const ai = state.settings.ai;
+    const sources = [
+      { id: 'openrouter', label: 'OpenRouter · gratis y pago (público, sin clave)' },
+      { id: 'pollinations', label: 'Pollinations · gratis sin clave' },
+      { id: 'gemini', label: 'Google Gemini (requiere clave)' },
+      { id: 'groq', label: 'Groq (requiere clave)' },
+      { id: 'openai', label: 'OpenAI (requiere clave)' },
+      { id: 'anthropic', label: 'Anthropic Claude (requiere clave)' },
+      { id: 'mistral', label: 'Mistral (requiere clave)' },
+      { id: 'cerebras', label: 'Cerebras (requiere clave)' }
+    ];
+    const start = sources.some(function (s) { return s.id === initialSource; }) ? initialSource : 'openrouter';
+    let currentSource = start;
+    let models = [];
+
+    const sourceSelect = el('select', {
+      class: 'select', attrs: { id: 'mbSource' },
+      onchange: function (e) { load(e.target.value, false); }
+    }, sources.map(function (s) { return el('option', { value: s.id, selected: s.id === start }, s.label); }));
+
+    const searchInput = el('input', {
+      class: 'input', type: 'search', placeholder: 'Filtrar por nombre o id (ej. free, llama, gpt)…',
+      attrs: { id: 'mbSearch' }
+    });
+    const onlyFree = el('input', { type: 'checkbox', checked: start === 'pollinations' });
+    const statusNode = el('div', { class: 'hint', attrs: { id: 'mbStatus' }, text: 'Consultando catálogo…' });
+    const listNode = el('div', { class: 'mb-list', attrs: { id: 'mbList' } });
+    const keyNode = el('div', { class: 'ai-provider-links' });
+
+    function renderList() {
+      U.clear(listNode);
+      const q = String(searchInput.value || '').trim().toLowerCase();
+      let filtered = models.filter(function (m) {
+        if (!m || !m.id) return false;
+        if (!q) return true;
+        return (String(m.id) + ' ' + String(m.name || '') + ' ' + String(m.provider || '')).toLowerCase().indexOf(q) >= 0;
+      });
+      if (onlyFree.checked) filtered = filtered.filter(function (m) { return m.free; });
+      if (!filtered.length) {
+        listNode.appendChild(el('div', { class: 'hint', text: models.length ? 'Sin resultados con ese filtro.' : 'No hay modelos disponibles. Prueba otra fuente o cambia la red.' }));
+        return;
+      }
+      const free = filtered.filter(function (m) { return m.free; });
+      const paid = filtered.filter(function (m) { return !m.free; }).sort(function (a, b) {
+        return (a.pricePer1M == null ? Infinity : a.pricePer1M) - (b.pricePer1M == null ? Infinity : b.pricePer1M);
+      });
+      function addSection(title, arr, limit) {
+        if (!arr.length) return;
+        listNode.appendChild(el('div', { class: 'mb-section-title', text: title + ' · ' + arr.length + (arr.length > limit ? ' (mostrando ' + limit + ')' : '') }));
+        arr.slice(0, limit).forEach(function (m) {
+          listNode.appendChild(el('div', { class: 'mb-row' },
+            el('div', { class: 'mb-main' },
+              el('div', { class: 'mb-name', text: m.name || m.id }),
+              el('div', { class: 'mb-id', text: m.id }),
+              el('div', { class: 'mb-meta', text: (m.context ? Math.round(m.context / 1000) + 'k contexto' : '') + (m.provider ? ' · ' + m.provider : '') })
+            ),
+            el('div', { class: 'mb-side' },
+              el('span', { class: 'mb-price' + (m.free ? ' free' : ''), text: modelPriceLabel(m) }),
+              el('button', {
+                class: 'btn ghost sm', title: 'Usar este modelo',
+                onclick: function () { useModel(currentSource, m); }
+              }, 'Usar')
+            )
+          ));
+        });
+      }
+      addSection('Gratis', free, onlyFree.checked ? 80 : 4);
+      if (!onlyFree.checked) addSection('Más económicos (precio por 1M de tokens)', paid, 40);
+    }
+
+    function updateKeyNode(src) {
+      U.clear(keyNode);
+      const meta = aiProviderById(src);
+      if (meta && meta.keyUrl) {
+        keyNode.appendChild(el('span', { class: 'hint', text: 'Necesitas una clave gratuita de ' + meta.label + ': ' }));
+        keyNode.appendChild(el('a', { href: meta.keyUrl, target: '_blank', rel: 'noopener noreferrer' }, meta.keyUrl));
+      }
+    }
+
+    function load(src, force) {
+      currentSource = src;
+      const meta = aiProviderById(src);
+      updateKeyNode(src);
+      if (!meta || meta.id === 'none') { statusNode.textContent = 'Fuente no válida.'; U.clear(listNode); return; }
+      const needsKey = !meta.noKey && src !== 'openrouter' && src !== 'pollinations';
+      if (needsKey && !ai.apiKey) {
+        U.clear(listNode);
+        statusNode.textContent = 'Falta la clave de ' + meta.label + '. Añádela en Ajustes → IA y vuelve a intentarlo.';
+        return;
+      }
+      statusNode.textContent = 'Consultando modelos de ' + meta.label + '…';
+      U.clear(listNode);
+      Promise.resolve(IV.AI.listModels(src, ai, { force: !!force })).then(function (res) {
+        res = res || {};
+        if (!res.ok) {
+          models = [];
+          statusNode.textContent = 'No se pudo consultar el catálogo: ' + (res.error || 'error desconocido');
+          return;
+        }
+        models = Array.isArray(res.models) ? res.models : [];
+        statusNode.textContent = models.length + ' modelos · ' + (res.cached ? 'caché' : 'en vivo') + (res.note ? ' · ' + res.note : '');
+        onlyFree.checked = src === 'pollinations';
+        renderList();
+      }).catch(function (err) {
+        models = [];
+        statusNode.textContent = 'Error al consultar: ' + (err && err.message ? err.message : err);
+      });
+    }
+
+    function useModel(src, m) {
+      const meta = aiProviderById(src);
+      state.settings.ai.provider = src;
+      if (meta && meta.baseUrl) state.settings.ai.baseUrl = meta.baseUrl;
+      state.settings.ai.model = m.id;
+      saveState();
+      U.bus.emit('app:settings', { settings: state.settings });
+      try { api.close(); } catch (_) { /* ignore */ }
+      renderSettings();
+      if (src === 'openrouter' && !state.settings.ai.apiKey) {
+        U.toast('Modelo «' + m.id + '» seleccionado. Pega tu clave gratuita de OpenRouter en Ajustes → IA para usarlo.', 'warn', 5400);
+      } else {
+        U.toast('Modelo seleccionado: ' + m.id, 'success', 2600);
+      }
+    }
+
+    searchInput.addEventListener('input', renderList);
+    onlyFree.addEventListener('change', renderList);
+
+    const body = el('div', {},
+      el('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', alignItems: 'flex-end' } },
+        el('div', { class: 'grow' }, el('label', { class: 'field-label', text: 'Fuente' }), sourceSelect),
+        el('label', { class: 'switch', style: { marginTop: '18px' } },
+          onlyFree, el('span', { class: 'track' }), el('span', { text: 'Solo gratis' })
+        )
+      ),
+      el('div', { style: { marginTop: '10px' } }, searchInput),
+      statusNode,
+      listNode,
+      keyNode,
+      el('p', { class: 'hint', style: { marginTop: '10px' }, text: 'OpenRouter publica qué modelos son gratuitos y su precio por millón de tokens; el catálogo cambia a menudo. Los modelos de pago se ordenan del más barato al más caro. Elegir un modelo no compra nada: solo lo configura.' })
+    );
+    const api = U.modal({
+      title: 'Buscar modelos de IA · gratis y más económicos',
+      body: body,
+      width: '780px',
+      onClose: function () { modelBrowserOpen = false; },
+      actions: [
+        { label: 'Actualizar', kind: 'ghost', onClick: function () { load(currentSource, true); return false; } },
+        { label: 'Cerrar', kind: 'primary' }
+      ]
+    });
+    load(start, false);
   }
 
   function updateMarket(patch) {
@@ -24508,7 +25837,10 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     renderStylebar: renderStylebar,
     /* Último toque del precio de compra (SPEC §28) */
     computeLastTouches: computeLastTouches,
-    syncPositionRays: syncPositionRays
+    syncPositionRays: syncPositionRays,
+    /* IA gratis y buscador de modelos (SPEC §29) */
+    openModelBrowser: openModelBrowser,
+    activateFreeAi: activateFreeAi
   };
 
   // Arranque automático

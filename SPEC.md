@@ -928,3 +928,64 @@ El usuario quiere, además del rayo de entrada desde la compra, un **punto y lí
 - Persistencia: los campos viajan en los dibujos del símbolo y en el `.json`; son datos derivados y se recalculan en cada carga.
 - Tests: `computeLastTouches` (coincidencia exacta por high/low, última tras la compra, sin toques, velas malformadas), `syncPositionRays` con `lastTouchT/label` (alta/edición/borrado, persistencia, nota intacta) y smoke del arnés.
 
+---
+
+## 29. IA gratuita que funcione y buscador de modelos (gratis / más baratos)
+
+Problema del usuario: «los modelos gratuitos no funcionan, siempre me envía al modelo local»; quiere **buscar el modelo gratuito disponible o el de pago más barato**.
+
+Causas: el modelo por defecto de OpenRouter caduca (404 → fallback local), varios proveedores «gratis» exigen clave y su catálogo estático queda obsoleto, y algunos bloquean CORS. Solución:
+
+### 29.1 Proveedor gratuito sin clave: Pollinations (`js/ai.js`)
+
+- Nuevo proveedor `pollinations` (`tier:'free'`, `noKey:true`, `model:'openai'`):
+  - Endpoint OpenAI-compatible **sin streaming**: `POST https://text.pollinations.ai/openai` con `{model, messages, stream:false}`; respuesta JSON estándar (`choices[0].message.content`), se emite como un único delta. CORS verificado desde `file://`.
+  - `probeProvider` específico (POST mínimo) y `GET https://text.pollinations.ai/models` para la lista de modelos.
+  - Nota de servicio público/gratuito con límites; el modelo por defecto debe funcionar sin configurar nada.
+- En la UI se ofrece como primera opción **«Gratis sin clave»** con un botón para activarla en un clic.
+
+### 29.2 Buscador de modelos (`IV.AI.listModels`)
+
+- `listModels(providerId, config, opts) -> Promise<{ok, models, source, cached, error, note}>`, con `force` y caché ~10 min.
+- Normalizadores puros (expuestos en `_internal` para tests):
+  - **OpenRouter** (`GET https://openrouter.ai/api/v1/models`, público, sin clave): `{id, name, provider, context, promptPrice, completionPrice, pricePer1M, free}`; solo modelos de texto; **gratis primero** y luego **los más económicos** por precio combinado (prompt+completion por 1M tokens). Es la fuente principal para «gratis» y «de pago más barato» de todos los proveedores.
+  - **Pollinations** (`GET /models`): modelos gratuitos sin clave.
+  - **Gemini/Groq/OpenAI/Anthropic/Mistral/Cerebras/GitHub**: `GET .../models` con la clave del usuario; sin precio fiable (mostrar «según proveedor»), error claro si falta la clave.
+- **Auto-fallback OpenRouter**: si el chat devuelve 400/404 por modelo/endpoint no disponible, se consulta el catálogo (cacheado) y se reintenta **una vez** con el primer modelo gratuito disponible; se avisa con un toast («modelo anterior no disponible; usando X»).
+- Errores accionables: CORS/red ⇒ explicar que el proveedor bloquea el navegador y recomendar **Pollinations (sin clave)** u OpenRouter; modelo inexistente ⇒ recomendar el buscador.
+
+### 29.3 UI (`js/app.js` — Lead)
+
+- Ajustes → IA:
+  - Tarjeta «Empieza gratis (recomendado)» con **Pollinations (sin clave)** primero y botón «Usar»; aviso «Gratis sin configurar».
+  - Botón **«Buscar modelos gratis y económicos»** (`#btnModelBrowser`) junto al campo Modelo; abre un modal con:
+    - selector de fuente (OpenRouter público, Pollinations, y proveedores con clave configurada),
+    - buscador de texto,
+    - lista **Gratis** (precio 0, badge) y **Los más económicos** (precio por 1M tokens, orden ascendente), con botón **Usar** en cada fila (fija proveedor + modelo).
+    - enlace para crear la clave gratuita del proveedor y nota de que el catálogo cambia.
+  - Si se elige un modelo de OpenRouter sin clave, avisar de que hace falta la clave gratuita.
+  - `testAi` debe permitir probar proveedores `noKey` (Pollinations/Ollama).
+- El chat, al fallar, debe mostrar el error con sugerencias (sin ocultar el fallback local actual, que sigue disponible).
+
+---
+
+## 30. Coinbase en los datos de mercado
+
+El usuario pide incluir Coinbase porque también ofrece mercado de acciones. Verificado:
+
+- **Coinbase Exchange API** (`https://api.exchange.coinbase.com`): CORS permitido; `/products` (cripto), `/products/{id}/ticker`, `/products/{id}/stats`, `/products/{id}/candles?granularity=60|300|900|3600|21600|86400` (máx. ~300/350 por petición).
+- **Coinbase Advanced API** (`https://api.coinbase.com/api/v3/brokerage/market/...`): sin CORS directo (requiere proxy); incluye productos `product_type=EQUITY` y velas, pero la disponibilidad de acciones depende de región/cuenta (en la verificación `AAPL-USD` no está expuesto).
+
+### 30.1 `IV.Market` (data-dev)
+
+- `config.cryptoSource`: `'auto'` (Binance y, si falla, Coinbase), `'binance'`, `'coinbase'`.
+- Cripto: mapear `BTCUSDT → BTC-USD` (usar `/products` para elegir el par USD/USDC disponible), quotes con ticker+stats (`change = last-open`, `changePct`), velas con paginación hacia atrás para `limit` grandes, `4h` agregando desde `1h` y `1w` desde `1d`, caché/dedupe; `getStatus()` y catálogo con `coinbase`; `sources.coinbase` en los specs.
+- Acciones/ETF (`stockProvider:'coinbase'`, mejor esfuerzo): Advanced API vía `corsProxies`; candidatos `TICKER-USD`/`TICKER-USDC`, quote del producto y velas `ONE_*` (1w agregando 1d). Si 404/403, error claro «Coinbase no expone acciones en tu región/cuenta»; en `auto` seguir con Twelve Data→Finnhub→Alpha Vantage→Yahoo→demo.
+- No rompe si Coinbase no responde; se comporta como proveedor opcional.
+
+### 30.2 UI (`js/app.js` — Lead)
+
+- Ajustes → Datos de mercado: selector **«Proveedor de criptomonedas»** (`#cryptoSel`): Automático / Binance / Coinbase.
+- Selector de acciones incluye **«Coinbase (acciones; según región/cuenta, vía proxy)»**.
+- Texto claro de que Coinbase es gratuito y sin clave para cripto, y que el catálogo de acciones depende de la región/cuenta.
+
