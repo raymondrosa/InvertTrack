@@ -36,10 +36,11 @@ function test(name, fn) {
 /* ============================================================
  * 1. API pública expuesta
  * ============================================================ */
-test('IV.Portfolio expone mount/positions/refresh', function () {
+test('IV.Portfolio expone mount/positions/refresh/entryLines', function () {
   assert.strictEqual(typeof P.mount, 'function');
   assert.strictEqual(typeof P.positions, 'function');
   assert.strictEqual(typeof P.refresh, 'function');
+  assert.strictEqual(typeof P.entryLines, 'function');
   assert.ok(pc, 'falta IV.Portfolio.calc');
 });
 
@@ -54,6 +55,8 @@ test('IV.Alerts expone mount/items/linesFor/openCreate/refresh', function () {
 
 test('positions() e items() devuelven listas vacías antes de montar', function () {
   assert.deepStrictEqual(P.positions(), []);
+  assert.deepStrictEqual(P.entryLines(), []);
+  assert.deepStrictEqual(P.entryLines('BTCUSDT'), []);
   assert.deepStrictEqual(A.items(), []);
   assert.deepStrictEqual(A.linesFor('BTCUSDT'), []);
 });
@@ -291,6 +294,106 @@ test('sanitizeData normaliza efectivo, moneda y posiciones', function () {
   assert.strictEqual(data.currency, 'USD');
   assert.strictEqual(data.positions.length, 1);
   assert.deepStrictEqual(pc.sanitizeData(null), { cash: 0, currency: 'USD', positions: [] });
+});
+
+/* ============================================================
+ * 6-bis. Entradas de posición en el gráfico (SPEC §25)
+ * ============================================================ */
+test('showEntryRay se normaliza al cargar/importar (default false)', function () {
+  assert.strictEqual(
+    pc.sanitizePosition({ symbolId: 'AAA', qty: 1, avgPrice: 10 }).showEntryRay, false);
+  assert.strictEqual(
+    pc.sanitizePosition({ symbolId: 'AAA', qty: 1, avgPrice: 10, showEntryRay: true }).showEntryRay, true);
+  assert.strictEqual(
+    pc.sanitizePosition({ symbolId: 'AAA', qty: 1, avgPrice: 10, showEntryRay: 1 }).showEntryRay, false);
+  const data = pc.sanitizeData({
+    positions: [{ symbolId: 'AAA', qty: 1, avgPrice: 10, showEntryRay: true }]
+  });
+  assert.strictEqual(data.positions[0].showEntryRay, true);
+  const imported = pc.parseImport([
+    { symbolId: 'AAA', qty: 1, avgPrice: 10, showEntryRay: true },
+    { symbolId: 'BBB', qty: 2, avgPrice: 20 }
+  ]);
+  assert.strictEqual(imported.ok, true);
+  assert.strictEqual(imported.data.positions[0].showEntryRay, true);
+  assert.strictEqual(imported.data.positions[1].showEntryRay, false);
+  const legacy = pc.parseImport({ positions: [{ symbolId: 'CCC', qty: 1, avgPrice: 5 }] });
+  assert.strictEqual(legacy.ok, true);
+  assert.strictEqual(legacy.data.positions[0].showEntryRay, false);
+  const metrics = pc.positionMetrics(
+    { id: 'p', symbolId: 'AAA', qty: 1, avgPrice: 10, showEntryRay: true }, { price: 11 });
+  assert.strictEqual(metrics.showEntryRay, true);
+  assert.strictEqual(metrics.openedAt, null);
+});
+
+test('toggleEntryRay alterna la marca sin mutar la lista original', function () {
+  const base = [
+    { id: 'p1', symbolId: 'AAA', qty: 1, avgPrice: 10, showEntryRay: false },
+    { id: 'p2', symbolId: 'BBB', qty: 2, avgPrice: 20, showEntryRay: true }
+  ];
+  const on = pc.toggleEntryRay(base, 'p1');
+  assert.strictEqual(on.changed, true);
+  assert.strictEqual(on.positions[0].showEntryRay, true);
+  assert.strictEqual(on.positions[1].showEntryRay, true, 'no toca las demás');
+  assert.strictEqual(base[0].showEntryRay, false, 'no muta la entrada');
+  const off = pc.toggleEntryRay(on.positions, 'p1');
+  assert.strictEqual(off.changed, true);
+  assert.strictEqual(off.positions[0].showEntryRay, false);
+  const missing = pc.toggleEntryRay(base, 'no-existe');
+  assert.strictEqual(missing.changed, false);
+  assert.strictEqual(missing.positions.length, 2);
+  assert.deepStrictEqual(pc.toggleEntryRay(null, 'x').positions, []);
+});
+
+test('buildEntryLines devuelve las líneas marcadas con etiqueta y color', function () {
+  const positions = [
+    { id: 'p1', symbolId: 'BTCUSDT', qty: 0.42, avgPrice: 48200, openedAt: 1773300000000, showEntryRay: true },
+    { id: 'p2', symbolId: 'ETHUSDT', qty: 3.5, avgPrice: 2650, openedAt: 1773200000000, showEntryRay: false },
+    { id: 'p3', symbolId: 'BTCUSDT', qty: 1, avgPrice: 56000, openedAt: 1773100000000, showEntryRay: true },
+    { id: 'p4', symbolId: 'SOLUSDT', qty: 2, avgPrice: 100, openedAt: 1773000000000, showEntryRay: true }
+  ];
+  const quotes = { BTCUSDT: { price: 54084.64 }, ETHUSDT: { price: 1598.84 } };
+  const lines = pc.buildEntryLines(positions, quotes);
+  assert.strictEqual(lines.length, 3);
+  const btcUp = lines.filter(function (l) { return l.positionId === 'p1'; })[0];
+  assert.ok(btcUp);
+  assert.strictEqual(btcUp.symbolId, 'BTCUSDT');
+  assert.strictEqual(btcUp.t, 1773300000);
+  assert.strictEqual(btcUp.price, 48200);
+  assert.strictEqual(btcUp.qty, 0.42);
+  assert.strictEqual(btcUp.label.indexOf('Compra '), 0);
+  assert.ok(/0,42/.test(btcUp.label), 'cantidad formateada: ' + btcUp.label);
+  assert.ok(/48\.200,00/.test(btcUp.label), 'precio medio formateado: ' + btcUp.label);
+  assert.ok(btcUp.label.indexOf(' · ') > 0, 'incluye fecha: ' + btcUp.label);
+  assert.strictEqual(btcUp.color, '#26a69a', 'verde si cotiza por encima del precio medio');
+  const btcDown = lines.filter(function (l) { return l.positionId === 'p3'; })[0];
+  assert.strictEqual(btcDown.color, '#ef5350', 'rojo si cotiza por debajo');
+  const sol = lines.filter(function (l) { return l.positionId === 'p4'; })[0];
+  assert.strictEqual(sol.color, '#2962ff', 'azul neutro sin cotización');
+  assert.deepStrictEqual(
+    pc.buildEntryLines(positions, quotes, 'BTCUSDT').map(function (l) { return l.positionId; }),
+    ['p1', 'p3']);
+  assert.strictEqual(pc.buildEntryLines(positions, quotes, 'ETHUSDT').length, 0);
+  assert.strictEqual(pc.buildEntryLines(positions, quotes).length, 3);
+  assert.deepStrictEqual(pc.buildEntryLines(null, null), []);
+  assert.deepStrictEqual(
+    pc.buildEntryLines([{ id: 'x', symbolId: 'AAA', qty: 1, avgPrice: 1, openedAt: 1, showEntryRay: 'sí' }], {}),
+    [], 'solo acepta showEntryRay === true');
+});
+
+test('entryLabel y entryColor son coherentes', function () {
+  const label = pc.entryLabel({ qty: 2, avgPrice: 100, openedAt: 1773300000000 });
+  assert.strictEqual(label.indexOf('Compra 2 @ '), 0, label);
+  assert.ok(label.indexOf(' · ') > 0, label);
+  assert.deepStrictEqual(pc.ENTRY_COLORS, {
+    up: '#26a69a', down: '#ef5350', neutral: '#2962ff'
+  });
+  assert.strictEqual(pc.entryColor(100, 110), '#26a69a');
+  assert.strictEqual(pc.entryColor(100, 90), '#ef5350');
+  assert.strictEqual(pc.entryColor(100, 100), '#2962ff');
+  assert.strictEqual(pc.entryColor(100, null), '#2962ff');
+  assert.strictEqual(pc.entryColor(null, 100), '#2962ff');
+  assert.ok(/^\d/.test(pc.shortEntryDate(1773300000000)) || pc.shortEntryDate(1773300000000) === '');
 });
 
 /* ============================================================

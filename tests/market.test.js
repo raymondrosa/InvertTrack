@@ -184,14 +184,18 @@ const T0 = 1700000000;
     ok(btc && btc.sources.binance === 'BTCUSDT' && btc.sources.coingecko === 'bitcoin', 'catálogo: sources de BTCUSDT');
     const aapl = M.catalog.find(function (s) { return s.id === 'AAPL'; });
     ok(aapl && aapl.sources.twelvedata === 'AAPL' && aapl.sources.yahoo === 'AAPL', 'catálogo: sources de AAPL');
+    ok(aapl.sources.finnhub === 'AAPL' && aapl.sources.alphavantage === 'AAPL', 'catálogo: AAPL con sources finnhub/alphavantage');
     const spx = M.catalog.find(function (s) { return s.id === 'SPX'; });
     ok(spx && spx.sources.yahoo === '^GSPC' && spx.sources.twelvedata === 'SPX', 'catálogo: índices con yahoo ^GSPC / twelvedata SPX');
+    ok(spx.sources.finnhub === '^GSPC', 'catálogo: índices con sources.finnhub');
     const eurusd = M.catalog.find(function (s) { return s.id === 'EURUSD'; });
     ok(eurusd && eurusd.sources.twelvedata === 'EUR/USD' && eurusd.sources.yahoo === 'EURUSD=X', 'catálogo: FX con fuentes correctas');
+    ok(eurusd.sources.fx && eurusd.sources.fx.base === 'EUR' && eurusd.sources.fx.quote === 'USD', 'catálogo: FX con sources.fx para Frankfurter');
     const xau = M.catalog.find(function (s) { return s.id === 'XAUUSD'; });
     ok(xau && xau.sources.yahoo === 'GC=F' && xau.sources.twelvedata === 'XAU/USD', 'catálogo: oro con fuentes correctas');
     const spy = M.catalog.find(function (s) { return s.id === 'SPY'; });
     ok(spy && spy.basePrice === 580 && spy.type === 'etf', 'catálogo: ETF con basePrice correcto');
+    ok(spy.sources.finnhub === 'SPY' && spy.sources.alphavantage === 'SPY', 'catálogo: ETF con sources finnhub/alphavantage');
   })();
 
   /* ----------------------------------------------------------------
@@ -233,6 +237,13 @@ const T0 = 1700000000;
     eq(M.intervalMap.yahoo['4h'], '60m', 'mapeo yahoo 4h (se agrega desde 1h)');
     eq(M.intervalMap.yahoo['1d'], '1d', 'mapeo yahoo 1d');
     eq(M.intervalMap.yahoo['1w'], '1wk', 'mapeo yahoo 1w');
+    eq(M.intervalMap.finnhub['1d'], 'D', 'mapeo finnhub 1d');
+    eq(M.intervalMap.finnhub['1h'], '60', 'mapeo finnhub 1h');
+    eq(M.intervalMap.finnhub['1w'], 'W', 'mapeo finnhub 1w');
+    eq(M.intervalMap.alphavantage['1d'], 'TIME_SERIES_DAILY', 'mapeo alphavantage 1d');
+    eq(M.intervalMap.alphavantage['1w'], 'TIME_SERIES_WEEKLY', 'mapeo alphavantage 1w');
+    eq(M.intervalMap.alphavantage['1h'], '60min', 'mapeo alphavantage 1h');
+    eq(M.intervalMap.frankfurter['1d'], 'daily', 'mapeo frankfurter 1d');
   })();
 
   /* ----------------------------------------------------------------
@@ -469,6 +480,10 @@ const T0 = 1700000000;
     eq(r.candles.length, 2, 'yahoo: velas parseadas');
     ok(fetchCalls[0].indexOf('allorigins') >= 0, 'yahoo: usa el proxy configurado');
     ok(fetchCalls[0].indexOf(encodeURIComponent('yahoo.com')) >= 0, 'yahoo: URL codificada dentro del proxy');
+    const yahooUrl = decodeURIComponent(fetchCalls[0]);
+    ok(yahooUrl.indexOf('period1=') >= 0 && yahooUrl.indexOf('period2=') >= 0, 'yahoo: usa period1/period2 para la ventana exacta');
+    ok(yahooUrl.indexOf('range=') < 0, 'yahoo: ya no usa range=');
+    ok(yahooUrl.indexOf('interval=1d') >= 0, 'yahoo: intervalo en la URL');
     // Cotización Yahoo con meta
     await M.candles('AAPL', '1d', { limit: 10, force: true }); // limpia caché de velas
     const q = await M.quote('AAPL');
@@ -485,6 +500,310 @@ const T0 = 1700000000;
     eq(r.demo, true, 'yahoo sin proxy: degrada a demo');
     ok(/proxy CORS/i.test(r.error || ''), 'yahoo sin proxy: mensaje explica el proxy CORS');
     eq(fetchCalls.length, 0, 'yahoo sin proxy: no hace peticiones inútiles');
+  }
+
+  // Yahoo 4h: se pide 1h y se agrega en bloques de 4 (ventana period1/period2).
+  const yahoo4hBase = 1700006400; // alineado a 4 h
+  await setup({ demo: true, stockProvider: 'yahoo' }, {
+    fetch: function () {
+      const n = 8;
+      const ts = [], o = [], h = [], l = [], c = [], v = [];
+      for (let i = 0; i < n; i++) {
+        ts.push(yahoo4hBase + i * 3600);
+        o.push(100 + i); h.push(101 + i); l.push(99 + i); c.push(100.5 + i); v.push(10);
+      }
+      return jsonRes({ chart: { result: [{ meta: {}, timestamp: ts, indicators: { quote: [{ open: o, high: h, low: l, close: c, volume: v }] } }] } });
+    }
+  });
+  {
+    const r = await M.candles('AAPL', '4h', { limit: 2 });
+    eq(r.source, 'yahoo', 'yahoo 4h: source');
+    eq(r.candles.length, 2, 'yahoo 4h: agrega 8 velas 1h en 2 de 4 h');
+    eq(r.candles[0].t, yahoo4hBase, 'yahoo 4h: inicio del bloque alineado');
+    eq(r.candles[1].t, yahoo4hBase + 14400, 'yahoo 4h: segundo bloque');
+    near(r.candles[0].o, 100, 1e-9, 'yahoo 4h: open del primer bloque');
+    near(r.candles[0].h, 104, 1e-9, 'yahoo 4h: high del primer bloque');
+    near(r.candles[0].c, 103.5, 1e-9, 'yahoo 4h: close del primer bloque');
+    near(r.candles[0].v, 40, 1e-9, 'yahoo 4h: volumen sumado');
+    const call = decodeURIComponent(fetchCalls[0] || '');
+    ok(call.indexOf('interval=60m') >= 0, 'yahoo 4h: pide interval=60m');
+    ok(call.indexOf('period1=') >= 0 && call.indexOf('period2=') >= 0, 'yahoo 4h: ventana period1/period2');
+  }
+
+  /* ----------------------------------------------------------------
+   * 8b. Finnhub (clave gratuita)
+   * ---------------------------------------------------------------- */
+  await setup({ demo: true, stockProvider: 'finnhub', finnhubKey: 'FH_KEY' }, {
+    fetch: function (url) {
+      if (url.indexOf('/stock/candle') >= 0) {
+        return jsonRes({
+          s: 'ok',
+          t: [T0, T0 + 86400, T0 + 2 * 86400],
+          o: [100, 101, 102], h: [102, 103, 104], l: [99, 100, 101], c: [101, 102, 103], v: [10, 11, 12]
+        });
+      }
+      if (url.indexOf('finnhub.io/api/v1/quote') >= 0) {
+        return jsonRes({ c: 190, d: 2, dp: 1.064, h: 191, l: 188, o: 188, pc: 188, t: 1700000000 });
+      }
+      if (url.indexOf('/stock/metric') >= 0) {
+        return jsonRes({
+          metric: {
+            marketCapitalization: 3000000, peTTM: 30.5, epsTTM: 6.5, beta: 1.2,
+            '52WeekHigh': 200, '52WeekLow': 120, dividendYieldIndicatedAnnual: 0.55,
+            '3MonthAverageTradingVolume': 50
+          }
+        });
+      }
+      if (url.indexOf('/stock/profile2') >= 0) {
+        return jsonRes({ name: 'Apple Inc.', finnhubIndustry: 'Technology', marketCapitalization: 3000000, shareOutstanding: 15000, currency: 'USD' });
+      }
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    const r = await M.candles('AAPL', '1d', { limit: 3 });
+    eq(r.source, 'finnhub', 'finnhub: candles source');
+    eq(r.demo, false, 'finnhub: candles demo=false');
+    eq(r.candles.length, 3, 'finnhub: velas parseadas');
+    eq(r.candles[0].t, T0, 'finnhub: t en segundos');
+    near(r.candles[0].h, 102, 1e-9, 'finnhub: high parseado');
+    const call = fetchCalls.find(function (u) { return u.indexOf('/stock/candle') >= 0; });
+    ok(call && call.indexOf('resolution=D') >= 0, 'finnhub: resolución D para 1d');
+    ok(call && call.indexOf('from=') >= 0 && call.indexOf('to=') >= 0, 'finnhub: ventana from/to');
+    ok(call && call.indexOf('token=FH_KEY') >= 0, 'finnhub: incluye token');
+
+    const q = await M.quote('AAPL');
+    ok(q && q.source === 'finnhub', 'finnhub: quote source');
+    near(q.price, 190, 1e-9, 'finnhub: quote price');
+    near(q.change, 2, 1e-9, 'finnhub: quote change');
+    near(q.changePct, 1.064, 1e-9, 'finnhub: quote changePct');
+    eq(q.ts, 1700000000000, 'finnhub: quote ts ms');
+    eq(M.getStatus().stocks.provider, 'finnhub', 'finnhub: getStatus refleja la fuente');
+
+    const f = await M.fundamentals('AAPL');
+    eq(f.ok, true, 'finnhub: fundamentales ok');
+    eq(f.source, 'finnhub', 'finnhub: fundamentales source');
+    near(f.data.marketCap, 3e12, 1, 'finnhub: marketCap (millones → absoluto)');
+    near(f.data.high52, 200, 1e-9, 'finnhub: high52');
+    near(f.data.low52, 120, 1e-9, 'finnhub: low52');
+    near(f.data.pe, 30.5, 1e-9, 'finnhub: pe');
+    near(f.data.eps, 6.5, 1e-9, 'finnhub: eps');
+    near(f.data.dividendYield, 0.55, 1e-9, 'finnhub: dividendYield');
+    near(f.data.beta, 1.2, 1e-9, 'finnhub: beta');
+    near(f.data.avgVolume, 50e6, 1, 'finnhub: avgVolume');
+    eq(f.data.sector, 'Technology', 'finnhub: sector/industria');
+  }
+
+  /* ----------------------------------------------------------------
+   * 8c. Alpha Vantage (clave gratuita)
+   * ---------------------------------------------------------------- */
+  await setup({ demo: true, stockProvider: 'alphavantage', alphaVantageKey: 'AV_KEY' }, {
+    fetch: function (url) {
+      if (url.indexOf('GLOBAL_QUOTE') >= 0) {
+        return jsonRes({
+          'Global Quote': {
+            '01. symbol': 'AAPL', '02. open': '188', '03. high': '191', '04. low': '187',
+            '05. price': '190', '06. volume': '50000000', '07. latest trading day': '2024-11-14',
+            '08. previous close': '188', '09. change': '2', '10. change percent': '1.0638%'
+          }
+        });
+      }
+      if (url.indexOf('TIME_SERIES_DAILY') >= 0) {
+        return jsonRes({
+          'Meta Data': {},
+          'Time Series (Daily)': {
+            '2024-11-12': { '1. open': '180', '2. high': '182', '3. low': '179', '4. close': '181', '5. volume': '100' },
+            '2024-11-13': { '1. open': '181', '2. high': '183', '3. low': '180', '4. close': '182', '5. volume': '110' },
+            '2024-11-14': { '1. open': '182', '2. high': '184', '3. low': '181', '4. close': '183', '5. volume': '120' }
+          }
+        });
+      }
+      if (url.indexOf('TIME_SERIES_INTRADAY') >= 0) {
+        return jsonRes({
+          'Meta Data': {},
+          'Time Series (60min)': {
+            '2024-11-14 10:00:00': { '1. open': '180', '2. high': '181', '3. low': '179', '4. close': '180.5', '5. volume': '10' },
+            '2024-11-14 11:00:00': { '1. open': '180.5', '2. high': '182', '3. low': '180', '4. close': '181.5', '5. volume': '12' }
+          }
+        });
+      }
+      if (url.indexOf('OVERVIEW') >= 0) {
+        return jsonRes({
+          Symbol: 'AAPL', MarketCapitalization: '3400000000000', PERatio: '35.2', EPS: '6.1',
+          DividendYield: '0.0055', Beta: '1.2', '52WeekHigh': '260', '52WeekLow': '160',
+          Sector: 'Technology', Industry: 'Consumer Electronics', SharesOutstanding: '15000000000'
+        });
+      }
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    const r = await M.candles('AAPL', '1d', { limit: 600 });
+    eq(r.source, 'alphavantage', 'alphavantage: candles source');
+    eq(r.demo, false, 'alphavantage: candles demo=false');
+    eq(r.candles.length, 3, 'alphavantage: histórico corto devuelve lo disponible');
+    eq(r.error, null, 'alphavantage: histórico corto no es error');
+    eq(r.candles[0].t, Date.UTC(2024, 10, 12) / 1000, 'alphavantage: fecha UTC parseada');
+    near(r.candles[0].h, 182, 1e-9, 'alphavantage: high');
+    const call = fetchCalls.find(function (u) { return u.indexOf('TIME_SERIES_DAILY') >= 0; });
+    ok(call && call.indexOf('outputsize=full') >= 0, 'alphavantage: outputsize=full para limit > 100');
+    ok(call && call.indexOf('symbol=AAPL') >= 0 && call.indexOf('apikey=AV_KEY') >= 0, 'alphavantage: símbolo y clave en URL');
+
+    // Intraday: TIME_SERIES_INTRADAY con interval=60min
+    await M.candles('AAPL', '1h', { limit: 500, force: true });
+    const intra = fetchCalls.find(function (u) { return u.indexOf('TIME_SERIES_INTRADAY') >= 0; });
+    ok(intra && intra.indexOf('interval=60min') >= 0, 'alphavantage: mapeo 1h→60min');
+
+    const q = await M.quote('AAPL');
+    ok(q && q.source === 'alphavantage', 'alphavantage: quote source');
+    near(q.price, 190, 1e-9, 'alphavantage: quote price');
+    near(q.change, 2, 1e-9, 'alphavantage: quote change');
+    near(q.changePct, 1.0638, 1e-9, 'alphavantage: changePct sin %');
+    near(q.high, 191, 1e-9, 'alphavantage: quote high');
+    near(q.low, 187, 1e-9, 'alphavantage: quote low');
+    near(q.volume, 50000000, 1, 'alphavantage: quote volume');
+
+    const f = await M.fundamentals('AAPL');
+    eq(f.ok, true, 'alphavantage: fundamentales ok');
+    eq(f.source, 'alphavantage', 'alphavantage: fundamentales source');
+    near(f.data.marketCap, 3.4e12, 1, 'alphavantage: marketCap');
+    near(f.data.pe, 35.2, 1e-9, 'alphavantage: pe');
+    near(f.data.eps, 6.1, 1e-9, 'alphavantage: eps');
+    near(f.data.beta, 1.2, 1e-9, 'alphavantage: beta');
+    near(f.data.high52, 260, 1e-9, 'alphavantage: high52');
+    near(f.data.low52, 160, 1e-9, 'alphavantage: low52');
+    eq(f.data.sector, 'Technology', 'alphavantage: sector');
+    eq(f.data.industry, 'Consumer Electronics', 'alphavantage: industry');
+  }
+
+  /* ----------------------------------------------------------------
+   * 8d. Frankfurter (FX diario sin clave)
+   * ---------------------------------------------------------------- */
+  await setup({ demo: true, stockProvider: 'auto', corsProxies: [], twelveKey: '', finnhubKey: '', alphaVantageKey: '' }, {
+    fetch: function (url) {
+      if (url.indexOf('frankfurter') >= 0) {
+        return jsonRes({
+          base: 'EUR',
+          rates: {
+            '2024-11-12': { USD: 1.08 },
+            '2024-11-13': { USD: 1.085 },
+            '2024-11-14': { USD: 1.09 }
+          }
+        });
+      }
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    const r = await M.candles('EURUSD', '1d', { limit: 10 });
+    eq(r.source, 'frankfurter', 'frankfurter: candles source');
+    eq(r.demo, false, 'frankfurter: candles demo=false');
+    eq(r.candles.length, 3, 'frankfurter: velas diarias');
+    near(r.candles[2].c, 1.09, 1e-12, 'frankfurter: último cierre');
+    eq(r.candles[2].t, Date.UTC(2024, 10, 14) / 1000, 'frankfurter: fecha UTC');
+    const call = fetchCalls.find(function (u) { return u.indexOf('frankfurter') >= 0; });
+    ok(call && call.indexOf('from=EUR') >= 0 && call.indexOf('to=USD') >= 0, 'frankfurter: par base/quote en URL');
+    ok(call && call.indexOf('api.frankfurter.app') >= 0, 'frankfurter: host principal');
+
+    const q = await M.quote('EURUSD');
+    ok(q && q.source === 'frankfurter', 'frankfurter: quote source');
+    near(q.price, 1.09, 1e-12, 'frankfurter: quote price');
+    near(q.change, 0.005, 1e-12, 'frankfurter: quote change');
+    near(q.changePct, (0.005 / 1.085) * 100, 1e-9, 'frankfurter: quote changePct');
+
+    // Solo soporta 1d: para 1h degrada a demo sin peticiones extra.
+    const calls = fetchCalls.length;
+    const r1h = await M.candles('EURUSD', '1h', { limit: 20, force: true });
+    eq(r1h.demo, true, 'frankfurter 1h: degrada a demo');
+    eq(fetchCalls.length, calls, 'frankfurter 1h: no hace peticiones de Frankfurter');
+  }
+
+  /* ----------------------------------------------------------------
+   * 8e. Orden auto y claves ausentes (SPEC §23.1)
+   * ---------------------------------------------------------------- */
+  const autoOrder = [];
+  await setup({
+    demo: true,
+    twelveKey: 'TD_KEY',
+    finnhubKey: 'FH_KEY',
+    alphaVantageKey: 'AV_KEY',
+    corsProxies: ['https://proxy.test/raw?url={url}']
+  }, {
+    fetch: function (url) {
+      autoOrder.push(url);
+      if (url.indexOf('twelvedata.com/time_series') >= 0) return jsonRes({ status: 'error', message: 'límite alcanzado' });
+      if (url.indexOf('finnhub.io/api/v1/stock/candle') >= 0) {
+        return jsonRes({ s: 'ok', t: [T0], o: [1], h: [2], l: [0.5], c: [1.5], v: [1] });
+      }
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    const r = await M.candles('AAPL', '1d', { limit: 10 });
+    eq(r.source, 'finnhub', 'auto: Twelve Data falla → Finnhub responde');
+    eq(r.demo, false, 'auto: datos reales');
+    ok(autoOrder.length >= 2, 'auto: intenta más de un proveedor');
+    ok(autoOrder[0].indexOf('twelvedata') >= 0, 'auto: primero Twelve Data');
+    ok(autoOrder[1].indexOf('finnhub') >= 0, 'auto: segundo Finnhub');
+  }
+  // Sin doce clave: se ignora Twelve Data y se usa Finnhub.
+  await setup({ demo: true, finnhubKey: 'FH_KEY' }, {
+    fetch: function (url) {
+      if (url.indexOf('finnhub.io/api/v1/stock/candle') >= 0) {
+        return jsonRes({ s: 'ok', t: [T0], o: [1], h: [2], l: [0.5], c: [1.5], v: [1] });
+      }
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    const r = await M.candles('AAPL', '1d', { limit: 10 });
+    eq(r.source, 'finnhub', 'auto sin claves opcionales: usa Finnhub');
+    ok(!fetchCalls.some(function (u) { return u.indexOf('twelvedata') >= 0; }), 'auto: sin clave no llama a Twelve Data');
+    ok(!fetchCalls.some(function (u) { return u.indexOf('alphavantage') >= 0; }), 'auto: sin clave no llama a Alpha Vantage');
+  }
+  // Proveedor explícito sin clave: degrada con mensaje claro, sin romper.
+  await setup({ demo: true, stockProvider: 'finnhub', finnhubKey: '' }, {
+    fetch: function () { return Promise.reject(new TypeError('Failed to fetch')); }
+  });
+  {
+    const r = await M.candles('AAPL', '1d', { limit: 10 });
+    eq(r.demo, true, 'finnhub sin clave: degrada a demo');
+    ok(/Finnhub/i.test(r.error || ''), 'finnhub sin clave: mensaje menciona Finnhub');
+    eq(fetchCalls.length, 0, 'finnhub sin clave: no hace peticiones');
+  }
+  {
+    const cfg = M.getConfig();
+    eq(cfg.finnhubKey, '', 'getConfig: expone finnhubKey');
+    eq(typeof cfg.alphaVantageKey, 'string', 'getConfig: expone alphaVantageKey');
+    M.init({ demo: true, finnhubKey: 'FH_CFG', alphaVantageKey: 'AV_CFG' });
+    const cfg2 = M.getConfig();
+    eq(cfg2.finnhubKey, 'FH_CFG', 'getConfig: devuelve finnhubKey configurada');
+    eq(cfg2.alphaVantageKey, 'AV_CFG', 'getConfig: devuelve alphaVantageKey configurada');
+  }
+
+  /* ----------------------------------------------------------------
+   * 8f. Twelve Data recorta outputsize a 5000 (SPEC §22.1)
+   * ---------------------------------------------------------------- */
+  await setup({ demo: true, stockProvider: 'twelvedata', twelveKey: 'TD_KEY' }, {
+    fetch: function (url) {
+      if (url.indexOf('/time_series') >= 0) {
+        return jsonRes({
+          values: [
+            { datetime: '2025-01-01', open: '1', high: '2', low: '0.5', close: '1.5', volume: '10' },
+            { datetime: '2025-01-02', open: '1', high: '2', low: '0.5', close: '1.6', volume: '10' }
+          ]
+        });
+      }
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    const r = await M.candles('AAPL', '1d', { limit: 12000, force: true });
+    eq(r.source, 'twelvedata', 'twelvedata límite: source');
+    eq(r.candles.length, 2, 'twelvedata límite: devuelve lo disponible');
+    eq(r.error, null, 'twelvedata límite: histórico corto no es error');
+    const call = fetchCalls.find(function (u) { return u.indexOf('/time_series') >= 0; });
+    ok(call && call.indexOf('outputsize=5000') >= 0, 'twelvedata límite: outputsize máximo 5000');
   }
 
   /* ----------------------------------------------------------------
@@ -575,6 +894,98 @@ const T0 = 1700000000;
     const stillBig = await M.candles('BTCUSDT', '1h', { limit: 1000 });
     eq(stillBig.candles.length, 1000, 'caché: la serie larga sigue intacta');
     ok(stillBig.candles[999].t > stillBig.candles[0].t, 'caché: serie ordenada tras recortes');
+  }
+
+  /* ----------------------------------------------------------------
+   * 9c. Rangos históricos en demo (SPEC §22.1)
+   * ---------------------------------------------------------------- */
+  await setup({ demo: true, stockProvider: 'demo' }, { ws: 'off' });
+  {
+    const a = await M.candles('BTCUSDT', '1d', { limit: 1200, force: true });
+    eq(a.demo, true, 'rangos demo: demo=true');
+    eq(a.candles.length, 1200, 'rangos demo: limit 1200 devuelve 1200 velas 1d');
+    const b = await M.candles('BTCUSDT', '1d', { limit: 12000, force: true });
+    eq(b.candles.length, 6000, 'rangos demo: tope 1d ≈ 6000 (SPEC §22.1)');
+    ok(b.candles.length > 1200, 'rangos demo: 12000 amplía el histórico 1d');
+    ok(b.candles.length <= 12000, 'rangos demo: no devuelve más de lo pedido');
+    ok(b.candles.every(function (c, i) { return i === 0 || c.t > b.candles[i - 1].t; }), 'rangos demo: 6000 velas ascendentes');
+    ok(b.candles.every(function (c) { return c.t % 86400 === 0; }), 'rangos demo: velas 1d alineadas al día');
+    ok(b.candles.every(function (c) { return c.h >= Math.max(c.o, c.c) && c.l <= Math.min(c.o, c.c) && c.l > 0; }), 'rangos demo: OHLC coherentes en 6000 velas');
+    // Determinismo: misma serie (precio) en dos generaciones forzadas.
+    const b2 = await M.candles('BTCUSDT', '1d', { limit: 12000, force: true });
+    eq(b2.candles.length, b.candles.length, 'rangos demo: longitud determinista');
+    eq(JSON.stringify(b2.candles.slice(0, -1)), JSON.stringify(b.candles.slice(0, -1)), 'rangos demo: serie determinista (semilla id+interval)');
+    eq(b2.candles[0].c, b.candles[0].c, 'rangos demo: cierre más antiguo determinista');
+    // Caché incluye limit: una petición de 1200 sale de la serie de 6000 recortada.
+    const short = await M.candles('BTCUSDT', '1d', { limit: 1200 });
+    eq(short.candles.length, 1200, 'rangos demo: limit 1200 recortado desde la caché de 6000');
+    eq(short.meta.cached, true, 'rangos demo: la petición corta sale de caché');
+    const full = await M.candles('BTCUSDT', '1d', { limit: 6000 });
+    eq(full.candles.length, 6000, 'rangos demo: limit 6000 sale de caché');
+    eq(full.meta.cached, true, 'rangos demo: caché cubre el limit pedido');
+    // El tope del proveedor (6000 < 12000) también se cachea: no refetchea.
+    const capped = await M.candles('BTCUSDT', '1d', { limit: 12000 });
+    eq(capped.candles.length, 6000, 'rangos demo: limit 12000 devuelve el tope disponible');
+    eq(capped.meta.cached, true, 'rangos demo: el histórico limitado por el proveedor sale de caché');
+    // 1w: tope 2000
+    const w = await M.candles('BTCUSDT', '1w', { limit: 5000, force: true });
+    eq(w.candles.length, 2000, 'rangos demo: tope 1w ≈ 2000');
+    ok(w.candles.every(function (c) { return c.t % 604800 === 0; }), 'rangos demo: velas 1w alineadas');
+  }
+
+  /* ----------------------------------------------------------------
+   * 9d. Binance: paginación hacia atrás con endTime (SPEC §22.1)
+   * ---------------------------------------------------------------- */
+  const T_END = 1800000000; // alineado a la hora
+  await setup({ demo: true }, {
+    fetch: function (url) {
+      if (url.indexOf('/api/v3/klines') < 0) return jsonRes({});
+      const limM = /limit=(\d+)/.exec(url);
+      const per = limM ? Number(limM[1]) : 1000;
+      const emM = /endTime=(\d+)/.exec(url);
+      const endSec = emM ? Math.floor(Number(emM[1]) / 1000 / 3600) * 3600 : T_END;
+      const rows = [];
+      for (let i = 0; i < per; i++) {
+        rows.push([(endSec - (per - 1 - i) * 3600) * 1000, '100', '101', '99', '100.5', '10']);
+      }
+      return jsonRes(rows);
+    }
+  });
+  {
+    fetchCalls = [];
+    const r = await M.candles('BTCUSDT', '1h', { limit: 2500, force: true });
+    eq(r.source, 'binance', 'paginación: source binance');
+    eq(r.demo, false, 'paginación: datos reales');
+    eq(r.candles.length, 2500, 'paginación: cubre las 2500 velas pedidas');
+    eq(fetchCalls.length, 3, 'paginación: 3 peticiones (1000+1000+500)');
+    eq(r.candles[0].t, T_END - 2499 * 3600, 'paginación: primera vela más antigua correcta');
+    eq(r.candles[2499].t, T_END, 'paginación: última vela correcta');
+    ok(r.candles.every(function (c, i) { return i === 0 || c.t > r.candles[i - 1].t; }), 'paginación: sin duplicados y ordenado');
+    ok(fetchCalls[0].indexOf('endTime=') < 0, 'paginación: la primera petición no lleva endTime');
+    ok(fetchCalls[0].indexOf('limit=1000') >= 0, 'paginación: máximo 1000 por petición');
+    ok(fetchCalls[1].indexOf('endTime=') >= 0, 'paginación: segunda petición pagina con endTime');
+    ok(fetchCalls[2].indexOf('limit=500') >= 0, 'paginación: última petición pide el resto');
+    eq(r.meta.providerMeta.pages, 3, 'paginación: meta.pages');
+    eq(r.meta.providerMeta.partial, false, 'paginación: serie completa');
+  }
+  // Histórico corto: devuelve lo disponible sin rechazar.
+  await setup({ demo: true }, {
+    fetch: function (url) {
+      if (url.indexOf('/api/v3/klines') < 0) return jsonRes({});
+      const emM = /endTime=(\d+)/.exec(url);
+      if (emM) return jsonRes([]); // ya no hay más histórico
+      const rows = [];
+      for (let i = 0; i < 300; i++) {
+        rows.push([(T_END - (299 - i) * 3600) * 1000, '100', '101', '99', '100.5', '10']);
+      }
+      return jsonRes(rows);
+    }
+  });
+  {
+    const r = await M.candles('BTCUSDT', '1h', { limit: 2500, force: true });
+    eq(r.candles.length, 300, 'paginación: histórico corto devuelve lo disponible');
+    eq(r.error, null, 'paginación: histórico corto no es error');
+    eq(r.meta.providerMeta.partial, true, 'paginación: marca partial=true');
   }
 
   /* ----------------------------------------------------------------
@@ -848,7 +1259,7 @@ const T0 = 1700000000;
     eq(f.ok, false, 'fundamentales acción sin clave: ok=false');
     eq(f.source, null, 'fundamentales acción sin clave: source null');
     eq(f.data, null, 'fundamentales acción sin clave: data null');
-    eq(f.error, 'Configura una clave de Twelve Data para fundamentales de acciones.', 'fundamentales acción sin clave: mensaje del SPEC');
+    eq(f.error, 'Configura una clave (Twelve Data, Finnhub o Alpha Vantage) para fundamentales de acciones.', 'fundamentales acción sin clave: mensaje claro');
   }
 
   // Acciones con clave: profile + statistics + quote normalizados.
@@ -883,6 +1294,47 @@ const T0 = 1700000000;
     eq(f.data.industry, 'Consumer Electronics', 'fundamentales acción: industry');
     near(f.data.changes.d1, 1.1, 1e-9, 'fundamentales acción: cambio diario');
     eq(f.data.source, 'twelvedata', 'fundamentales acción: data.source');
+  }
+
+  // Fusiona Twelve Data + Finnhub + Alpha Vantage (SPEC §23.1).
+  await setup({ demo: true, twelveKey: 'TD_KEY', finnhubKey: 'FH_KEY', alphaVantageKey: 'AV_KEY' }, {
+    fetch: function (url) {
+      if (url.indexOf('twelvedata.com/profile') >= 0) {
+        return jsonRes({ symbol: 'AAPL', name: 'Apple Inc.', sector: 'Technology', industry: 'Consumer Electronics' });
+      }
+      if (url.indexOf('twelvedata.com/statistics') >= 0) {
+        return jsonRes({ statistics: { valuations_metrics: { market_capitalization: 3400000000000, trailing_pe: 35.2 } } });
+      }
+      if (url.indexOf('twelvedata.com/quote') >= 0) {
+        return jsonRes({ close: '232', percent_change: '1.1', volume: '50000000' });
+      }
+      if (url.indexOf('/stock/metric') >= 0) {
+        return jsonRes({ metric: { beta: 1.21, '52WeekHigh': 260, dividendYieldIndicatedAnnual: 0.55 } });
+      }
+      if (url.indexOf('/stock/profile2') >= 0) {
+        return jsonRes({ name: 'Apple Inc.', finnhubIndustry: 'Technology', shareOutstanding: 15000 });
+      }
+      if (url.indexOf('OVERVIEW') >= 0) {
+        return jsonRes({ Symbol: 'AAPL', '52WeekLow': '160', EPS: '6.1', Sector: 'Technology' });
+      }
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
+  });
+  {
+    const f = await M.fundamentals('AAPL');
+    eq(f.ok, true, 'fundamentales fusionados: ok');
+    eq(f.source, 'twelvedata+finnhub+alphavantage', 'fundamentales fusionados: source combinado');
+    eq(f.data.source, 'twelvedata+finnhub+alphavantage', 'fundamentales fusionados: data.source');
+    near(f.data.marketCap, 3400000000000, 1, 'fundamentales fusionados: marketCap de Twelve Data');
+    near(f.data.pe, 35.2, 1e-9, 'fundamentales fusionados: pe de Twelve Data');
+    near(f.data.beta, 1.21, 1e-9, 'fundamentales fusionados: beta de Finnhub');
+    near(f.data.high52, 260, 1e-9, 'fundamentales fusionados: high52 de Finnhub');
+    near(f.data.dividendYield, 0.55, 1e-9, 'fundamentales fusionados: dividendo de Finnhub');
+    near(f.data.low52, 160, 1e-9, 'fundamentales fusionados: low52 de Alpha Vantage');
+    near(f.data.eps, 6.1, 1e-9, 'fundamentales fusionados: eps de Alpha Vantage');
+    near(f.data.changes.d1, 1.1, 1e-9, 'fundamentales fusionados: cambio diario');
+    eq(f.data.sector, 'Technology', 'fundamentales fusionados: sector');
+    ok(f.data.asOf > 0, 'fundamentales fusionados: asOf');
   }
 
   /* ----------------------------------------------------------------

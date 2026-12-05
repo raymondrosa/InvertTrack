@@ -57,7 +57,7 @@ test('IV.Drawings expuesto con la API del SPEC §8', function () {
     'deleteSelected', 'deleteById', 'clearAll', 'setSymbol', 'refresh',
     'onToolChange', 'onChange', 'onSelectionChange', 'exportData', 'importData',
     'createComment', 'getComments', 'updateComment', 'deleteComment',
-    'updatePoints', 'setNote', 'getNotes'
+    'updatePoints', 'setNote', 'getNotes', 'syncPositionRays'
   ].forEach(function (fn) { assert.strictEqual(typeof D[fn], 'function', 'falta ' + fn); });
   assert.ok(Array.isArray(D.tools), 'tools no es array');
   assert.ok(D._test, 'no hay funciones puras para pruebas');
@@ -1059,6 +1059,181 @@ test('getNotes/exportData/importData conservan notas y coordenadas', function ()
   assert.strictEqual(note.text, 'Importada');
   assert.strictEqual(note.author, 'Bea');
   assert.strictEqual(note.createdAt, 5);
+});
+
+/* ============================================================
+ * 12. Rayos de entrada de posiciones (SPEC §25)
+ * ============================================================ */
+const SYNC_ENTRY = {
+  positionId: 'p1', symbolId: 'SYNCPOS',
+  t: 1700000000.4, price: 50000.123456789, qty: 0.5,
+  label: 'Compra 0,5 @ 50.000', color: '#26a69a'
+};
+
+test('syncPositionRays: crea un rayo horizontal por posición', function () {
+  D.setSymbol('SYNCPOS');
+  const res = D.syncPositionRays([SYNC_ENTRY]);
+  assert.deepStrictEqual(res, { created: 1, updated: 0, removed: 0 });
+  const list = D.getDrawings();
+  assert.strictEqual(list.length, 1);
+  const ray = list[0];
+  assert.strictEqual(ray.type, 'ray');
+  assert.strictEqual(ray.source, 'position');
+  assert.strictEqual(ray.positionId, 'p1');
+  assert.strictEqual(ray.style, 'dashed');
+  assert.strictEqual(ray.width, 1);
+  assert.strictEqual(ray.label, 'Compra 0,5 @ 50.000');
+  assert.strictEqual(ray.color, '#26a69a');
+  assert.strictEqual(ray.points.length, 2);
+  assert.strictEqual(ray.points[0].t, 1700000000);
+  assert.ok(Math.abs(ray.points[0].price - 50000.12345679) < 1e-8);
+  assert.strictEqual(ray.points[1].t, 1700000000 + D._test.POS_RAY_SPAN);
+  assert.strictEqual(ray.points[1].price, ray.points[0].price);
+  assert.strictEqual(ray.points[0].price, ray.points[1].price, 'pendiente 0');
+});
+
+test('syncPositionRays: sin cambios no actualiza ni emite drawings:changed', function () {
+  let events = 0;
+  const off = IV.util.bus.on('drawings:changed', function () { events++; });
+  try {
+    const idBefore = D.getDrawings()[0].id;
+    const res = D.syncPositionRays([SYNC_ENTRY]);
+    assert.deepStrictEqual(res, { created: 0, updated: 0, removed: 0 });
+    assert.strictEqual(events, 0, 'no debería emitir sin cambios');
+    const list = D.getDrawings();
+    assert.strictEqual(list.length, 1);
+    assert.strictEqual(list[0].id, idBefore, 'no debería recrear el rayo');
+  } finally { off(); }
+});
+
+test('syncPositionRays: actualiza t/precio/label/color y conserva note', function () {
+  const before = D.getDrawings()[0];
+  assert.strictEqual(D.setNote(before.id, 'Nota de mi entrada'), true);
+  let events = 0;
+  const off = IV.util.bus.on('drawings:changed', function () { events++; });
+  let res;
+  try {
+    res = D.syncPositionRays([{
+      positionId: 'p1', symbolId: 'SYNCPOS',
+      t: 1700003600, price: 51000, qty: 0.5,
+      label: 'Compra 0,5 @ 51.000', color: '#ef5350'
+    }]);
+  } finally { off(); }
+  assert.deepStrictEqual(res, { created: 0, updated: 1, removed: 0 });
+  assert.ok(events >= 1, 'debería emitir drawings:changed al actualizar');
+  const ray = D.getDrawings()[0];
+  assert.strictEqual(ray.id, before.id, 'conserva el id');
+  assert.strictEqual(ray.points[0].t, 1700003600);
+  assert.strictEqual(ray.points[0].price, 51000);
+  assert.strictEqual(ray.points[1].t, 1700003600 + D._test.POS_RAY_SPAN);
+  assert.strictEqual(ray.points[1].price, 51000);
+  assert.strictEqual(ray.label, 'Compra 0,5 @ 51.000');
+  assert.strictEqual(ray.color, '#ef5350');
+  assert.ok(ray.note && ray.note.text === 'Nota de mi entrada', 'la nota debe conservarse');
+  assert.strictEqual(ray.source, 'position');
+  assert.strictEqual(ray.style, 'dashed');
+  assert.strictEqual(ray.width, 1);
+});
+
+test('syncPositionRays: elimina auto-rayos huérfanos y no toca otros dibujos', function () {
+  D.setSymbol('SYNCMIX');
+  D.importData([
+    { id: 'trend1', type: 'trendline', points: [{ t: 1, price: 2 }, { t: 3, price: 4 }], color: '#f5a623' },
+    { id: 'normalRay', type: 'ray', points: [{ t: 1, price: 2 }, { t: 3, price: 4 }] },
+    { id: 'hline1', type: 'hline', points: [{ t: 2, price: 3 }] }
+  ]);
+  const res = D.syncPositionRays([
+    { positionId: 'p1', symbolId: 'SYNCMIX', t: 100, price: 50, label: 'Entrada A', color: '#26a69a' }
+  ]);
+  assert.deepStrictEqual(res, { created: 1, updated: 0, removed: 0 });
+  assert.strictEqual(D.getDrawings().length, 4);
+
+  // Cambiar a otra posición: elimina p1 y crea p2 sin borrar los demás.
+  const res2 = D.syncPositionRays([
+    { positionId: 'p2', symbolId: 'SYNCMIX', t: 200, price: 60, label: 'Entrada B', color: '#2962ff' }
+  ]);
+  assert.deepStrictEqual(res2, { created: 1, updated: 0, removed: 1 });
+  const list = D.getDrawings();
+  const ids = list.map(function (d) { return d.id; });
+  assert.ok(ids.indexOf('trend1') >= 0 && ids.indexOf('normalRay') >= 0 && ids.indexOf('hline1') >= 0,
+    'no debe tocar los dibujos ajenos: ' + ids.join(','));
+  const autoRays = list.filter(function (d) { return d.source === 'position'; });
+  assert.strictEqual(autoRays.length, 1);
+  assert.strictEqual(autoRays[0].positionId, 'p2');
+  // Vaciar: desaparece el auto-rayo y quedan los otros.
+  const res3 = D.syncPositionRays([]);
+  assert.deepStrictEqual(res3, { created: 0, updated: 0, removed: 1 });
+  assert.strictEqual(D.getDrawings().length, 3);
+  assert.ok(!D.getDrawings().some(function (d) { return d.source === 'position'; }));
+});
+
+test('syncPositionRays: ignora entradas de otro símbolo o inválidas', function () {
+  D.setSymbol('SYNCFILTER');
+  let res = D.syncPositionRays([
+    { positionId: 'otro', symbolId: 'OTRO', t: 1, price: 2 },
+    { positionId: 'nan', symbolId: 'SYNCFILTER', t: NaN, price: 2 },
+    { positionId: 'sinprecio', symbolId: 'SYNCFILTER', t: 1 },
+    { positionId: '', symbolId: 'SYNCFILTER', t: 1, price: 2 }
+  ]);
+  assert.deepStrictEqual(res, { created: 0, updated: 0, removed: 0 });
+  assert.strictEqual(D.getDrawings().length, 0);
+  assert.deepStrictEqual(D.syncPositionRays(null), { created: 0, updated: 0, removed: 0 });
+  assert.deepStrictEqual(D.syncPositionRays('x'), { created: 0, updated: 0, removed: 0 });
+
+  res = D.syncPositionRays([{ positionId: 7, symbolId: 'SYNCFILTER', t: 10, price: 20 }]);
+  assert.deepStrictEqual(res, { created: 1, updated: 0, removed: 0 });
+  const ray = D.getDrawings()[0];
+  assert.strictEqual(ray.positionId, '7');
+  assert.strictEqual(ray.label, undefined, 'sin label no se guarda label');
+  assert.strictEqual(ray.color, '#2962ff', 'color por defecto del estilo actual');
+});
+
+test('syncPositionRays: drawings:changed solo cuando hay cambios', function () {
+  D.setSymbol('SYNCEVT');
+  const entries = [{ positionId: 'e1', symbolId: 'SYNCEVT', t: 1000, price: 77, label: 'Entrada', color: '#26a69a' }];
+  let events = 0;
+  const off = IV.util.bus.on('drawings:changed', function () { events++; });
+  try {
+    assert.deepStrictEqual(D.syncPositionRays(entries), { created: 1, updated: 0, removed: 0 });
+    assert.strictEqual(events, 1);
+    assert.deepStrictEqual(D.syncPositionRays(entries), { created: 0, updated: 0, removed: 0 });
+    assert.strictEqual(events, 1, 'sin cambios no emite');
+    assert.deepStrictEqual(D.syncPositionRays([
+      { positionId: 'e1', symbolId: 'SYNCEVT', t: 1000, price: 77, label: 'Entrada editada', color: '#26a69a' }
+    ]), { created: 0, updated: 1, removed: 0 });
+    assert.strictEqual(events, 2);
+    assert.deepStrictEqual(D.syncPositionRays([]), { created: 0, updated: 0, removed: 1 });
+    assert.strictEqual(events, 3);
+    assert.deepStrictEqual(D.syncPositionRays([]), { created: 0, updated: 0, removed: 0 });
+    assert.strictEqual(events, 3, 'sin cambios no emite');
+  } finally { off(); }
+});
+
+test('syncPositionRays: source/positionId/label persisten al cambiar de símbolo', function () {
+  D.setSymbol('SYNCPERSIST');
+  assert.deepStrictEqual(D.syncPositionRays([
+    { positionId: 'pos-persist', symbolId: 'SYNCPERSIST', t: 1700000000, price: 1234.5, label: 'Persistente', color: '#e040fb' }
+  ]), { created: 1, updated: 0, removed: 0 });
+  assert.strictEqual(D.save(), true);
+  const exp = D.exportData();
+  const dump = exp.drawings.filter(function (d) { return d.source === 'position'; })[0];
+  assert.ok(dump, 'exportData debe incluir el rayo de entrada');
+  assert.strictEqual(dump.positionId, 'pos-persist');
+  assert.strictEqual(dump.label, 'Persistente');
+
+  D.setSymbol('OTROPERSIST');
+  D.setSymbol('SYNCPERSIST');
+  const list = D.getDrawings();
+  assert.strictEqual(list.length, 1);
+  assert.strictEqual(list[0].source, 'position');
+  assert.strictEqual(list[0].positionId, 'pos-persist');
+  assert.strictEqual(list[0].label, 'Persistente');
+  assert.strictEqual(list[0].points[0].price, 1234.5);
+
+  // Al volver a sincronizar con la posición, no se duplica.
+  assert.deepStrictEqual(D.syncPositionRays([
+    { positionId: 'pos-persist', symbolId: 'SYNCPERSIST', t: 1700000000, price: 1234.5, label: 'Persistente', color: '#e040fb' }
+  ]), { created: 0, updated: 0, removed: 0 });
 });
 
 /* ============================================================

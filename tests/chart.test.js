@@ -44,6 +44,8 @@ function approx(actual, expected, eps) {
   assert.ok(Math.abs(actual - expected) <= e, 'esperado ' + expected + ' ±' + e + ', obtenido ' + actual);
 }
 
+function isNum(v) { return typeof v === 'number' && isFinite(v); }
+
 function makeCandles(n, baseSec, stepSec) {
   const out = [];
   const t0 = baseSec == null ? 1733251200 : baseSec;
@@ -642,6 +644,146 @@ test('candles() es segura vacía, sin _candles o tras destroy()', function () {
   // Cada llamada devuelve un array independiente
   const fake = { _destroyed: false, _candles: [{ t: 1 }, { t: 2 }] };
   assert.notStrictEqual(Chart.prototype.candles.call(fake), Chart.prototype.candles.call(fake));
+});
+
+/* ============================================================
+ * SPEC §22.2: fitAll(), modo comprimido y proporción del oscilador
+ * ============================================================ */
+test('fitAllView: 0 velas, series cortas, 12000 y series enormes', function () {
+  assert.deepStrictEqual(P.fitAllView(0), { from: 0, to: 0 });
+  assert.deepStrictEqual(P.fitAllView(5), { from: 0, to: 20 }, 'respeta el mínimo de 20 barras');
+  assert.deepStrictEqual(P.fitAllView(160), { from: 0, to: 160 });
+  assert.deepStrictEqual(P.fitAllView(900), { from: 0, to: 900 });
+  assert.deepStrictEqual(P.fitAllView(12000), { from: 0, to: 12000 });
+  assert.deepStrictEqual(P.fitAllView(12001), { from: 1, to: 12001 }, 'máximo 12000: recorta por la izquierda');
+  assert.deepStrictEqual(P.fitAllView(20000), { from: 8000, to: 20000 });
+  assert.deepStrictEqual(P.fitAllView(900, 500), { from: 400, to: 900 });
+  assert.deepStrictEqual(P.fitAllView(-3), { from: 0, to: 0 });
+});
+
+test('clampPaneRatio fuerza el rango 0.12–0.5', function () {
+  assert.strictEqual(P.clampPaneRatio(0.01), 0.12);
+  assert.strictEqual(P.clampPaneRatio(0.99), 0.5);
+  assert.strictEqual(P.clampPaneRatio(-4), 0.12);
+  assert.strictEqual(P.clampPaneRatio(0.26), 0.26);
+  assert.strictEqual(P.clampPaneRatio('0.3'), 0.3);
+  assert.strictEqual(P.clampPaneRatio(NaN), 0.26);
+  assert.strictEqual(P.clampPaneRatio(undefined), 0.26);
+});
+
+test('shouldCompress usa el umbral 1.6 px/vela', function () {
+  assert.strictEqual(P.shouldCompress(0.09), true);
+  assert.strictEqual(P.shouldCompress(1.59), true);
+  assert.strictEqual(P.shouldCompress(1.6), false);
+  assert.strictEqual(P.shouldCompress(8), false);
+  assert.strictEqual(P.shouldCompress(NaN), false);
+  assert.strictEqual(P.shouldCompress(undefined), false);
+});
+
+test('compressCandles agrega high/low/close/volumen por bucket', function () {
+  const candles = [];
+  for (let i = 0; i < 12000; i++) {
+    const p = 100 + Math.sin(i / 40) * 10;
+    candles.push({ t: i * 3600, o: p, h: p + 1 + (i % 3), l: p - 1 - (i % 2), c: p + 0.5, v: 1 + (i % 4) });
+  }
+  const data = P.compressCandles(candles, 0, 11999, 1200);
+  assert.strictEqual(data.buckets, 1200);
+  assert.strictEqual(data.high.length, 1200);
+  assert.strictEqual(data.first, 0);
+  assert.strictEqual(data.last, 11999);
+  let finitos = 0;
+  for (let k = 0; k < 1200; k++) {
+    if (!isNum(data.high[k])) continue;
+    finitos++;
+    assert.ok(data.high[k] >= data.low[k], 'bucket ' + k + ': high < low');
+    assert.ok(data.close[k] >= data.low[k] && data.close[k] <= data.high[k], 'bucket ' + k + ': close fuera de [low, high]');
+    assert.ok(data.volume[k] > 0, 'bucket ' + k + ': sin volumen');
+  }
+  assert.strictEqual(finitos, 1200, 'todos los buckets deben tener datos');
+  assert.ok(Math.abs(data.close[1199] - candles[11999].c) < 1e-9, 'el último bucket cierra con la última vela');
+  assert.ok(data.high[0] >= candles[9].h - 1e-9, 'el primer bucket abarca 10 velas');
+  assert.strictEqual(data.open[1199], candles[11990].o, 'open del bucket = primera vela del bucket');
+});
+
+test('compressCandles maneja series vacías y recorta índices', function () {
+  const vacio = P.compressCandles([], 0, 10, 8);
+  assert.strictEqual(vacio.buckets, 8);
+  assert.strictEqual(vacio.last, -1);
+  assert.ok(isNaN(vacio.high[0]));
+  const candles = [];
+  for (let i = 0; i < 10; i++) candles.push({ t: i, o: i, h: i + 1, l: i - 1, c: i, v: 1 });
+  const data = P.compressCandles(candles, -5, 999, 4);
+  assert.strictEqual(data.first, 0);
+  assert.strictEqual(data.last, 9);
+  assert.ok(isNum(data.close[3]));
+  assert.strictEqual(P.compressCandles(null, 0, 0, 1).last, -1);
+});
+
+test('el tope de zoom admite series largas (hasta 12000 barras)', function () {
+  assert.strictEqual(Chart.prototype._spanCap.call({ _candles: new Array(15000) }), 12000);
+  assert.strictEqual(Chart.prototype._spanCap.call({ _candles: new Array(900) }), 900);
+  assert.strictEqual(Chart.prototype._spanCap.call({ _candles: [] }), 12000);
+});
+
+test('fitAll() deja la vista 0..n (o las últimas 12000) y emite chart:visible', function () {
+  const series = [];
+  for (let i = 0; i < 15000; i++) series.push({ t: i * 1000 });
+  const fake = {
+    _destroyed: false,
+    _candles: series,
+    _view: { from: 4000, to: 4160 },
+    _viewDirty: false,
+    _ticksDirty: false,
+    _scaleDirty: false,
+    emits: 0,
+    draws: 0,
+    _emitVisible: function () { this.emits++; },
+    requestDraw: function () { this.draws++; }
+  };
+  assert.strictEqual(Chart.prototype.fitAll.call(fake), true);
+  assert.deepStrictEqual(fake._view, { from: 3000, to: 15000 }, '15000 velas: últimas 12000');
+  assert.ok(fake._viewDirty && fake._ticksDirty && fake._scaleDirty);
+  assert.strictEqual(fake.emits, 1, 'debe emitir chart:visible');
+  assert.strictEqual(fake.draws, 1, 'debe repintar');
+
+  const corto = {
+    _destroyed: false,
+    _candles: series.slice(0, 900),
+    _view: { from: 500, to: 660 },
+    _emitVisible: function () {},
+    requestDraw: function () {}
+  };
+  assert.strictEqual(Chart.prototype.fitAll.call(corto), true);
+  assert.deepStrictEqual(corto._view, { from: 0, to: 900 });
+
+  assert.strictEqual(Chart.prototype.fitAll.call({ _destroyed: false, _candles: [] }), false);
+  assert.strictEqual(Chart.prototype.fitAll.call({ _destroyed: true, _candles: series }), false);
+});
+
+test('setPaneRatio() clampa 0.12–0.5, recalcula geometría y avisa (fake chart)', function () {
+  const fake = {
+    _destroyed: false,
+    opts: { paneRatio: 0.26 },
+    _layoutDirty: false,
+    _scaleDirty: false,
+    _ticksDirty: false,
+    draws: 0,
+    emits: 0,
+    requestDraw: function () { this.draws++; },
+    _emitPaneRatio: function () { this.emits++; },
+    _applyPaneRatio: Chart.prototype._applyPaneRatio
+  };
+  assert.strictEqual(Chart.prototype.setPaneRatio.call(fake, 0.99), true);
+  assert.strictEqual(fake.opts.paneRatio, 0.5, 'clampea al máximo 0.5');
+  assert.ok(fake._layoutDirty && fake._scaleDirty && fake._ticksDirty);
+  assert.ok(fake.draws >= 1 && fake.emits >= 1, 'debe repintar y emitir chart:paneRatio');
+  assert.strictEqual(Chart.prototype.setPaneRatio.call(fake, 0.01), true);
+  assert.strictEqual(fake.opts.paneRatio, 0.12, 'clampea al mínimo 0.12');
+  assert.strictEqual(Chart.prototype.setPaneRatio.call(fake, 0.35), true);
+  assert.strictEqual(fake.opts.paneRatio, 0.35);
+  assert.strictEqual(Chart.prototype.setPaneRatio.call(fake, NaN), false);
+  assert.strictEqual(Chart.prototype.setPaneRatio.call(fake, 'x'), false);
+  assert.strictEqual(Chart.prototype.setPaneRatio.call({ _destroyed: true, opts: {} }, 0.3), false);
 });
 
 /* ============================================================
