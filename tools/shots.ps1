@@ -96,6 +96,23 @@ $seed = @'
           color: '#26a69a', width: 2, style: 'solid', created: nowR - 3600000, updated: nowR - 3600000
         }
       ]);
+    } else if (sc === 'scales') {
+      st.settings.viewMode = 'desktop';
+      U.storage.set(KEY, st);
+    } else if (sc === 'portfolio-math') {
+      st.settings.viewMode = 'desktop';
+      st.tab = 'portfolio';
+      U.storage.set(KEY, st);
+      U.storage.set('portfolio.v1', {
+        cash: 500,
+        currency: 'USD',
+        positions: [
+          { id: 'pm_btc1', symbolId: 'BTCUSDT', qty: 0.2, avgPrice: 50000, openedAt: Date.now() - 86400000 * 20, note: '', showEntryRay: false },
+          { id: 'pm_btc2', symbolId: 'BTCUSDT', qty: 0.3, avgPrice: 52000, openedAt: Date.now() - 86400000 * 5, note: '', showEntryRay: false },
+          { id: 'pm_eth', symbolId: 'ETHUSDT', qty: 2, avgPrice: 3000, openedAt: Date.now() - 86400000 * 10, note: '', showEntryRay: false },
+          { id: 'pm_est', symbolId: 'ZZZZ', qty: 10, avgPrice: 100, openedAt: Date.now() - 86400000 * 2, note: 'Sin cotizacion: estimada', showEntryRay: false }
+        ]
+      });
     } else if (sc === 'notes') {
       st.tab = 'notes';
       U.storage.set(KEY, st);
@@ -321,6 +338,27 @@ $scenario = @'
           }
         }
         await sleep(700);
+      } else if (sc === 'scales') {
+        await waitFor(function () { return chart && chart.geometry && chart.geometry().candles > 100; }, 20000);
+        await sleep(900);
+        try {
+          var g = chart.geometry();
+          var pm = (g.priceMin + g.priceMax) / 2;
+          var half = Math.max(1, (g.priceMax - g.priceMin) * 0.32);
+          if (chart.setPriceScaleMode) {
+            chart.setPriceScaleMode('manual', { min: pm - half, max: pm + half });
+          }
+          await sleep(300);
+        } catch (e) { /* ignore */ }
+        await sleep(700);
+        forcePaint();
+      } else if (sc === 'portfolio-math') {
+        IV.App.openTab('portfolio');
+        await waitFor(function () {
+          return document.querySelectorAll('#tab-portfolio .pf-row').length >= 1;
+        }, 12000);
+        await sleep(1200);
+        forcePaint();
       } else if (sc === 'profiles') {
         IV.App.openProfiles();
         await sleep(700);
@@ -419,7 +457,9 @@ $all = @(
   @{ name = 'range-5a';  hash = 'range-5a';  w = 1600; h = 900; budget = 30000 },
   @{ name = 'entry-ray'; hash = 'entry-ray'; w = 1600; h = 900; budget = 24000 },
   @{ name = 'resized';   hash = 'resized';   w = 1600; h = 900; budget = 20000 },
-  @{ name = 'stock-providers'; hash = 'stock-providers'; w = 1600; h = 900; budget = 18000 }
+  @{ name = 'stock-providers'; hash = 'stock-providers'; w = 1600; h = 900; budget = 18000 },
+  @{ name = 'scales';   hash = 'scales';   w = 1600; h = 900; budget = 24000 },
+  @{ name = 'portfolio-math'; hash = 'portfolio-math'; w = 1600; h = 900; budget = 24000 }
 )
 
 if ($Only) {

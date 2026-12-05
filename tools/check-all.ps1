@@ -3,6 +3,7 @@
 #   1) sintaxis: node --check de todos los js/*.js
 #   2) tests:    node de todos los tests/*.test.js
 #   3) smoke:    node tools/smoke.js (DOM simulado + integracion)
+#   4) auditoria: node tools/audit-portfolio.js (invariantes matematicos)
 #
 # Uso (PowerShell):
 #   powershell -ExecutionPolicy Bypass -File tools\check-all.ps1
@@ -44,7 +45,7 @@ Write-Host "Fecha: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 # ------------------------------------------------------------------
 # 1) Sintaxis de js/*.js
 # ------------------------------------------------------------------
-Write-Section "1/3 Sintaxis de js/*.js (node --check)"
+Write-Section "1/4 Sintaxis de js/*.js (node --check)"
 $jsDir = Join-Path $root 'js'
 $jsFiles = @(Get-ChildItem -LiteralPath $jsDir -Filter '*.js' -File -ErrorAction SilentlyContinue | Sort-Object Name)
 if ($jsFiles.Count -eq 0) {
@@ -69,7 +70,7 @@ if ($jsFiles.Count -eq 0) {
 # ------------------------------------------------------------------
 # 2) Tests de logica pura (tests/*.test.js)
 # ------------------------------------------------------------------
-Write-Section "2/3 Tests de logica (tests/*.test.js)"
+Write-Section "2/4 Tests de logica (tests/*.test.js)"
 $testsDir = Join-Path $root 'tests'
 $testFiles = @(Get-ChildItem -LiteralPath $testsDir -Filter '*.test.js' -File -ErrorAction SilentlyContinue | Sort-Object Name)
 if ($testFiles.Count -eq 0) {
@@ -92,7 +93,7 @@ if ($testFiles.Count -eq 0) {
 # ------------------------------------------------------------------
 # 3) Smoke de integracion (tools/smoke.js)
 # ------------------------------------------------------------------
-Write-Section "3/3 Smoke de integracion (tools/smoke.js)"
+Write-Section "3/4 Smoke de integracion (tools/smoke.js)"
 $smoke = Join-Path $root 'tools\smoke.js'
 if (-not (Test-Path -LiteralPath $smoke)) {
     Write-Host "    ERROR: no existe tools/smoke.js" -ForegroundColor Red
@@ -108,6 +109,27 @@ if (-not (Test-Path -LiteralPath $smoke)) {
     } else {
         Write-Host ("    ERROR tools/smoke.js (exit $smokeExit)") -ForegroundColor Red
         $failures.Add("smoke: tools/smoke.js (exit $smokeExit)")
+    }
+}
+
+# ------------------------------------------------------------------
+# 4) Auditoria matematica de la cartera (tools/audit-portfolio.js)
+# ------------------------------------------------------------------
+Write-Section "4/4 Auditoria matematica (tools/audit-portfolio.js)"
+$audit = Join-Path $root 'tools\audit-portfolio.js'
+if (-not (Test-Path -LiteralPath $audit)) {
+    Write-Host "    ERROR: no existe tools/audit-portfolio.js" -ForegroundColor Red
+    $checks++
+    $failures.Add("auditoria: tools/audit-portfolio.js ausente")
+} else {
+    $checks++
+    & $node $audit
+    if ($LASTEXITCODE -eq 0) {
+        $passed++
+        Write-Host "    OK    tools/audit-portfolio.js" -ForegroundColor Green
+    } else {
+        Write-Host ("    ERROR tools/audit-portfolio.js (exit $LASTEXITCODE)") -ForegroundColor Red
+        $failures.Add("auditoria: tools/audit-portfolio.js (exit $LASTEXITCODE)")
     }
 }
 

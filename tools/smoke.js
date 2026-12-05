@@ -1693,6 +1693,254 @@ async function runTests() {
     return 'Ajustes incluye Finnhub y Alpha Vantage';
   });
 
+  /* ============================================================
+   * 5.17 Escalas de ejes y auditoría de cartera (SPEC §26–§27)
+   * ============================================================ */
+  await test('chart: resetScales/setPriceScaleMode existen y el rango manual es coherente', function () {
+    assert(typeof chart.resetScales === 'function', 'chart.resetScales no existe (SPEC §26)');
+    assert(typeof chart.setPriceScaleMode === 'function', 'chart.setPriceScaleMode no existe (SPEC §26)');
+    let threw = null;
+    try { chart.setPriceScaleMode('manual', { min: 90000, max: 100000 }); } catch (e) { threw = e; }
+    assert(!threw, 'setPriceScaleMode("manual", {min,max}) lanzó: ' + (threw && threw.message));
+    const g = chart.geometry();
+    assertFinite(g.priceMin, 'geometry().priceMin manual');
+    assertFinite(g.priceMax, 'geometry().priceMax manual');
+    assert(g.priceMax > g.priceMin, 'rango de precio manual inválido (' + g.priceMin + '…' + g.priceMax + ')');
+    assert(g.priceMin <= 90000 + 1, 'priceMin manual no llega al mínimo pedido (' + g.priceMin + ')');
+    assert(g.priceMax >= 100000 - 1, 'priceMax manual no llega al máximo pedido (' + g.priceMax + ')');
+    assert(g.priceMin >= 90000 - 5000 && g.priceMax <= 100000 + 5000,
+      'rango manual fuera de lo pedido (' + g.priceMin + '…' + g.priceMax + ')');
+    threw = null;
+    try { chart.resetScales(); } catch (e) { threw = e; }
+    assert(!threw, 'resetScales() lanzó: ' + (threw && threw.message));
+    const g2 = chart.geometry();
+    assertFinite(g2.priceMin, 'geometry().priceMin tras resetScales');
+    assertFinite(g2.priceMax, 'geometry().priceMax tras resetScales');
+    assert(g2.priceMax > g2.priceMin, 'rango auto inválido tras resetScales');
+    assert(g2.priceMin !== g.priceMin || g2.priceMax !== g.priceMax,
+      'resetScales() no volvió a autoescala (mismo rango ' + g2.priceMin + '…' + g2.priceMax + ')');
+    return 'manual ' + g.priceMin + '…' + g.priceMax + ' → auto ' + g2.priceMin + '…' + g2.priceMax;
+  });
+
+  await test('chart: arrastre y doble clic en los ejes no rompen símbolo ni zoom', function () {
+    const host = doc.getElementById('chartHost');
+    assert(host, '#chartHost no existe');
+    const App = win.IV.App;
+    const symbolBefore = App.state().symbolId;
+    const before = chart.geometry();
+    assert(before.priceAxis && typeof before.priceAxis === 'object', 'geometry().priceAxis ausente (SPEC §7)');
+    assert(before.timeAxis && typeof before.timeAxis === 'object', 'geometry().timeAxis ausente (SPEC §7)');
+    const P = globalThis.PointerEvent;
+    const M = globalThis.MouseEvent;
+    function firePointer(type, x, y, buttons) {
+      host.dispatchEvent(new P(type, {
+        bubbles: true, cancelable: true, clientX: x, clientY: y, offsetX: x, offsetY: y,
+        button: 0, buttons: buttons, pointerId: 1, pointerType: 'mouse', isPrimary: true
+      }));
+    }
+    function fireMouse(type, x, y) {
+      host.dispatchEvent(new M(type, {
+        bubbles: true, cancelable: true, clientX: x, clientY: y, offsetX: x, offsetY: y, button: 0
+      }));
+    }
+    // Arrastre vertical sobre la barra del eje de precio (derecha).
+    const px = before.priceAxis.x + before.priceAxis.w / 2;
+    const py = before.priceAxis.y + before.priceAxis.h / 2;
+    firePointer('pointerdown', px, py, 1);
+    firePointer('pointermove', px, py - 80, 1);
+    firePointer('pointerup', px, py - 80, 0);
+    assert(App.state().symbolId === symbolBefore, 'arrastrar el eje de precio cambió el símbolo');
+    let g = chart.geometry();
+    assertFinite(g.priceMin, 'priceMin tras arrastre vertical');
+    assertFinite(g.priceMax, 'priceMax tras arrastre vertical');
+    assert(g.priceMax > g.priceMin, 'rango de precio roto tras arrastre vertical');
+    const vis1 = chart.getVisible();
+    assertFinite(vis1.from, 'visible.from tras arrastre vertical');
+    assertFinite(vis1.to, 'visible.to tras arrastre vertical');
+    const priceChanged = Math.abs(g.priceMin - before.priceMin) > 1e-9 || Math.abs(g.priceMax - before.priceMax) > 1e-9;
+    // Arrastre horizontal sobre la barra del eje de tiempo (abajo).
+    const tx = before.timeAxis.x + before.timeAxis.w / 2;
+    const ty = before.timeAxis.y + before.timeAxis.h / 2;
+    firePointer('pointerdown', tx, ty, 1);
+    firePointer('pointermove', tx + 120, ty, 1);
+    firePointer('pointerup', tx + 120, ty, 0);
+    assert(App.state().symbolId === symbolBefore, 'arrastrar el eje de tiempo cambió el símbolo');
+    g = chart.geometry();
+    assertFinite(g.barSpacing, 'barSpacing tras arrastre de tiempo');
+    assert(g.barSpacing >= 1, 'barSpacing < 1 tras arrastre de tiempo (' + g.barSpacing + ')');
+    const vis2 = chart.getVisible();
+    assertFinite(vis2.from, 'visible.from tras arrastre de tiempo');
+    assertFinite(vis2.to, 'visible.to tras arrastre de tiempo');
+    assert(vis2.to > vis2.from, 'rango horizontal roto tras arrastre de tiempo');
+    const zoomChanged = Math.abs(g.barSpacing - before.barSpacing) > 1e-9;
+    // Doble clic en ambos ejes: no debe lanzar ni cambiar de símbolo.
+    const mid = chart.geometry();
+    fireMouse('dblclick', mid.priceAxis.x + mid.priceAxis.w / 2, mid.priceAxis.y + mid.priceAxis.h / 2);
+    fireMouse('dblclick', mid.timeAxis.x + mid.timeAxis.w / 2, mid.timeAxis.y + mid.timeAxis.h / 2);
+    assert(App.state().symbolId === symbolBefore, 'el doble clic en los ejes cambió el símbolo');
+    const gAfter = chart.geometry();
+    assertFinite(gAfter.priceMin, 'priceMin tras doble clic');
+    assertFinite(gAfter.priceMax, 'priceMax tras doble clic');
+    assert(gAfter.priceMax > gAfter.priceMin, 'rango de precio roto tras doble clic');
+    if (typeof chart.resetScales === 'function') chart.resetScales();
+    if (typeof chart.fitContent === 'function') chart.fitContent();
+    return 'arrastre vertical (rango cambió=' + priceChanged + ') + horizontal (zoom cambió=' + zoomChanged +
+      ') + doble clic OK · símbolo=' + symbolBefore;
+  });
+
+  await test('ui: #btnResetScales presente en la barra del gráfico', function () {
+    const btn = doc.getElementById('btnResetScales');
+    assert(btn, '#btnResetScales no existe (SPEC §26)');
+    assert(btn.closest && btn.closest('.chart-toolbar'), '#btnResetScales no está dentro de la barra del gráfico');
+    const label = (btn.getAttribute('title') || btn.textContent || '').trim();
+    return 'botón presente' + (label ? ' (' + label.slice(0, 60) + ')' : '');
+  });
+
+  await test('portfolio calc: totales y filas cumplen invariantes (pnl, pnlPct, dayPct)', function () {
+    const P = IV('Portfolio');
+    assert(P && P.calc, 'IV.Portfolio.calc no existe');
+    const calc = P.calc;
+    ['totals', 'positionMetrics', 'allocation', 'concentration', 'sanitizePosition', 'sanitizeData'].forEach(function (fn) {
+      assert(typeof calc[fn] === 'function', 'Portfolio.calc.' + fn + ' no es función');
+    });
+    const positions = [
+      { id: 'p1', symbolId: 'AAA', qty: 2, avgPrice: 100 },
+      { id: 'p2', symbolId: 'BBB', qty: 3, avgPrice: 50 }
+    ];
+    const quotes = {
+      AAA: { price: 120, change: 4, changePct: 3.4482758620689653 },
+      BBB: { price: 40, change: -2, changePct: -4.761904761904762 }
+    };
+    const tot = calc.totals(positions, quotes);
+    assert(tot && typeof tot === 'object', 'totals() no devuelve objeto');
+    assertFinite(tot.marketValue, 'totals.marketValue');
+    assertFinite(tot.invested, 'totals.invested');
+    assertFinite(tot.pnl, 'totals.pnl');
+    assert(Math.abs(tot.marketValue - 360) < 1e-6, 'marketValue != 360 (' + tot.marketValue + ')');
+    assert(Math.abs(tot.invested - 350) < 1e-6, 'invested != 350 (' + tot.invested + ')');
+    assert(Math.abs(tot.pnl - (tot.marketValue - tot.invested)) < 1e-9,
+      'invariante total.pnl != marketValue-invested (' + tot.pnl + ' vs ' + (tot.marketValue - tot.invested) + ')');
+    assert(Math.abs(tot.pnl - 10) < 1e-6, 'totals.pnl != 10 (' + tot.pnl + ')');
+    assert(Math.abs(tot.pnlPct - (tot.pnl / tot.invested) * 100) < 1e-9, 'totals.pnlPct incoherente');
+    assertFinite(tot.dayPnl, 'totals.dayPnl');
+    assert(Math.abs(tot.dayPnl - 2) < 1e-6, 'dayPnl != 2 (' + tot.dayPnl + ')');
+    assertFinite(tot.dayPct, 'totals.dayPct');
+    assert(Math.abs(tot.dayPct - (tot.dayPnl / (tot.marketValue - tot.dayPnl)) * 100) < 1e-9,
+      'totals.dayPct incoherente (' + tot.dayPct + ')');
+    assertArray(tot.rows, 'totals.rows');
+    assert(tot.rows.length === 2, 'totals.rows.length != 2 (' + tot.rows.length + ')');
+    tot.rows.forEach(function (r) {
+      assert(Math.abs(r.pnl - (r.value - r.invested)) < 1e-9,
+        'fila ' + r.id + ': pnl != value-invested (' + r.pnl + ' vs ' + (r.value - r.invested) + ')');
+      if (r.invested > 0) {
+        assert(Math.abs(r.pnlPct - (r.pnl / r.invested) * 100) < 1e-9, 'fila ' + r.id + ': pnlPct incoherente');
+      }
+      ['value', 'invested', 'pnl', 'pnlPct'].forEach(function (k) { assertFinite(r[k], 'fila.' + k); });
+    });
+    return 'marketValue=' + tot.marketValue + ' invested=' + tot.invested + ' pnl=' + tot.pnl +
+      ' dayPct=' + round(tot.dayPct);
+  });
+
+  await test('portfolio calc: allocation agrega duplicados, pesos suman 100 y concentración no subestima', function () {
+    const calc = IV('Portfolio').calc;
+    const positions = [
+      { id: 'a1', symbolId: 'AAA', qty: 1, avgPrice: 100 },
+      { id: 'a2', symbolId: 'AAA', qty: 1, avgPrice: 100 },
+      { id: 'b1', symbolId: 'BBB', qty: 2, avgPrice: 50 }
+    ];
+    const quotes = { AAA: { price: 200 }, BBB: { price: 100 } };
+    const tot = calc.totals(positions, quotes);
+    const alloc = calc.allocation(tot);
+    assertArray(alloc, 'allocation()');
+    const symbols = alloc.map(function (a) { return a.symbolId; });
+    assert(alloc.length === 2,
+      'allocation() debería agregar por símbolo (filas=' + alloc.length + ', símbolos=' + symbols.join(',') + ')');
+    const aaa = alloc.filter(function (a) { return a.symbolId === 'AAA'; })[0];
+    const bbb = alloc.filter(function (a) { return a.symbolId === 'BBB'; })[0];
+    assert(aaa && bbb, 'allocation() no contiene AAA y BBB');
+    assert(Math.abs(aaa.value - 400) < 1e-9, 'valor agregado de AAA != 400 (' + aaa.value + ')');
+    assert(Math.abs(aaa.weight - (400 / 600) * 100) < 1e-9, 'peso de AAA != 66.67 (' + aaa.weight + ')');
+    assert(Math.abs(bbb.weight - (200 / 600) * 100) < 1e-9, 'peso de BBB != 33.33 (' + bbb.weight + ')');
+    const sum = alloc.reduce(function (acc, a) { return acc + a.weight; }, 0);
+    assert(Math.abs(sum - 100) < 1e-6, 'los pesos no suman 100 (' + sum + ')');
+    const conc = calc.concentration(tot);
+    assert(conc && typeof conc === 'object', 'concentration() no devuelve objeto');
+    assert(conc.symbolId === 'AAA', 'concentration() debería señalar AAA (' + describe(conc.symbolId) + ')');
+    assert(conc.weight >= (400 / 600) * 100 - 1e-6, 'concentration().weight subestima el riesgo (' + conc.weight + ')');
+    assert(conc.over === true, 'concentration().over debería ser true (>' + conc.limit + '%)');
+    return 'AAA=' + round(aaa.weight) + '% BBB=' + round(bbb.weight) + '% · suma=' + round(sum) +
+      '% · conc=' + round(conc.weight) + '%';
+  });
+
+  await test('portfolio calc: price 0/no finito => estimada y dayPnl/dayPct derivados', function () {
+    const calc = IV('Portfolio').calc;
+    const pos = { id: 'x', symbolId: 'CCC', qty: 2, avgPrice: 100 };
+    const zero = calc.positionMetrics(pos, { price: 0, change: 5, changePct: 2 });
+    assert(zero && zero.estimated === true, 'price 0 debe tratarse como estimada');
+    assert(zero.price === null || zero.price === undefined, 'estimada no debe tener precio de cotización (' + describe(zero.price) + ')');
+    assert(Math.abs(zero.value - 200) < 1e-9, 'estimada: value != invested (' + zero.value + ')');
+    assert(Math.abs(zero.invested - 200) < 1e-9, 'estimada: invested != 200');
+    assert(zero.pnl === 0, 'estimada: pnl debe ser 0 (' + zero.pnl + ')');
+    assert(zero.pnlPct === 0, 'estimada: pnlPct debe ser 0 (' + zero.pnlPct + ')');
+    assert(zero.dayPnl === 0, 'estimada: dayPnl debe ser 0 (' + zero.dayPnl + ')');
+    assert(zero.dayPct === null, 'estimada: dayPct debe ser null (' + describe(zero.dayPct) + ')');
+    const nanQuote = calc.positionMetrics(pos, { price: NaN });
+    assert(nanQuote.estimated === true, 'price NaN debe tratarse como estimada');
+
+    // changePct sin change → día derivado.
+    const byPct = calc.positionMetrics({ qty: 1, avgPrice: 90 }, { price: 110, changePct: 10 });
+    assert(Math.abs(byPct.dayPnl - 10) < 1e-9, 'dayPnl no derivado de changePct (' + byPct.dayPnl + ')');
+    assert(Math.abs(byPct.dayPct - 10) < 1e-9, 'dayPct != 10 (' + byPct.dayPct + ')');
+    // change sin changePct → día derivado.
+    const byChange = calc.positionMetrics({ qty: 1, avgPrice: 90 }, { price: 110, change: 10 });
+    assert(Math.abs(byChange.dayPnl - 10) < 1e-9, 'dayPnl != 10 con change (' + byChange.dayPnl + ')');
+    assert(Math.abs(byChange.dayPct - 10) < 1e-9, 'dayPct no derivado de change (' + byChange.dayPct + ')');
+    // Sin ninguno de los dos → neutro.
+    const none = calc.positionMetrics({ qty: 1, avgPrice: 90 }, { price: 110 });
+    assert(none.dayPnl === 0, 'sin change/changePct: dayPnl debe ser 0 (' + none.dayPnl + ')');
+    assert(none.dayPct === null, 'sin change/changePct: dayPct debe ser null (' + describe(none.dayPct) + ')');
+    // Totales con changePct sin change.
+    const tot = calc.totals([{ id: 't', symbolId: 'DDD', qty: 1, avgPrice: 90 }], { DDD: { price: 110, changePct: 10 } });
+    assert(Math.abs(tot.dayPnl - 10) < 1e-9, 'totales: dayPnl no derivado (' + tot.dayPnl + ')');
+    assertFinite(tot.dayPct, 'totales.dayPct con changePct');
+    assert(Math.abs(tot.dayPct - 10) < 1e-9, 'totales.dayPct != 10 (' + tot.dayPct + ')');
+    return 'estimada OK · dayPnl changePct=' + byPct.dayPnl + ' change=' + byChange.dayPnl + ' · totals dayPct=' + round(tot.dayPct);
+  });
+
+  await test('portfolio calc: sanitize normaliza openedAt en segundos y sanea cash negativo', function () {
+    const calc = IV('Portfolio').calc;
+    const sec = calc.sanitizePosition({ id: 's1', symbolId: 'AAA', qty: 1, avgPrice: 100, openedAt: 1700000000 });
+    assert(sec, 'sanitizePosition(openedAt en segundos) devolvió null');
+    assert(Math.abs(sec.openedAt - 1700000000000) <= 1,
+      'openedAt en segundos no se normalizó a ms (' + sec.openedAt + ')');
+    const ms = calc.sanitizePosition({ id: 's2', symbolId: 'AAA', qty: 1, avgPrice: 100, openedAt: 1700000000123 });
+    assert(ms && ms.openedAt === 1700000000123, 'openedAt en ms se alteró (' + (ms && ms.openedAt) + ')');
+    const data = calc.sanitizeData({
+      cash: -500,
+      currency: 'usd',
+      positions: [
+        { id: 'ok', symbolId: 'AAA', qty: 1, avgPrice: 100 },
+        { id: 'bad', symbolId: '', qty: 1, avgPrice: 100 }
+      ]
+    });
+    assert(data && typeof data === 'object', 'sanitizeData() no devuelve objeto');
+    assert(data.cash >= 0, 'cash negativo no saneado (' + data.cash + ')');
+    assert(data.cash === 0, 'cash negativo debería quedar 0 (' + data.cash + ')');
+    assert(data.currency === 'USD', 'currency no normalizada (' + data.currency + ')');
+    assert(data.positions.length === 1, 'posiciones inválidas no filtradas (' + data.positions.length + ')');
+    const empty = calc.totals([], {});
+    assertFinite(empty.marketValue, 'totals([]).marketValue');
+    assert(empty.marketValue === 0 && empty.pnl === 0, 'totales vacíos no son neutros');
+    const weird = calc.totals([{ id: 'w', symbolId: 'ZZZ', qty: '1.234,5', avgPrice: '2,5', openedAt: 1700000000 }], { ZZZ: { price: 0 } });
+    assert(weird.rows && weird.rows.length === 1, 'totals() no devuelve la fila con entradas raras');
+    assertFinite(weird.rows[0].invested, 'fila rara: invested');
+    assertFinite(weird.rows[0].value, 'fila rara: value');
+    assertFinite(weird.rows[0].pnl, 'fila rara: pnl');
+    assert(isFinite(weird.marketValue) && isFinite(weird.invested) && isFinite(weird.pnl),
+      'totales con entradas raras producen NaN/Infinity');
+    return 'openedAt s→ms y cash negativo saneado · sin NaN en entradas raras';
+  });
+
   /* ---------- 5.14 Estado final ---------- */
   await delay(100);
   await test('final: sin excepciones/rechazos no capturados durante el smoke', function () {
