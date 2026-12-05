@@ -787,9 +787,10 @@ function findButton(node, label) {
       const shell = textOf(root);
       assert.ok(shell.includes('Motor local (sin clave)'), 'cabecera de estado local (label del catálogo)');
       assert.ok(!I.state.refs.reco.classList.contains('hidden'), 'recomendación de gratuitos visible');
-      assert.ok(shell.includes('Informe técnico'));
-      assert.ok(shell.includes('Fundamental'));
+      assert.ok(shell.includes('Generar informe técnico'));
+      assert.ok(shell.includes('Generar informe fundamental'));
       assert.ok(shell.includes('Informe completo'));
+      assert.ok(shell.includes('Analizar cartera'));
       assert.ok(shell.includes('Análisis educativo'), 'aviso siempre visible');
       assert.ok(shell.includes(U.fmt.price(SNAPSHOT.levels.support)), 'tarjetas con el soporte real');
       assert.ok(shell.includes(U.fmt.price(SNAPSHOT.volatility.atr)), 'tarjetas con el ATR real');
@@ -1543,6 +1544,186 @@ function findButton(node, label) {
       delete global.document;
       global.fetch = originalFetch;
     }
+  });
+
+  await test('sub-pestañas IA: 5 pestañas, Chat por defecto, aria y paneles', function () {
+    const dom = makeDom();
+    global.document = dom.document;
+    try {
+      const host = dom.document.createElement('div');
+      const settings = { ai: { provider: 'none' } };
+      const ctx = {
+        getSymbol: function () { return BTC_SPEC; },
+        getSymbolId: function () { return 'BTCUSDT'; },
+        getInterval: function () { return '1h'; },
+        getCandles: function () { return makeCandles(80, 1700000000, 90000); },
+        getSettings: function () { return settings; },
+        toast: function () {}, openTab: function () {},
+        bus: { on: function () { return function () {}; }, emit: function () {} },
+        util: U
+      };
+      const api = AI.mount(host, ctx);
+      assert.ok(api, 'mount');
+      assert.strictEqual(I.state.aiTab, 'chat', 'Chat por defecto');
+      const btns = I.state.refs.tabBtns;
+      assert.deepStrictEqual(Object.keys(btns), ['chat', 'resumen', 'technical', 'fundamental', 'portfolio']);
+      const labels = [];
+      Object.keys(btns).forEach(function (id) {
+        const b = btns[id];
+        assert.strictEqual(b.attrs['data-ai-tab'], id);
+        assert.strictEqual(b.attrs.role, 'tab');
+        labels.push(textOf(b).trim());
+      });
+      assert.deepStrictEqual(labels, ['Chat', 'Resumen', 'Técnico', 'Fundamental', 'Cartera']);
+      assert.strictEqual(btns.resumen.attrs['data-ai-tab'], 'resumen', 'id público resumen (SPEC §33)');
+      assert.strictEqual(btns.resumen.attrs['aria-controls'], 'ai-panel-resumen');
+      assert.strictEqual(I.state.refs.panels.resumen.attrs.id, 'ai-panel-resumen');
+      assert.strictEqual(I.state.refs.panels.resumen.attrs['data-ai-panel'], 'resumen');
+      /* El alias interno antiguo sigue funcionando pero se normaliza a resumen */
+      assert.strictEqual(I.setAiTab('summary'), 'resumen', 'alias summary → resumen');
+      assert.strictEqual(I.state.aiTab, 'resumen');
+      assert.strictEqual(I.setAiTab('resumen'), 'resumen');
+      assert.strictEqual(I.state.aiTab, 'resumen');
+      assert.strictEqual(btns.chat.attrs['aria-selected'], 'false');
+      I.setAiTab('chat');
+      assert.strictEqual(btns.chat.attrs['aria-selected'], 'true');
+      assert.strictEqual(btns.resumen.attrs['aria-selected'], 'false');
+      assert.ok(I.state.refs.tabBar.className.indexOf('ai-subtabs') >= 0);
+      assert.strictEqual(I.state.refs.tabBar.attrs.role, 'tablist');
+
+      /* Chat activo: tarjetas y salida ocultas (paneles no activos) */
+      assert.ok(I.state.refs.panels.chat.classList.contains('active'));
+      assert.ok(!I.state.refs.panels.resumen.classList.contains('active'));
+      assert.ok(!I.state.refs.panels.technical.classList.contains('active'));
+      const cardsPanel = I.state.refs.cards.parentNode;
+      assert.strictEqual(cardsPanel, I.state.refs.panels.resumen, 'las tarjetas viven en Resumen');
+
+      /* Cambio de pestaña vía API */
+      assert.strictEqual(api.setTab('resumen'), 'resumen');
+      assert.strictEqual(I.state.aiTab, 'resumen');
+      assert.ok(I.state.refs.panels.resumen.classList.contains('active'));
+      assert.ok(!I.state.refs.panels.chat.classList.contains('active'));
+      assert.strictEqual(btns.resumen.attrs['aria-selected'], 'true');
+      assert.strictEqual(btns.chat.attrs['aria-selected'], 'false');
+
+      /* Cada pestaña tiene su botón y su host de salida */
+      ['technical', 'fundamental', 'portfolio'].forEach(function (id) {
+        assert.ok(I.state.refs.panels[id], 'panel ' + id);
+        assert.ok(I.state.refs.outHosts[id], 'host de salida ' + id);
+        const text = textOf(I.state.refs.panels[id]);
+        if (id === 'technical') assert.ok(text.indexOf('Generar informe técnico') >= 0);
+        if (id === 'fundamental') assert.ok(text.indexOf('Generar informe fundamental') >= 0);
+        if (id === 'portfolio') assert.ok(text.indexOf('Analizar cartera') >= 0);
+        assert.ok(text.indexOf('ai-tab-help') >= 0 || text.length > 20);
+      });
+
+      /* La tarjeta de salida se mueve a la pestaña activa */
+      I.setAiTab('technical');
+      assert.strictEqual(I.state.refs.outCard.parentNode, I.state.refs.outHosts.technical);
+      I.setAiTab('fundamental');
+      assert.strictEqual(I.state.refs.outCard.parentNode, I.state.refs.outHosts.fundamental);
+      I.setAiTab('portfolio');
+      assert.strictEqual(I.state.refs.outCard.parentNode, I.state.refs.outHosts.portfolio);
+      I.setAiTab('chat');
+      assert.strictEqual(I.state.aiTab, 'chat');
+      I.setAiTab('no-existe');
+      assert.strictEqual(I.state.aiTab, 'chat', 'pestaña desconocida → Chat');
+
+      /* Ampliar también oculta estado y barra */
+      const css = dom.document.getElementById('ai-css').textContent;
+      assert.ok(css.indexOf('.ai-root.ai-chat-focus .ai-head,.ai-root.ai-chat-focus .ai-subtabs') >= 0);
+      AI.destroy();
+    } finally {
+      delete global.document;
+    }
+  });
+
+  await test('salidas separadas por pestaña, Copiar activo y limpieza al cambiar de símbolo', async function () {
+    const dom = makeDom();
+    global.document = dom.document;
+    const originalCopy = U.copyText;
+    const busHandlers = {};
+    let symbol = { id: 'BTCUSDT', label: 'BTC/USDT', name: 'Bitcoin', type: 'crypto', currency: 'USD' };
+    try {
+      const host = dom.document.createElement('div');
+      const settings = { ai: { provider: 'none' } };
+      const ctx = {
+        getSymbol: function () { return symbol; },
+        getSymbolId: function () { return symbol.id; },
+        getInterval: function () { return '1h'; },
+        getCandles: function () { return makeCandles(80, 1700000000, 90000); },
+        getSettings: function () { return settings; },
+        toast: function () {}, openTab: function () {},
+        bus: {
+          on: function (evt, fn) { (busHandlers[evt] = busHandlers[evt] || []).push(fn); return function () {}; },
+          emit: function (evt, payload) { (busHandlers[evt] || []).slice().forEach(function (fn) { fn(payload); }); }
+        },
+        util: U
+      };
+      const api = AI.mount(host, ctx);
+      assert.strictEqual(I.state.aiTab, 'chat');
+
+      /* Chat: un mensaje local conserva historial luego */
+      await api.send('hola');
+      assert.strictEqual(I.state.chatHistory.length, 2);
+
+      /* Generar técnico: cambia a su pestaña y llena SOLO su salida */
+      await api.run('technical');
+      assert.strictEqual(I.state.aiTab, 'technical', 'generar cambia a su pestaña');
+      assert.ok(I.state.outputs.technical.indexOf('# Informe técnico') >= 0, 'salida técnica guardada');
+      assert.strictEqual(I.state.outputs.full, '');
+      assert.strictEqual(I.state.outputs.fundamental, '');
+      assert.strictEqual(I.state.outputs.portfolio, '');
+      assert.ok(I.state.refs.out.innerHTML.indexOf('Informe técnico') >= 0, 'pinta la activa');
+      assert.strictEqual(I.state.refs.out.scrollTop, 0);
+
+      /* Generar completo desde Resumen: no mezcla salidas */
+      await api.run('full');
+      assert.strictEqual(I.state.aiTab, 'resumen');
+      assert.ok(I.state.outputs.full.indexOf('# Informe completo') >= 0);
+      assert.ok(I.state.outputs.technical.indexOf('# Informe técnico') >= 0, 'la técnica se conserva');
+      assert.ok(I.state.refs.out.innerHTML.indexOf('Informe completo') >= 0);
+      assert.strictEqual(I.state.refs.out.innerHTML.indexOf('Informe técnico'), -1, 'no mezcla salidas');
+
+      /* Volver a Técnico: muestra su salida guardada */
+      I.setAiTab('technical');
+      assert.ok(I.state.refs.out.innerHTML.indexOf('Informe técnico') >= 0);
+      assert.strictEqual(I.state.refs.out.innerHTML.indexOf('Informe completo'), -1);
+
+      /* Copiar copia la pestaña activa */
+      let copied = null;
+      U.copyText = function (text) { copied = text; return Promise.resolve(true); };
+      I.state.refs.btnCopy.click();
+      await new Promise(function (r) { setTimeout(r, 0); });
+      assert.strictEqual(copied, I.state.outputs.technical, 'copia la salida de Técnico');
+      I.setAiTab('resumen');
+      copied = null;
+      I.state.refs.btnCopy.click();
+      await new Promise(function (r) { setTimeout(r, 0); });
+      assert.strictEqual(copied, I.state.outputs.full, 'copia la salida de Resumen');
+
+      /* Placeholder propio al limpiar salidas */
+      I.clearAllOutputs();
+      I.setAiTab('fundamental');
+      assert.ok(/Generar informe fundamental/.test(I.state.refs.outEmpty.textContent), 'placeholder fundamental');
+      assert.ok(I.state.refs.outEmpty.className.indexOf('hidden') === -1, 'placeholder visible');
+      assert.strictEqual(I.state.refs.out.innerHTML, '');
+
+      /* Cambio de símbolo: limpia salidas y conserva el chat */
+      const historyBefore = I.state.chatHistory.length;
+      I.setAiTab('resumen');
+      symbol = { id: 'ETHUSDT', label: 'ETH/USDT', name: 'Ethereum', type: 'crypto', currency: 'USD' };
+      ctx.bus.emit('app:symbol', { spec: symbol, interval: '1h' });
+      await new Promise(function (r) { setTimeout(r, 140); });
+      assert.deepStrictEqual(I.state.outputs, { technical: '', fundamental: '', full: '', portfolio: '' }, 'salidas limpias');
+      assert.strictEqual(I.state.chatHistory.length, historyBefore, 'el chat conserva historial');
+      assert.ok(documentTruthy(), 'sanity');
+      AI.destroy();
+    } finally {
+      U.copyText = originalCopy;
+      delete global.document;
+    }
+    function documentTruthy() { return true; }
   });
 
   console.log('');
