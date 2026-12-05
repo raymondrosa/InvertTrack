@@ -160,6 +160,12 @@ $seed = @'
       st.settings.ai = st.settings.ai || {};
       st.settings.ai.provider = 'none';
       U.storage.set(KEY, st);
+    } else if (sc === 'ai-tabs' || sc === 'ai-tabs-technical') {
+      st.settings.viewMode = 'desktop';
+      st.tab = 'ai';
+      st.settings.ai = st.settings.ai || {};
+      st.settings.ai.provider = 'none';
+      U.storage.set(KEY, st);
     } else if (sc === 'notes') {
       st.tab = 'notes';
       U.storage.set(KEY, st);
@@ -465,6 +471,28 @@ $scenario = @'
         var exp = document.querySelector('#aiChatExpand');
         if (exp) exp.click();
         await sleep(800);
+      } else if (sc === 'ai-tabs') {
+        IV.App.openTab('ai');
+        await waitFor(function () { return document.querySelector('#tab-ai [data-ai-tab]'); }, 8000);
+        await sleep(600);
+        var chipT = document.querySelector('#tab-ai .ai-chip');
+        if (chipT) chipT.click();
+        await waitFor(function () { return document.querySelectorAll('#tab-ai .ai-msg-bot').length >= 2; }, 8000);
+        await sleep(800);
+      } else if (sc === 'ai-tabs-technical') {
+        IV.App.openTab('ai');
+        await waitFor(function () { return document.querySelector('#tab-ai [data-ai-tab="technical"]'); }, 8000);
+        await sleep(500);
+        var tabBtn = document.querySelector('#tab-ai [data-ai-tab="technical"]');
+        if (tabBtn) tabBtn.click();
+        await sleep(500);
+        var runBtn = document.querySelector('#tab-ai [data-mode="technical"]') || document.querySelector('#tab-ai .ai-pane button');
+        if (runBtn) runBtn.click();
+        await waitFor(function () {
+          var md = document.querySelector('#tab-ai .ai-md');
+          return md && (md.textContent || '').trim().length > 40;
+        }, 20000);
+        await sleep(900);
       } else if (sc === 'profiles') {
         IV.App.openProfiles();
         await sleep(700);
@@ -571,7 +599,9 @@ $all = @(
   @{ name = 'ai-model-browser'; hash = 'ai-model-browser'; w = 1600; h = 900; budget = 30000 },
   @{ name = 'ai-free'; hash = 'ai-free'; w = 1600; h = 900; budget = 20000 },
   @{ name = 'fractional'; hash = 'fractional'; w = 1600; h = 900; budget = 26000 },
-  @{ name = 'ai-chat'; hash = 'ai-chat'; w = 1600; h = 900; budget = 18000 }
+  @{ name = 'ai-chat'; hash = 'ai-chat'; w = 1600; h = 900; budget = 18000 },
+  @{ name = 'ai-tabs'; hash = 'ai-tabs'; w = 1600; h = 900; budget = 18000 },
+  @{ name = 'ai-tabs-technical'; hash = 'ai-tabs-technical'; w = 1600; h = 900; budget = 28000 }
 )
 
 if ($Only) {

@@ -2602,6 +2602,166 @@ async function runTests() {
       ' chips ("' + texts.slice(0, 2).join('" | "') + '"…)';
   });
 
+  /* ============================================================
+   * 5.21 Sub-pestañas del panel IA (SPEC §33)
+   * ============================================================ */
+  function aiTabBtn(id) {
+    return doc.querySelector('#tab-ai [data-ai-tab="' + id + '"]');
+  }
+  function aiPanel(id) {
+    return doc.querySelector('#tab-ai [data-ai-panel="' + id + '"]');
+  }
+  function aiPanelActive(el) {
+    const p = el && typeof el.closest === 'function' ? el.closest('.ai-panel') : null;
+    return !!p && p.classList.contains('active');
+  }
+
+  await test('ui IA: 5 sub-pestañas con roles/aria y Chat activo por defecto', function () {
+    const AI = IV('AI');
+    assert(AI && AI._internal && typeof AI._internal.setAiTab === 'function', 'AI._internal.setAiTab no existe');
+    const tabs = doc.querySelectorAll('#tab-ai [data-ai-tab]');
+    assert(tabs.length === 5, 'se esperaban 5 botones [data-ai-tab], hay ' + tabs.length);
+    const ids = [];
+    tabs.forEach(function (b) { ids.push(b.getAttribute('data-ai-tab')); });
+    const expected = ['chat', 'resumen', 'technical', 'fundamental', 'portfolio'];
+    assert(ids.join(',') === expected.join(','),
+      'ids de sub-pestañas inesperados: ' + ids.join(',') + ' (esperado ' + expected.join(',') + ')');
+    tabs.forEach(function (b) {
+      assert(b.getAttribute('role') === 'tab', 'el botón ' + b.getAttribute('data-ai-tab') + ' no tiene role=tab');
+      assert(b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-selected') === 'false',
+        'el botón ' + b.getAttribute('data-ai-tab') + ' no tiene aria-selected válido');
+    });
+    assert(aiTabBtn('chat').getAttribute('aria-selected') === 'true', 'Chat no está seleccionado por defecto');
+    assert(AI._internal.state && AI._internal.state.aiTab === 'chat',
+      'state.aiTab != "chat" por defecto (' + describe(AI._internal.state && AI._internal.state.aiTab) + ')');
+    const chatEl = doc.querySelector('#tab-ai .ai-chat');
+    assert(chatEl, '.ai-chat no existe');
+    assert(aiPanelActive(chatEl), '.ai-chat no está visible por defecto (panel Chat inactivo)');
+    const cards = doc.querySelector('#tab-ai .ai-cards');
+    assert(cards, '.ai-cards no existe');
+    assert(!aiPanelActive(cards), '.ai-cards visible por defecto (debería estar oculto en Resumen)');
+    const chatPanel = aiPanel('chat');
+    assert(chatPanel && chatPanel.classList.contains('active'), 'el panel Chat no está activo por defecto');
+    return ids.length + ' sub-pestañas · activa=Chat · tarjetas ocultas';
+  });
+
+  await test('ui IA: Resumen muestra tarjetas y oculta el chat', function () {
+    const AI = IV('AI');
+    assert(aiTabBtn('resumen'), 'no existe la sub-pestaña Resumen (data-ai-tab="resumen")');
+    aiTabBtn('resumen').click();
+    assert(AI._internal.state.aiTab === 'resumen',
+      'state.aiTab != "resumen" tras el clic (' + describe(AI._internal.state.aiTab) + ')');
+    assert(aiTabBtn('resumen').getAttribute('aria-selected') === 'true', 'aria-selected de Resumen no es true');
+    assert(aiTabBtn('chat').getAttribute('aria-selected') === 'false', 'aria-selected de Chat no pasó a false');
+    const cards = doc.querySelector('#tab-ai .ai-cards');
+    assert(aiPanelActive(cards), 'las tarjetas no están visibles en Resumen');
+    const chatEl = doc.querySelector('#tab-ai .ai-chat');
+    assert(!aiPanelActive(chatEl), 'el chat sigue visible en Resumen');
+    const summaryPanel = aiPanel('resumen');
+    assert(summaryPanel && summaryPanel.classList.contains('active'), 'el panel Resumen no está activo');
+    assert(!aiPanel('chat').classList.contains('active'), 'el panel Chat sigue activo tras pasar a Resumen');
+    return 'Resumen activo: tarjetas visibles, chat oculto';
+  });
+
+  await test('ui IA: Técnico/Fundamental/Cartera muestran su botón y salida, ocultando chat/tarjetas', function () {
+    const AI = IV('AI');
+    const cases = [
+      { id: 'technical', label: /generar informe t[eé]cnico/i, title: /informe t[eé]cnico/i },
+      { id: 'fundamental', label: /generar informe fundamental/i, title: /informe fundamental/i },
+      { id: 'portfolio', label: /analizar cartera/i, title: /an[aá]lisis de cartera/i }
+    ];
+    const chatEl = doc.querySelector('#tab-ai .ai-chat');
+    const cards = doc.querySelector('#tab-ai .ai-cards');
+    const seen = [];
+    cases.forEach(function (c) {
+      const tab = aiTabBtn(c.id);
+      assert(tab, 'no existe la sub-pestaña ' + c.id);
+      tab.click();
+      assert(AI._internal.state.aiTab === c.id,
+        'state.aiTab != ' + c.id + ' (' + describe(AI._internal.state.aiTab) + ')');
+      const panel = aiPanel(c.id);
+      assert(panel && panel.classList.contains('active'), 'el panel ' + c.id + ' no está activo');
+      assert(!chatEl || !aiPanelActive(chatEl), 'el chat sigue visible en ' + c.id);
+      assert(!cards || !aiPanelActive(cards), 'las tarjetas siguen visibles en ' + c.id);
+      let actionBtn = null;
+      panel.querySelectorAll('button').forEach(function (b) {
+        if (!actionBtn && c.label.test((b.textContent || '').trim())) actionBtn = b;
+      });
+      assert(actionBtn, 'falta el botón de generar en la pestaña ' + c.id);
+      const out = panel.querySelector('.ai-output');
+      assert(out, 'la pestaña ' + c.id + ' no tiene su tarjeta de salida (.ai-output)');
+      const title = out.querySelector('.card-title');
+      assert(title && c.title.test(title.textContent || ''),
+        'título de salida inesperado en ' + c.id + ': ' + (title && title.textContent));
+      seen.push(c.id);
+    });
+    return 'pestañas verificadas: ' + seen.join(', ');
+  });
+
+  await test('ui IA: _internal.setAiTab y «Ampliar»/Esc siguen funcionando', function () {
+    const AI = IV('AI');
+    const internal = AI._internal;
+    assert(typeof internal.setAiTab === 'function', '_internal.setAiTab no existe');
+    assert(internal.state && typeof internal.state === 'object', '_internal.state no expuesto');
+    assert(internal.setAiTab('fundamental') === 'fundamental', 'setAiTab("fundamental") no devolvió fundamental');
+    assert(internal.state.aiTab === 'fundamental', 'state.aiTab != "fundamental"');
+    assert(aiTabBtn('fundamental').getAttribute('aria-selected') === 'true', 'aria-selected fundamental no actualizado');
+    assert(aiPanel('fundamental').classList.contains('active'), 'panel fundamental no activo');
+    assert(internal.setAiTab('resumen') === 'resumen',
+      'setAiTab("resumen") no acepta la pestaña Resumen (¿el id implementado es "summary"?)');
+    const btn = doc.getElementById('aiChatExpand');
+    assert(btn, '#aiChatExpand no existe');
+    const root = btn.closest('.ai-root');
+    assert(root, '.ai-root no encontrado');
+    internal.setAiTab('technical');
+    btn.click();
+    assert(root.classList.contains('ai-chat-focus'), '«Ampliar» no activó ai-chat-focus desde otra pestaña');
+    assert(btn.getAttribute('aria-pressed') === 'true', 'aria-pressed != "true" tras ampliar');
+    doc.dispatchEvent(new globalThis.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert(!root.classList.contains('ai-chat-focus'), 'Esc no restauró el panel');
+    assert(btn.getAttribute('aria-pressed') !== 'true', 'aria-pressed no se restauró con Esc');
+    return 'setAiTab OK · Ampliar/Esc OK';
+  });
+
+  await test('ui IA: salidas separadas por pestaña y placeholders propios', function () {
+    const AI = IV('AI');
+    const internal = AI._internal;
+    assert(typeof internal.setOutput === 'function', '_internal.setOutput no existe (SPEC §33)');
+    assert(internal.state.outputs && typeof internal.state.outputs === 'object', 'state.outputs no existe');
+    const techText = 'TÉCNICO-SMOKE tendencia y momentum';
+    const fundText = 'FUNDAMENTAL-SMOKE valoración y riesgos';
+    internal.setOutput('technical', techText);
+    internal.setOutput('fundamental', fundText);
+    assert((internal.state.outputs.technical || '').indexOf('TÉCNICO-SMOKE') >= 0, 'output technical no guardado');
+    assert((internal.state.outputs.fundamental || '').indexOf('FUNDAMENTAL-SMOKE') >= 0, 'output fundamental no guardado');
+    internal.setAiTab('technical');
+    let out = aiPanel('technical').querySelector('.ai-md');
+    assert(out, 'falta el nodo de salida (.ai-md) en technical');
+    assert((out.textContent || '').indexOf('TÉCNICO-SMOKE') >= 0, 'technical no muestra su salida');
+    assert((out.textContent || '').indexOf('FUNDAMENTAL-SMOKE') < 0, 'technical muestra la salida de fundamental');
+    internal.setAiTab('fundamental');
+    out = aiPanel('fundamental').querySelector('.ai-md');
+    assert(out, 'falta el nodo de salida (.ai-md) en fundamental');
+    assert((out.textContent || '').indexOf('FUNDAMENTAL-SMOKE') >= 0, 'fundamental no muestra su salida');
+    assert((out.textContent || '').indexOf('TÉCNICO-SMOKE') < 0, 'fundamental muestra la salida de technical');
+    internal.setOutput('technical', '');
+    internal.setAiTab('technical');
+    const placeholder = aiPanel('technical').querySelector('.ai-placeholder');
+    assert(placeholder, 'falta el placeholder de la pestaña technical');
+    assert(!placeholder.classList.contains('hidden'), 'el placeholder de technical está oculto con salida vacía');
+    assert(/generar informe t[eé]cnico/i.test(placeholder.textContent || ''),
+      'placeholder de technical inesperado: ' + placeholder.textContent);
+    internal.setOutput('full', 'COMPLETO-SMOKE resumen ejecutivo');
+    internal.setAiTab('resumen');
+    const sumOut = aiPanel('resumen').querySelector('.ai-md');
+    assert(sumOut, 'falta el nodo de salida en Resumen');
+    assert((sumOut.textContent || '').indexOf('COMPLETO-SMOKE') >= 0, 'Resumen no muestra su salida completa');
+    assert((sumOut.textContent || '').indexOf('TÉCNICO-SMOKE') < 0, 'Resumen muestra la salida de technical');
+    if (typeof internal.clearAllOutputs === 'function') internal.clearAllOutputs();
+    internal.setAiTab('chat');
+    return 'technical/fundamental/full separados · placeholder propio por pestaña';
+  });
+
   /* ---------- 5.14 Estado final ---------- */
   await delay(100);
   await test('final: sin excepciones/rechazos no capturados durante el smoke', function () {
