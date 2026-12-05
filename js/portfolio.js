@@ -132,17 +132,77 @@
   function isNum(v) { return typeof v === 'number' && isFinite(v); }
 
   /** Convierte números o textos («1.234,5» / «1234.5») a número; NaN si no es válido. */
+  /**
+   * Convierte un número o texto localizado (es/en) a número; NaN si no es válido.
+   * Reglas SPEC §31:
+   *  - con ambos separadores, el último es decimal y el otro de miles;
+   *  - solo puntos/comas en grupos de 3 y sin empezar por 0 → separador de miles;
+   *  - en cualquier otro caso el separador es decimal (permite `.00005`).
+   */
   function toNum(v) {
     if (isNum(v)) return v;
-    if (typeof v === 'number') return NaN;
-    if (typeof v === 'string') {
-      let s = v.trim().replace(/\s+/g, '');
-      if (!s) return NaN;
-      if (s.indexOf(',') >= 0) s = s.replace(/\./g, '').replace(',', '.');
-      const n = Number(s);
-      return isFinite(n) ? n : NaN;
+    if (typeof v === 'number') return NaN; // NaN / Infinity
+    if (typeof v !== 'string') return NaN;
+    let s = v.trim().replace(/\s+/g, '');
+    if (!s) return NaN;
+    let sign = 1;
+    if (s.charAt(0) === '-' || s.charAt(0) === '+') {
+      if (s.charAt(0) === '-') sign = -1;
+      s = s.slice(1);
     }
-    return NaN;
+    if (!s) return NaN;
+    const signed = (sign < 0 ? '-' : '') + s;
+    if (!/^[0-9.,]+$/.test(s)) {
+      // Notación científica (1e-5) sí; cualquier otra cosa no.
+      if (!/^-?\d+(?:[eE][+-]?\d+)?$/.test(signed)) return NaN;
+      const exp = Number(signed);
+      return isFinite(exp) ? exp : NaN;
+    }
+    const hasDot = s.indexOf('.') >= 0;
+    const hasComma = s.indexOf(',') >= 0;
+    let out;
+    if (hasDot && hasComma) {
+      const dotLast = s.lastIndexOf('.') > s.lastIndexOf(',');
+      const decimalSep = dotLast ? '.' : ',';
+      const groupSep = dotLast ? ',' : '.';
+      out = s.split(groupSep).join('');
+      out = out.replace(decimalSep, '.');
+      if (out.indexOf('.') !== out.lastIndexOf('.')) return NaN;
+    } else if (hasDot) {
+      if (/^\d{1,3}(?:\.\d{3})+$/.test(s) && s.charAt(0) !== '0') {
+        out = s.split('.').join('');
+      } else {
+        out = s;
+      }
+    } else if (hasComma) {
+      if (/^\d{1,3}(?:,\d{3})+$/.test(s) && s.charAt(0) !== '0') {
+        out = s.split(',').join('');
+      } else {
+        out = s.replace(/,/g, '.');
+        if (out.indexOf('.') !== out.lastIndexOf('.')) return NaN;
+      }
+    } else {
+      out = s;
+    }
+    const n = Number(out);
+    if (!isFinite(n)) return NaN;
+    return sign * n;
+  }
+
+  /**
+   * Advertencia no bloqueante si el precio medio parece un error de formato
+   * (más de 1000× por debajo de la cotización en cripto).
+   */
+  function priceScaleWarning(avgPrice, currentPrice, symbolType) {
+    const type = String(symbolType === null || symbolType === undefined ? '' : symbolType)
+      .trim().toLowerCase();
+    if (type !== 'crypto') return null;
+    if (!isNum(avgPrice) || avgPrice <= 0) return null;
+    if (!isNum(currentPrice) || currentPrice <= 0) return null;
+    if (avgPrice >= currentPrice / 1000) return null;
+    return 'El precio medio parece demasiado bajo: el precio actual es ' +
+      U.fmt.price(currentPrice) + '. ¿Quisiste escribir ' + U.fmt.price(avgPrice * 1000) + '? ' +
+      'Recuerda que 49.000 = 49000 y 0,00005 = .00005 (los puntos pueden ser miles).';
   }
 
   function stamp() {
@@ -703,6 +763,7 @@
     '.pf-invalid{border-color:var(--down,#ef5350)!important}',
     '.pf-price-hint{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;font-size:11px;color:var(--text-3,#8a93a6)}',
     '.pf-price-hint .btn{padding:1px 7px;font-size:10.5px}',
+    '.pf-avg-warn{margin-top:4px;font-size:11px;line-height:1.35;color:var(--warn,#f0b90b);overflow-wrap:anywhere}',
     '@media (max-width:1100px){.pf-metric{padding:8px}.pf-metric-value{font-size:14px}.pf-metric-label{font-size:10px}}',
     '@media (max-width:420px){.pf-metrics{grid-template-columns:1fr}}'
   ].join('\n');
@@ -1177,6 +1238,9 @@
       input.value = spec.label || spec.id || '';
       picked.textContent = [spec.id, spec.exchange, spec.name].filter(Boolean).join(' · ');
       list.classList.add('hidden');
+      if (typeof options.onPick === 'function') {
+        try { options.onPick(spec); } catch (_) { /* ignora */ }
+      }
     }
 
     function resolve() {
@@ -1298,7 +1362,10 @@
         ? state.data.positions.filter(function (p) { return p.id === positionId; })[0]
         : null;
       const initialSymbol = existing ? existing.symbolId : (getActiveSymbolId() || '');
-      const picker = symbolPicker({ value: initialSymbol });
+      const picker = symbolPicker({
+        value: initialSymbol,
+        onPick: function () { updateAvgWarning(); }
+      });
 
       const symbolErr = U.el('span', { class: 'pf-err small hidden' });
       const qtyErr = U.el('span', { class: 'pf-err small hidden' });
@@ -1337,9 +1404,37 @@
             }
             avgInput.value = String(price);
             setFieldError(avgInput, avgErr, null);
+            updateAvgWarning();
           }
         }
       }, 'Usar precio actual'));
+
+      const formatHint = U.el('span', { class: 'hint' },
+        'Formato: 49.000 o 49000 · 0,00005 o .00005');
+      const avgWarn = U.el('div', {
+        class: 'pf-avg-warn small hidden',
+        attrs: { role: 'status' }
+      });
+
+      function updateAvgWarning() {
+        try {
+          const spec = picker.spec || picker.resolve() || specFor(initialSymbol);
+          const currentPrice = currentPriceFor(spec);
+          const msg = priceScaleWarning(toNum(avgInput.value), currentPrice, spec && spec.type);
+          if (msg) {
+            avgWarn.textContent = msg;
+            avgWarn.classList.remove('hidden');
+          } else {
+            avgWarn.textContent = '';
+            avgWarn.classList.add('hidden');
+          }
+        } catch (e) {
+          U.log('portfolio.avgWarning', e);
+        }
+      }
+      avgInput.addEventListener('input', updateAvgWarning);
+      picker.input.addEventListener('change', updateAvgWarning);
+      picker.input.addEventListener('input', updateAvgWarning);
 
       const body = U.el('div', { class: 'pf-form' },
         U.el('div', { class: 'field' },
@@ -1356,6 +1451,8 @@
             U.el('label', {}, 'Precio medio *'),
             avgInput,
             avgErr,
+            formatHint,
+            avgWarn,
             priceHint)),
         U.el('div', { class: 'field' },
           U.el('label', {}, 'Nota'),
@@ -1420,6 +1517,7 @@
       setTimeout(function () {
         try {
           if (existing) qtyInput.focus(); else picker.input.focus();
+          updateAvgWarning();
         } catch (_) { /* ignora */ }
       }, 60);
     } catch (e) {
@@ -1702,6 +1800,7 @@
       entryColor: entryColor,
       buildEntryLines: buildEntryLines,
       toggleEntryRay: toggleEntryRay,
+      priceScaleWarning: priceScaleWarning,
       parseImport: parseImport
     }
   };

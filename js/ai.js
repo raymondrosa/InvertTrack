@@ -235,6 +235,28 @@
     '- Sé conciso: como máximo unas 700 palabras.'
   ].join('\n');
 
+  /**
+   * Prompt exclusivo del CHAT (los informes siguen usando SYSTEM_PROMPT).
+   * Prioriza conversación natural, respuesta directa y nada de volcar JSON/tablas.
+   */
+  const CHAT_SYSTEM_PROMPT = [
+    'Eres "InverTrack IA" en modo chat: un asistente de análisis de inversiones cercano y claro que conversa en español.',
+    '',
+    'Cómo responder:',
+    '- Contesta directamente a la pregunta en la primera frase; luego añade solo lo necesario.',
+    '- Habla en español natural y cercano, como a un amigo que empieza a invertir: frases cortas y palabras sencillas.',
+    '- Explica sin jerga; si usas un término técnico (RSI, ATR, soporte…), acláralo en pocas palabras.',
+    '- NO vuelques el JSON del contexto ni listes tablas de datos, salvo que el usuario lo pida explícitamente.',
+    '- Cita solo unas pocas cifras clave (precio, RSI, soporte/resistencia, P&L) cuando ayuden a entender.',
+    '- Si faltan datos, dilo con claridad y explica cómo obtenerlos en la app (cambiar de símbolo, marco o proveedor).',
+    '- No prometas rentabilidades ni des consejo de inversión personalizado.',
+    '- Cierra con un aviso educativo de una sola frase: «Análisis educativo; no es asesoría financiera».',
+    '- Sé breve: normalmente menos de 120 palabras.'
+  ].join('\n');
+
+  /** Burbuja «Pensando…» con puntos animados. */
+  const THINKING_HTML = '<span class="ai-thinking">Pensando<span class="d">.</span><span class="d">.</span><span class="d">.</span></span>';
+
   const EMPTY_PORTFOLIO_MD = '# Análisis de cartera\n\n' +
     '- La cartera está **vacía**. Añade posiciones en la pestaña **Cartera** para analizar su valor, P&L y concentración.\n\n' +
     '---\n\n> ' + DISCLAIMER;
@@ -290,22 +312,30 @@
     '.ai-md th{color:var(--text-2,#9aa3b2);font-weight:600}',
     '.ai-md a{color:var(--accent,#2962ff)}',
     '.ai-placeholder{font-size:11.5px;line-height:1.4;padding:1px 0 4px}',
-    '.ai-chat{flex:0 0 auto;display:flex;flex-direction:column;overflow:hidden}',
+    '.ai-chat{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}',
+    '.ai-chat-expand{height:20px;padding:0 6px;font-size:10px}',
+    '.ai-root.ai-chat-focus .ai-cards,.ai-root.ai-chat-focus .ai-output,.ai-root.ai-chat-focus .ai-hint,.ai-root.ai-chat-focus .ai-reco{display:none}',
+    '.ai-root.ai-chat-focus .ai-chat{flex:1 1 auto}',
     '.ai-chat .card-head{flex:0 0 auto;padding:6px 9px}',
-    '.ai-chat-body{padding:6px 9px 7px}',
-    '.ai-chat-log{display:flex;flex-direction:column;gap:6px;max-height:92px;overflow:auto;padding:1px}',
-    '.ai-msg{max-width:100%;padding:5px 8px;border-radius:9px;font-size:12px;line-height:1.45;overflow-wrap:anywhere}',
+    '.ai-chat-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:6px 9px 7px}',
+    '.ai-chat-log{display:flex;flex-direction:column;gap:6px;flex:1 1 auto;min-height:140px;max-height:none;overflow:auto;padding:1px}',
+    '.ai-msg{width:100%;max-width:100%;padding:6px 9px;border-radius:9px;font-size:13px;line-height:1.55;overflow-wrap:anywhere}',
     '.ai-msg-user{align-self:flex-end;background:var(--accent-soft,rgba(41,98,255,.22));border:1px solid var(--border-2,#313a4d);color:var(--text,#e6e9ef)}',
     '.ai-msg-bot{align-self:flex-start;background:var(--bg-2,#1a1f2b);border:1px solid var(--border,#242a36)}',
-    '.ai-msg-bot .md{font-size:12px;line-height:1.45}',
+    '.ai-msg-bot .md{font-size:13px;line-height:1.55}',
     '.ai-msg-bot .md p{margin:0 0 5px}',
     '.ai-msg-bot .md p:last-child{margin-bottom:0}',
-    '.ai-suggest{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}',
+    '.ai-suggest{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}',
     '.ai-chip{cursor:pointer;border:1px solid var(--border-2,#313a4d);background:var(--bg-2,#1a1f2b);color:var(--text-2,#9aa3b2);border-radius:999px;padding:3px 8px;font-size:10.5px;line-height:1.15}',
     '.ai-chip:hover{color:var(--text,#e6e9ef);border-color:var(--accent,#2962ff)}',
-    '.ai-input-row{display:flex;align-items:flex-end;gap:6px;margin-top:5px}',
+    '.ai-input-row{flex:0 0 auto;display:flex;align-items:flex-end;gap:6px;margin-top:5px}',
     '.ai-input{flex:1 1 auto;min-height:34px;max-height:92px;resize:none;font-size:12px;line-height:1.35;padding:5px 8px}',
-    '.ai-help{margin-top:3px;font-size:9.5px;line-height:1.2;color:var(--text-3,#68707f)}',
+    '.ai-help{flex:0 0 auto;margin-top:3px;font-size:9.5px;line-height:1.2;color:var(--text-3,#68707f)}',
+    '.ai-thinking{color:var(--text-2,#9aa3b2)}',
+    '.ai-thinking .d{animation:ai-think 1.2s infinite}',
+    '.ai-thinking .d:nth-child(2){animation-delay:.2s}',
+    '.ai-thinking .d:nth-child(3){animation-delay:.4s}',
+    '@keyframes ai-think{0%,80%,100%{opacity:.18}40%{opacity:1}}',
     '.ai-disclaimer{flex:0 0 auto;margin-top:auto;display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:10px;line-height:1.3;color:var(--text-3,#68707f);border-top:1px solid var(--border,#242a36);padding-top:4px}',
     '.ai-disclaimer strong{color:var(--warn,#f5a623);font-weight:600}',
     '.ai-empty{font-size:11.5px;line-height:1.4;color:var(--text-3,#68707f);grid-column:1 / -1;padding:3px 0}',
@@ -326,6 +356,8 @@
     cardsTimer: null,
     renderTimer: null,
     busy: false,
+    chatFocus: false,
+    keyTarget: null,
     abortCtl: null,
     chatHistory: [],
     lastMarkdown: '',
@@ -3236,6 +3268,58 @@
     try { log.scrollTop = log.scrollHeight; } catch (_) { /* ignore */ }
   }
 
+  /**
+   * Activa/desactiva el modo «chat a pantalla completa» de la pestaña:
+   * oculta tarjetas, informe, recomendación y aviso para que el chat crezca.
+   */
+  function setChatFocus(focus) {
+    const refs = state.refs || {};
+    state.chatFocus = !!focus;
+    if (refs.root) refs.root.classList.toggle('ai-chat-focus', state.chatFocus);
+    if (refs.btnExpand) {
+      try {
+        refs.btnExpand.setAttribute('aria-pressed', state.chatFocus ? 'true' : 'false');
+        refs.btnExpand.title = state.chatFocus ? 'Restaurar la pestaña (Esc)' : 'Ampliar el chat (Esc para restaurar)';
+        refs.btnExpand.textContent = state.chatFocus ? '⤡ Restaurar' : '⤢ Ampliar';
+      } catch (_) { /* ignore */ }
+    }
+    if (state.chatFocus) scrollChat();
+    return state.chatFocus;
+  }
+
+  function toggleChatFocus() {
+    return setChatFocus(!state.chatFocus);
+  }
+
+  function onDocKeydown(e) {
+    if (!e || e.key !== 'Escape' || !state.chatFocus) return;
+    setChatFocus(false);
+  }
+
+  /** Escucha Esc en document (burbuja); un modal abierto detiene la propagación. */
+  function bindEscKey() {
+    const target = (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function')
+      ? document
+      : ((typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') ? window : null);
+    if (!target) return;
+    state.keyTarget = target;
+    target.addEventListener('keydown', onDocKeydown);
+    try {
+      if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+      }
+      if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
+      }
+    } catch (_) {}
+  }
+
+  function unbindEscKey() {
+    const target = state.keyTarget;
+    state.keyTarget = null;
+    if (target && typeof target.removeEventListener === 'function') {
+      target.removeEventListener('keydown', onDocKeydown);
+    }
+  }
+
   /* ============================================================
    * UI: cabecera, tarjetas, chat
    * ============================================================ */
@@ -3412,7 +3496,8 @@
     }
 
     setBusy(true);
-    const bubble = appendChatBubble('assistant', '⏳ Pensando…');
+    const bubble = appendChatBubble('assistant', '');
+    if (bubble) bubble.innerHTML = THINKING_HTML;
     let acc = '';
     const controller = new AbortController();
     state.abortCtl = controller;
@@ -3427,7 +3512,7 @@
       });
       await requestLLM({
         config: cfg,
-        system: SYSTEM_PROMPT,
+        system: CHAT_SYSTEM_PROMPT,
         messages: history,
         controller,
         onDelta: function (piece) {
@@ -3688,6 +3773,8 @@
     }
     state.offs.forEach(function (off) { try { off(); } catch (_) { /* ignore */ } });
     state.offs = [];
+    unbindEscKey();
+    state.chatFocus = false;
     if (state.el && U && typeof U.clear === 'function') {
       try { U.clear(state.el); } catch (_) { /* ignore */ }
     }
@@ -3824,7 +3911,14 @@
 
     /* --- Chat --- */
     refs.chatLog = mk('div', { class: 'ai-chat-log scroll', attrs: { role: 'log', 'aria-live': 'polite' } });
-    const suggestions = ['¿Cómo está la tendencia?', '¿Dónde pongo el stop?', '¿Riesgos del activo?', 'Resumen'];
+    const chatSymbol = safeSymbol();
+    const chatSymbolLabel = chatSymbol.label || 'el activo';
+    const suggestions = [
+      '¿Qué está pasando con ' + chatSymbolLabel + '?',
+      'Explícamelo como si empezara',
+      '¿Qué riesgo ves?',
+      'Resumen en 3 frases'
+    ];
     const suggestRow = mk('div', { class: 'ai-suggest' });
     suggestions.forEach(function (q) {
       suggestRow.appendChild(mk('button', {
@@ -3851,10 +3945,18 @@
       title: 'Enviar pregunta',
       on: { click: function () { sendChat(); } }
     }, 'Enviar');
+    refs.btnExpand = mk('button', {
+      class: 'btn sm ghost ai-chat-expand',
+      attrs: { id: 'aiChatExpand', type: 'button', 'aria-pressed': 'false' },
+      title: 'Ampliar el chat (Esc para restaurar)',
+      on: { click: function () { toggleChatFocus(); } }
+    }, '⤢ Ampliar');
     const chatCard = mk('div', { class: 'card ai-chat' },
       mk('div', { class: 'card-head row between center' },
         mk('div', { class: 'card-title', text: 'Chat de análisis' }),
-        mk('span', { class: 'badge muted small', text: 'motor local' })),
+        mk('div', { class: 'ai-row' },
+          mk('span', { class: 'badge muted small', text: 'motor local' }),
+          refs.btnExpand)),
       mk('div', { class: 'card-body ai-chat-body' },
         refs.chatLog,
         suggestRow,
@@ -3881,6 +3983,7 @@
         if (refs.input && text != null) refs.input.value = String(text);
         return sendChat();
       },
+      focusChat: setChatFocus,
       destroy: destroy
     };
     state.api = api;
@@ -3892,6 +3995,7 @@
     clearOutput();
     setBusy(false);
     bindBus();
+    bindEscKey();
 
     return api;
   }
@@ -3911,7 +4015,7 @@
    * API pública
    * ============================================================ */
   IV.AI = {
-    VERSION: '1.2.0',
+    VERSION: '1.3.0',
     /** Catálogo ordenado de proveedores (gratis/local → pago barato → premium). */
     PROVIDERS: PROVIDERS,
     /** Entrada del catálogo para un id (con alias y fallback). */
@@ -3928,6 +4032,10 @@
     /* Ganchos de prueba (sin UI ni red): no usar desde app.js */
     _internal: {
       SYSTEM_PROMPT: SYSTEM_PROMPT,
+      CHAT_SYSTEM_PROMPT: CHAT_SYSTEM_PROMPT,
+      THINKING_HTML: THINKING_HTML,
+      setChatFocus: setChatFocus,
+      toggleChatFocus: toggleChatFocus,
       LLM_TIMEOUT_MS: LLM_TIMEOUT_MS,
       PROBE_TIMEOUT_MS: PROBE_TIMEOUT_MS,
       ANTHROPIC_VERSION: ANTHROPIC_VERSION,
