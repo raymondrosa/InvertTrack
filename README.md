@@ -44,6 +44,10 @@ Cada usuario tiene **perfiles independientes** (marcas, comentarios firmados, ca
 |---|
 | ![Coinbase](tools/shots/coinbase.png) |
 
+| Posición fraccionaria (0,00005 BTC a 49.000) | Chat de IA ampliado y natural |
+|---|---|
+| ![Fracción](tools/shots/fractional.png) | ![Chat IA](tools/shots/ai-chat.png) |
+
 | Vista tableta (forzada) | Vista móvil (automática) |
 |---|---|
 | ![Tableta](tools/shots/tablet.png) | ![Móvil](tools/shots/mobile.png) |
@@ -142,6 +146,7 @@ Pestaña **Cartera**.
 - **Exportar** la cartera a CSV o JSON y **volver a importarla**. Si no hay cotización de un activo, se usa el precio medio y se marca como estimado.
 - **Marcar entrada en el gráfico**: cada posición tiene un botón que dibuja un **rayo horizontal desde el día de la compra** (al precio medio) extendido a la derecha, con etiqueta de compra. Puedes comentarlo/editarlo como cualquier dibujo; al desactivarlo desaparece.
 - **Último toque del precio de compra**: sobre ese rayo, el gráfico marca con un **punto y una línea sólida hacia la derecha** la última vela en la que el precio coincidió con tu precio medio, con la etiqueta «Últ. toque · fecha». Se recalcula al cambiar de símbolo, intervalo o rango (histórico disponible).
+- **Formatos numéricos localizados**: acepta `49.000` o `49000`, `1.234,56` o `1,234.56`, y cantidades fraccionarias como `.00005` o `0,00005`. Si el precio medio parece escrito mal (por ejemplo, 1000 veces menor que la cotización en cripto) el formulario avisa sin bloquear.
 - **Matemática verificada**: P&L por fila y total = valor − invertido, P&L del día coherente aunque el proveedor envíe solo cambio o solo porcentaje, precios sin cotización se marcan como estimados (no generan P&L falso), fechas de compra normalizadas y posiciones duplicadas del mismo activo se agregan para la asignación y la concentración. La auditoría se ejecuta en `check-all`.
 - Todo se guarda en tu navegador; nada sale de tu equipo.
 
@@ -222,6 +227,7 @@ El catálogo de Ajustes → IA está ordenado **de gratis a pago** y recomienda 
 | **Pago económico** | DeepSeek, OpenAI (`gpt-4o-mini`), xAI Grok (`grok-3-mini`), Anthropic Claude (`Haiku`) | De más barato a más caro; precios orientativos en la propia app. |
 | **Personalizado** | Endpoint compatible OpenAI (proxy propio, LM Studio, vLLM…) | Útil si necesitas evitar CORS o usar un modelo propio. |
 
+- **Chat ampliable y natural:** el chat ocupa ahora el espacio disponible de la pestaña y tiene un botón **«⤢ Ampliar»** para verlo a pantalla completa del panel (Esc/«Restaurar» vuelve). Las respuestas del LLM usan un prompt conversacional (español cercano, frases cortas, sin volcar el JSON), con sugerencias como «¿Qué está pasando con BTC?».
 - **Buscar modelos gratis / más baratos:** en Ajustes → IA pulsa **«Buscar modelos disponibles»**. Consulta el catálogo *en vivo* de OpenRouter (público, sin clave): muestra primero los **gratuitos** y luego **los de pago ordenados del más barato al más caro** (precio por 1M de tokens), con botón **Usar** para cada uno. El catálogo cambia a menudo; el buscador evita quedarse con un modelo caducado.
 - **Fallback automático:** si el modelo configurado de OpenRouter ya no existe (404), la app consulta el catálogo y reintenta una vez con el primer modelo gratuito disponible, avisándote.
 - Si un proveedor bloquea CORS o no tienes clave, **Pollinations** funciona sin clave (con su límite de 1 respuesta/45 s) y siempre queda el motor local.
@@ -400,9 +406,9 @@ Cada visitante guarda sus propias marcas, comentarios y cartera en su navegador 
 
 Este proyecto se validó en tres niveles:
 
-1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.575), dibujos (80), gráfico (67), notas (13), cartera/alertas (57) e IA (30).
-2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **76 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA local, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, **rangos históricos**, **fitAll/modo comprimido**, **rayos de entrada**, **Coinbase**, **Pollinations** y **buscador de modelos**).
-3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 31 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, rango 5 años, entrada de posición, paneles redimensionados, proveedores gratuitos, escalas ajustadas, cartera auditada, último toque de la compra, **Coinbase**, **IA gratis** y **buscador de modelos**) revisados visualmente.
+1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.575), dibujos (80), gráfico (67), notas (13), cartera/alertas (62) e IA (33).
+2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **80 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, rangos, fitAll, rayos de entrada, Coinbase, Pollinations, buscador de modelos y **formatos numéricos localizados**).
+3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 33 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, rango 5 años, entrada de posición, paneles redimensionados, proveedores gratuitos, escalas ajustadas, cartera auditada, último toque de la compra, **Coinbase**, **IA gratis**, **buscador de modelos**, **posición fraccionaria** y **chat IA ampliado**) revisados visualmente.
 4. **Auditoría matemática de la cartera** (`tools/audit-portfolio.js`, incluida en `check-all`): **471 comprobaciones** de invariantes (P&L = valor − invertido, P&L del día, pesos de asignación al 100 %, precios sin cotización, fechas y duplicados) — **0 fallos**.
 
 Resultado final: **check-all en verde** (`tools/check-all.ps1`), arranque limpio (sin banner de error) y el archivo único `InverTrack.html` probado abriéndolo directamente desde disco.

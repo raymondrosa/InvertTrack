@@ -989,3 +989,28 @@ El usuario pide incluir Coinbase porque también ofrece mercado de acciones. Ver
 - Selector de acciones incluye **«Coinbase (acciones; según región/cuenta, vía proxy)»**.
 - Texto claro de que Coinbase es gratuito y sin clave para cripto, y que el catálogo de acciones depende de la región/cuenta.
 
+---
+
+## 31. Parseo numérico localizado (cartera) y fracciones
+
+El usuario reporta que con `.00005 BTC @ $49000` el rayo de entrada sale «casi en cero» y el P&L aparece en ganancias con BTC bajista. Causa reproducida: `toNum('49.000')` devuelve **49** (no 49000), porque solo se trataban los puntos como separador de miles si había coma. Eso guarda `avgPrice=49` y produce P&L ≈ +85.000 %.
+
+- **`toNum` (js/portfolio.js)** debe aceptar formatos español e inglés:
+  - `49.000` → 49000; `49,000` → 49000; `1.234,56` → 1234.56; `1,234.56` → 1234.56.
+  - `.00005` → 0.00005; `0,00005` → 0.00005; `0.001`/`0,001` → 0.001; `49000.5` → 49000.5.
+  - Reglas: si hay ambos separadores, el último es decimal y el otro de miles; si solo hay puntos y encajan en `^\d{1,3}(\.\d{3})+$` (y no empiezan por 0) → miles; si solo hay comas con grupos de 3 y no empiezan por 0 → miles; en otro caso, separador decimal.
+  - Mantener validaciones `qty > 0`, `avgPrice > 0` y el resto del contrato.
+- **Efecto esperado:** posición `qty=0.00005`, `avg=49000`, precio 42000 → `pnl = -0,35`, `pnlPct = -14,2857 %`; `entryLines()[0].price = 49000`; el rayo se pinta en 49.000 y la etiqueta muestra 0,00005.
+- **UI del formulario:** añadir una pista de formato («49.000 o 49000 · 0,00005 o .00005») y, si el precio medio es sospechosamente pequeño frente a la cotización (p. ej. < 1/1000 del precio actual en cripto), mostrar una **advertencia no bloqueante** de posible error de formato.
+- Tests: tabla de formatos válidos, P&L firmado con fracciones, entryLines con 49000, advertencia, y no regresión de stocks (precios enteros).
+
+---
+
+## 32. Chat de IA: más visibilidad y lenguaje natural
+
+- **Visibilidad:** el registro del chat (`ai-chat-log`) hoy tiene `max-height:92px`. Debe crecer y ocupar el espacio disponible; burbujas con fuente 13 px y line-height ~1.55, ancho completo, scroll automático y botón **«⤢ Ampliar»** en la cabecera del chat que activa `ai-chat-focus` (oculta tarjetas/informe temporalmente y deja el chat ocupando la pestaña; `Esc`/botón vuelve). El botón debe tener `aria-pressed` y título.
+- **Lenguaje natural:** prompt exclusivo del chat (`CHAT_SYSTEM_PROMPT`) con instrucciones: conversación en español cercana y clara, responder directamente a la pregunta, frases cortas, explicar sin jerga, no volcar el JSON ni tablas salvo que se pidan, citar pocas cifras clave, si faltan datos decirlo y cerrar con aviso educativo breve. El prompt de informes (`SYSTEM_PROMPT`) se mantiene.
+- **Sugerencias** más conversacionales: «¿Qué está pasando con BTC?», «Explícamelo como si empezara», «¿Qué riesgo ves?», «Resumen en 3 frases».
+- Opcional: botón «Copiar» del último mensaje y estado «Pensando…» con puntos animados.
+- Tests: `CHAT_SYSTEM_PROMPT` incluye naturalidad/anti-JSON; mount incluye `#aiChatExpand`; clic alterna `ai-chat-focus`; no romper envío/historial/fallback local.
+

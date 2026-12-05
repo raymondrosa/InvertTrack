@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- InverTrack · build único generado 2026-12-05 12:31. Edita index.html + css/ + js/ y vuelve a ejecutar build.ps1 -->
+<!-- InverTrack · build único generado 2026-12-05 14:27. Edita index.html + css/ + js/ y vuelve a ejecutar build.ps1 -->
 
 <html lang="es" data-theme="dark">
 <head>
@@ -14886,17 +14886,77 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   function isNum(v) { return typeof v === 'number' && isFinite(v); }
 
   /** Convierte números o textos («1.234,5» / «1234.5») a número; NaN si no es válido. */
+  /**
+   * Convierte un número o texto localizado (es/en) a número; NaN si no es válido.
+   * Reglas SPEC §31:
+   *  - con ambos separadores, el último es decimal y el otro de miles;
+   *  - solo puntos/comas en grupos de 3 y sin empezar por 0 → separador de miles;
+   *  - en cualquier otro caso el separador es decimal (permite `.00005`).
+   */
   function toNum(v) {
     if (isNum(v)) return v;
-    if (typeof v === 'number') return NaN;
-    if (typeof v === 'string') {
-      let s = v.trim().replace(/\s+/g, '');
-      if (!s) return NaN;
-      if (s.indexOf(',') >= 0) s = s.replace(/\./g, '').replace(',', '.');
-      const n = Number(s);
-      return isFinite(n) ? n : NaN;
+    if (typeof v === 'number') return NaN; // NaN / Infinity
+    if (typeof v !== 'string') return NaN;
+    let s = v.trim().replace(/\s+/g, '');
+    if (!s) return NaN;
+    let sign = 1;
+    if (s.charAt(0) === '-' || s.charAt(0) === '+') {
+      if (s.charAt(0) === '-') sign = -1;
+      s = s.slice(1);
     }
-    return NaN;
+    if (!s) return NaN;
+    const signed = (sign < 0 ? '-' : '') + s;
+    if (!/^[0-9.,]+$/.test(s)) {
+      // Notación científica (1e-5) sí; cualquier otra cosa no.
+      if (!/^-?\d+(?:[eE][+-]?\d+)?$/.test(signed)) return NaN;
+      const exp = Number(signed);
+      return isFinite(exp) ? exp : NaN;
+    }
+    const hasDot = s.indexOf('.') >= 0;
+    const hasComma = s.indexOf(',') >= 0;
+    let out;
+    if (hasDot && hasComma) {
+      const dotLast = s.lastIndexOf('.') > s.lastIndexOf(',');
+      const decimalSep = dotLast ? '.' : ',';
+      const groupSep = dotLast ? ',' : '.';
+      out = s.split(groupSep).join('');
+      out = out.replace(decimalSep, '.');
+      if (out.indexOf('.') !== out.lastIndexOf('.')) return NaN;
+    } else if (hasDot) {
+      if (/^\d{1,3}(?:\.\d{3})+$/.test(s) && s.charAt(0) !== '0') {
+        out = s.split('.').join('');
+      } else {
+        out = s;
+      }
+    } else if (hasComma) {
+      if (/^\d{1,3}(?:,\d{3})+$/.test(s) && s.charAt(0) !== '0') {
+        out = s.split(',').join('');
+      } else {
+        out = s.replace(/,/g, '.');
+        if (out.indexOf('.') !== out.lastIndexOf('.')) return NaN;
+      }
+    } else {
+      out = s;
+    }
+    const n = Number(out);
+    if (!isFinite(n)) return NaN;
+    return sign * n;
+  }
+
+  /**
+   * Advertencia no bloqueante si el precio medio parece un error de formato
+   * (más de 1000× por debajo de la cotización en cripto).
+   */
+  function priceScaleWarning(avgPrice, currentPrice, symbolType) {
+    const type = String(symbolType === null || symbolType === undefined ? '' : symbolType)
+      .trim().toLowerCase();
+    if (type !== 'crypto') return null;
+    if (!isNum(avgPrice) || avgPrice <= 0) return null;
+    if (!isNum(currentPrice) || currentPrice <= 0) return null;
+    if (avgPrice >= currentPrice / 1000) return null;
+    return 'El precio medio parece demasiado bajo: el precio actual es ' +
+      U.fmt.price(currentPrice) + '. ¿Quisiste escribir ' + U.fmt.price(avgPrice * 1000) + '? ' +
+      'Recuerda que 49.000 = 49000 y 0,00005 = .00005 (los puntos pueden ser miles).';
   }
 
   function stamp() {
@@ -15457,6 +15517,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     '.pf-invalid{border-color:var(--down,#ef5350)!important}',
     '.pf-price-hint{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;font-size:11px;color:var(--text-3,#8a93a6)}',
     '.pf-price-hint .btn{padding:1px 7px;font-size:10.5px}',
+    '.pf-avg-warn{margin-top:4px;font-size:11px;line-height:1.35;color:var(--warn,#f0b90b);overflow-wrap:anywhere}',
     '@media (max-width:1100px){.pf-metric{padding:8px}.pf-metric-value{font-size:14px}.pf-metric-label{font-size:10px}}',
     '@media (max-width:420px){.pf-metrics{grid-template-columns:1fr}}'
   ].join('\n');
@@ -15931,6 +15992,9 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       input.value = spec.label || spec.id || '';
       picked.textContent = [spec.id, spec.exchange, spec.name].filter(Boolean).join(' · ');
       list.classList.add('hidden');
+      if (typeof options.onPick === 'function') {
+        try { options.onPick(spec); } catch (_) { /* ignora */ }
+      }
     }
 
     function resolve() {
@@ -16052,7 +16116,10 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
         ? state.data.positions.filter(function (p) { return p.id === positionId; })[0]
         : null;
       const initialSymbol = existing ? existing.symbolId : (getActiveSymbolId() || '');
-      const picker = symbolPicker({ value: initialSymbol });
+      const picker = symbolPicker({
+        value: initialSymbol,
+        onPick: function () { updateAvgWarning(); }
+      });
 
       const symbolErr = U.el('span', { class: 'pf-err small hidden' });
       const qtyErr = U.el('span', { class: 'pf-err small hidden' });
@@ -16091,9 +16158,37 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
             }
             avgInput.value = String(price);
             setFieldError(avgInput, avgErr, null);
+            updateAvgWarning();
           }
         }
       }, 'Usar precio actual'));
+
+      const formatHint = U.el('span', { class: 'hint' },
+        'Formato: 49.000 o 49000 · 0,00005 o .00005');
+      const avgWarn = U.el('div', {
+        class: 'pf-avg-warn small hidden',
+        attrs: { role: 'status' }
+      });
+
+      function updateAvgWarning() {
+        try {
+          const spec = picker.spec || picker.resolve() || specFor(initialSymbol);
+          const currentPrice = currentPriceFor(spec);
+          const msg = priceScaleWarning(toNum(avgInput.value), currentPrice, spec && spec.type);
+          if (msg) {
+            avgWarn.textContent = msg;
+            avgWarn.classList.remove('hidden');
+          } else {
+            avgWarn.textContent = '';
+            avgWarn.classList.add('hidden');
+          }
+        } catch (e) {
+          U.log('portfolio.avgWarning', e);
+        }
+      }
+      avgInput.addEventListener('input', updateAvgWarning);
+      picker.input.addEventListener('change', updateAvgWarning);
+      picker.input.addEventListener('input', updateAvgWarning);
 
       const body = U.el('div', { class: 'pf-form' },
         U.el('div', { class: 'field' },
@@ -16110,6 +16205,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
             U.el('label', {}, 'Precio medio *'),
             avgInput,
             avgErr,
+            formatHint,
+            avgWarn,
             priceHint)),
         U.el('div', { class: 'field' },
           U.el('label', {}, 'Nota'),
@@ -16174,6 +16271,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       setTimeout(function () {
         try {
           if (existing) qtyInput.focus(); else picker.input.focus();
+          updateAvgWarning();
         } catch (_) { /* ignora */ }
       }, 60);
     } catch (e) {
@@ -16456,6 +16554,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       entryColor: entryColor,
       buildEntryLines: buildEntryLines,
       toggleEntryRay: toggleEntryRay,
+      priceScaleWarning: priceScaleWarning,
       parseImport: parseImport
     }
   };
@@ -19342,6 +19441,28 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     '- Sé conciso: como máximo unas 700 palabras.'
   ].join('\n');
 
+  /**
+   * Prompt exclusivo del CHAT (los informes siguen usando SYSTEM_PROMPT).
+   * Prioriza conversación natural, respuesta directa y nada de volcar JSON/tablas.
+   */
+  const CHAT_SYSTEM_PROMPT = [
+    'Eres "InverTrack IA" en modo chat: un asistente de análisis de inversiones cercano y claro que conversa en español.',
+    '',
+    'Cómo responder:',
+    '- Contesta directamente a la pregunta en la primera frase; luego añade solo lo necesario.',
+    '- Habla en español natural y cercano, como a un amigo que empieza a invertir: frases cortas y palabras sencillas.',
+    '- Explica sin jerga; si usas un término técnico (RSI, ATR, soporte…), acláralo en pocas palabras.',
+    '- NO vuelques el JSON del contexto ni listes tablas de datos, salvo que el usuario lo pida explícitamente.',
+    '- Cita solo unas pocas cifras clave (precio, RSI, soporte/resistencia, P&L) cuando ayuden a entender.',
+    '- Si faltan datos, dilo con claridad y explica cómo obtenerlos en la app (cambiar de símbolo, marco o proveedor).',
+    '- No prometas rentabilidades ni des consejo de inversión personalizado.',
+    '- Cierra con un aviso educativo de una sola frase: «Análisis educativo; no es asesoría financiera».',
+    '- Sé breve: normalmente menos de 120 palabras.'
+  ].join('\n');
+
+  /** Burbuja «Pensando…» con puntos animados. */
+  const THINKING_HTML = '<span class="ai-thinking">Pensando<span class="d">.</span><span class="d">.</span><span class="d">.</span></span>';
+
   const EMPTY_PORTFOLIO_MD = '# Análisis de cartera\n\n' +
     '- La cartera está **vacía**. Añade posiciones en la pestaña **Cartera** para analizar su valor, P&L y concentración.\n\n' +
     '---\n\n> ' + DISCLAIMER;
@@ -19397,22 +19518,30 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     '.ai-md th{color:var(--text-2,#9aa3b2);font-weight:600}',
     '.ai-md a{color:var(--accent,#2962ff)}',
     '.ai-placeholder{font-size:11.5px;line-height:1.4;padding:1px 0 4px}',
-    '.ai-chat{flex:0 0 auto;display:flex;flex-direction:column;overflow:hidden}',
+    '.ai-chat{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}',
+    '.ai-chat-expand{height:20px;padding:0 6px;font-size:10px}',
+    '.ai-root.ai-chat-focus .ai-cards,.ai-root.ai-chat-focus .ai-output,.ai-root.ai-chat-focus .ai-hint,.ai-root.ai-chat-focus .ai-reco{display:none}',
+    '.ai-root.ai-chat-focus .ai-chat{flex:1 1 auto}',
     '.ai-chat .card-head{flex:0 0 auto;padding:6px 9px}',
-    '.ai-chat-body{padding:6px 9px 7px}',
-    '.ai-chat-log{display:flex;flex-direction:column;gap:6px;max-height:92px;overflow:auto;padding:1px}',
-    '.ai-msg{max-width:100%;padding:5px 8px;border-radius:9px;font-size:12px;line-height:1.45;overflow-wrap:anywhere}',
+    '.ai-chat-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:6px 9px 7px}',
+    '.ai-chat-log{display:flex;flex-direction:column;gap:6px;flex:1 1 auto;min-height:140px;max-height:none;overflow:auto;padding:1px}',
+    '.ai-msg{width:100%;max-width:100%;padding:6px 9px;border-radius:9px;font-size:13px;line-height:1.55;overflow-wrap:anywhere}',
     '.ai-msg-user{align-self:flex-end;background:var(--accent-soft,rgba(41,98,255,.22));border:1px solid var(--border-2,#313a4d);color:var(--text,#e6e9ef)}',
     '.ai-msg-bot{align-self:flex-start;background:var(--bg-2,#1a1f2b);border:1px solid var(--border,#242a36)}',
-    '.ai-msg-bot .md{font-size:12px;line-height:1.45}',
+    '.ai-msg-bot .md{font-size:13px;line-height:1.55}',
     '.ai-msg-bot .md p{margin:0 0 5px}',
     '.ai-msg-bot .md p:last-child{margin-bottom:0}',
-    '.ai-suggest{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}',
+    '.ai-suggest{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}',
     '.ai-chip{cursor:pointer;border:1px solid var(--border-2,#313a4d);background:var(--bg-2,#1a1f2b);color:var(--text-2,#9aa3b2);border-radius:999px;padding:3px 8px;font-size:10.5px;line-height:1.15}',
     '.ai-chip:hover{color:var(--text,#e6e9ef);border-color:var(--accent,#2962ff)}',
-    '.ai-input-row{display:flex;align-items:flex-end;gap:6px;margin-top:5px}',
+    '.ai-input-row{flex:0 0 auto;display:flex;align-items:flex-end;gap:6px;margin-top:5px}',
     '.ai-input{flex:1 1 auto;min-height:34px;max-height:92px;resize:none;font-size:12px;line-height:1.35;padding:5px 8px}',
-    '.ai-help{margin-top:3px;font-size:9.5px;line-height:1.2;color:var(--text-3,#68707f)}',
+    '.ai-help{flex:0 0 auto;margin-top:3px;font-size:9.5px;line-height:1.2;color:var(--text-3,#68707f)}',
+    '.ai-thinking{color:var(--text-2,#9aa3b2)}',
+    '.ai-thinking .d{animation:ai-think 1.2s infinite}',
+    '.ai-thinking .d:nth-child(2){animation-delay:.2s}',
+    '.ai-thinking .d:nth-child(3){animation-delay:.4s}',
+    '@keyframes ai-think{0%,80%,100%{opacity:.18}40%{opacity:1}}',
     '.ai-disclaimer{flex:0 0 auto;margin-top:auto;display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:10px;line-height:1.3;color:var(--text-3,#68707f);border-top:1px solid var(--border,#242a36);padding-top:4px}',
     '.ai-disclaimer strong{color:var(--warn,#f5a623);font-weight:600}',
     '.ai-empty{font-size:11.5px;line-height:1.4;color:var(--text-3,#68707f);grid-column:1 / -1;padding:3px 0}',
@@ -19433,6 +19562,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     cardsTimer: null,
     renderTimer: null,
     busy: false,
+    chatFocus: false,
+    keyTarget: null,
     abortCtl: null,
     chatHistory: [],
     lastMarkdown: '',
@@ -22343,6 +22474,58 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     try { log.scrollTop = log.scrollHeight; } catch (_) { /* ignore */ }
   }
 
+  /**
+   * Activa/desactiva el modo «chat a pantalla completa» de la pestaña:
+   * oculta tarjetas, informe, recomendación y aviso para que el chat crezca.
+   */
+  function setChatFocus(focus) {
+    const refs = state.refs || {};
+    state.chatFocus = !!focus;
+    if (refs.root) refs.root.classList.toggle('ai-chat-focus', state.chatFocus);
+    if (refs.btnExpand) {
+      try {
+        refs.btnExpand.setAttribute('aria-pressed', state.chatFocus ? 'true' : 'false');
+        refs.btnExpand.title = state.chatFocus ? 'Restaurar la pestaña (Esc)' : 'Ampliar el chat (Esc para restaurar)';
+        refs.btnExpand.textContent = state.chatFocus ? '⤡ Restaurar' : '⤢ Ampliar';
+      } catch (_) { /* ignore */ }
+    }
+    if (state.chatFocus) scrollChat();
+    return state.chatFocus;
+  }
+
+  function toggleChatFocus() {
+    return setChatFocus(!state.chatFocus);
+  }
+
+  function onDocKeydown(e) {
+    if (!e || e.key !== 'Escape' || !state.chatFocus) return;
+    setChatFocus(false);
+  }
+
+  /** Escucha Esc en document (burbuja); un modal abierto detiene la propagación. */
+  function bindEscKey() {
+    const target = (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function')
+      ? document
+      : ((typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') ? window : null);
+    if (!target) return;
+    state.keyTarget = target;
+    target.addEventListener('keydown', onDocKeydown);
+    try {
+      if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+      }
+      if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
+      }
+    } catch (_) {}
+  }
+
+  function unbindEscKey() {
+    const target = state.keyTarget;
+    state.keyTarget = null;
+    if (target && typeof target.removeEventListener === 'function') {
+      target.removeEventListener('keydown', onDocKeydown);
+    }
+  }
+
   /* ============================================================
    * UI: cabecera, tarjetas, chat
    * ============================================================ */
@@ -22519,7 +22702,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     }
 
     setBusy(true);
-    const bubble = appendChatBubble('assistant', '⏳ Pensando…');
+    const bubble = appendChatBubble('assistant', '');
+    if (bubble) bubble.innerHTML = THINKING_HTML;
     let acc = '';
     const controller = new AbortController();
     state.abortCtl = controller;
@@ -22534,7 +22718,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       });
       await requestLLM({
         config: cfg,
-        system: SYSTEM_PROMPT,
+        system: CHAT_SYSTEM_PROMPT,
         messages: history,
         controller,
         onDelta: function (piece) {
@@ -22795,6 +22979,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     }
     state.offs.forEach(function (off) { try { off(); } catch (_) { /* ignore */ } });
     state.offs = [];
+    unbindEscKey();
+    state.chatFocus = false;
     if (state.el && U && typeof U.clear === 'function') {
       try { U.clear(state.el); } catch (_) { /* ignore */ }
     }
@@ -22931,7 +23117,14 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 
     /* --- Chat --- */
     refs.chatLog = mk('div', { class: 'ai-chat-log scroll', attrs: { role: 'log', 'aria-live': 'polite' } });
-    const suggestions = ['¿Cómo está la tendencia?', '¿Dónde pongo el stop?', '¿Riesgos del activo?', 'Resumen'];
+    const chatSymbol = safeSymbol();
+    const chatSymbolLabel = chatSymbol.label || 'el activo';
+    const suggestions = [
+      '¿Qué está pasando con ' + chatSymbolLabel + '?',
+      'Explícamelo como si empezara',
+      '¿Qué riesgo ves?',
+      'Resumen en 3 frases'
+    ];
     const suggestRow = mk('div', { class: 'ai-suggest' });
     suggestions.forEach(function (q) {
       suggestRow.appendChild(mk('button', {
@@ -22958,10 +23151,18 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       title: 'Enviar pregunta',
       on: { click: function () { sendChat(); } }
     }, 'Enviar');
+    refs.btnExpand = mk('button', {
+      class: 'btn sm ghost ai-chat-expand',
+      attrs: { id: 'aiChatExpand', type: 'button', 'aria-pressed': 'false' },
+      title: 'Ampliar el chat (Esc para restaurar)',
+      on: { click: function () { toggleChatFocus(); } }
+    }, '⤢ Ampliar');
     const chatCard = mk('div', { class: 'card ai-chat' },
       mk('div', { class: 'card-head row between center' },
         mk('div', { class: 'card-title', text: 'Chat de análisis' }),
-        mk('span', { class: 'badge muted small', text: 'motor local' })),
+        mk('div', { class: 'ai-row' },
+          mk('span', { class: 'badge muted small', text: 'motor local' }),
+          refs.btnExpand)),
       mk('div', { class: 'card-body ai-chat-body' },
         refs.chatLog,
         suggestRow,
@@ -22988,6 +23189,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
         if (refs.input && text != null) refs.input.value = String(text);
         return sendChat();
       },
+      focusChat: setChatFocus,
       destroy: destroy
     };
     state.api = api;
@@ -22999,6 +23201,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     clearOutput();
     setBusy(false);
     bindBus();
+    bindEscKey();
 
     return api;
   }
@@ -23018,7 +23221,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
    * API pública
    * ============================================================ */
   IV.AI = {
-    VERSION: '1.2.0',
+    VERSION: '1.3.0',
     /** Catálogo ordenado de proveedores (gratis/local → pago barato → premium). */
     PROVIDERS: PROVIDERS,
     /** Entrada del catálogo para un id (con alias y fallback). */
@@ -23035,6 +23238,10 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     /* Ganchos de prueba (sin UI ni red): no usar desde app.js */
     _internal: {
       SYSTEM_PROMPT: SYSTEM_PROMPT,
+      CHAT_SYSTEM_PROMPT: CHAT_SYSTEM_PROMPT,
+      THINKING_HTML: THINKING_HTML,
+      setChatFocus: setChatFocus,
+      toggleChatFocus: toggleChatFocus,
       LLM_TIMEOUT_MS: LLM_TIMEOUT_MS,
       PROBE_TIMEOUT_MS: PROBE_TIMEOUT_MS,
       ANTHROPIC_VERSION: ANTHROPIC_VERSION,
