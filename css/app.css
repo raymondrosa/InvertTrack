@@ -1782,3 +1782,42 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 .mb-side { display: flex; align-items: center; gap: 8px; flex: none; }
 .mb-price { font-size: 11px; font-weight: 700; color: var(--text-2); white-space: nowrap; }
 .mb-price.free { color: var(--up); }
+
+/* ============================================================
+   14. PRECIOS PRE / POST MERCADO
+   ============================================================ */
+.top-ext {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--text-2);
+  white-space: nowrap;
+  cursor: help;
+  font-variant-numeric: tabular-nums;
+}
+.top-ext.pre { color: var(--warn); border-color: rgba(245, 166, 35, 0.45); }
+.top-ext.post { color: var(--accent); border-color: rgba(41, 98, 255, 0.45); }
+.top-ext .ext-up { color: var(--up); }
+.top-ext .ext-down { color: var(--down); }
+.watch-ext {
+  grid-column: 1 / -1;
+  margin-top: -1px;
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  padding-left: 2px;
+}
+.watch-ext .ext-label { font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px; }
+.watch-ext .ext-up { color: var(--up); font-weight: 650; }
+.watch-ext .ext-down { color: var(--down); font-weight: 650; }
+html[data-view="mobile"] .top-ext { display: none; }
