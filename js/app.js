@@ -84,6 +84,9 @@
 
   let quotes = Object.create(null);
   let quotesUnsub = null;
+  const EXTENDED_TTL_MS = 45000;
+  const extendedQuotes = Object.create(null);
+  const extendedInFlight = Object.create(null);
   let candlesUnsub = null;
   let loadToken = 0;
   let clockTimer = null;
@@ -742,6 +745,7 @@
     const token = ++loadToken;
 
     state.symbolId = id;
+    hideTopExtended();
     if (state.watchlist.indexOf(id) < 0) {
       state.watchlist.push(id);
       renderWatchlist();
@@ -860,6 +864,7 @@
         paintTopPrice(q);
       }
     });
+    loadExtendedQuotes(map);
     const lu = U.$('#leftUpdated');
     if (lu) lu.textContent = 'ahora';
     const ls = U.$('#leftSource');
@@ -884,6 +889,124 @@
       chgEl.textContent = U.isNum(q.changePct) ? U.fmt.pct(q.changePct) : '—';
       chgEl.className = 'sym-chg ' + (up ? 'up' : down ? 'down' : '');
     }
+  }
+
+  /* ============================================================
+   * Precio extendido: pre-mercado / post-mercado (acciones/ETF)
+   * ============================================================ */
+  function isStockLikeSpec(spec) {
+    return !!spec && (spec.type === 'stock' || spec.type === 'etf' || spec.type === 'index');
+  }
+
+  function extendedPick(ext) {
+    if (!ext || ext.ok === false) return null;
+    const pre = ext.pre && isFinite(ext.pre.price) ? ext.pre : null;
+    const post = ext.post && isFinite(ext.post.price) ? ext.post : null;
+    if (!pre && !post) return null;
+    const st = String(ext.marketState || '').toLowerCase();
+    if (st === 'pre' && pre) return { kind: 'pre', label: 'Pre', item: pre };
+    if (st === 'post' && post) return { kind: 'post', label: 'Post', item: post };
+    if (post) return { kind: 'post', label: 'Post', item: post };
+    return pre ? { kind: 'pre', label: 'Pre', item: pre } : null;
+  }
+
+  function extendedTitle(ext) {
+    const parts = [];
+    if (ext && ext.pre && isFinite(ext.pre.price)) {
+      parts.push('Pre ' + U.fmt.price(ext.pre.price) + ' ' + U.fmt.pct(ext.pre.changePct));
+    }
+    if (ext && ext.post && isFinite(ext.post.price)) {
+      parts.push('Post ' + U.fmt.price(ext.post.price) + ' ' + U.fmt.pct(ext.post.changePct));
+    }
+    let st = ext && ext.marketState ? ' · mercado: ' + ext.marketState : '';
+    return (parts.length ? parts.join(' · ') : 'Precio extendido') + st + ' · Yahoo Finance';
+  }
+
+  function paintTopExtended(ext) {
+    const node = U.$('#topExtended');
+    if (!node) return;
+    const pick = extendedPick(ext);
+    node.classList.remove('pre', 'post');
+    if (!pick) {
+      node.classList.add('hidden');
+      node.textContent = '';
+      node.title = 'Precio de pre/post mercado (Yahoo)';
+      return;
+    }
+    node.classList.remove('hidden');
+    node.classList.add(pick.kind);
+    U.clear(node);
+    node.appendChild(document.createTextNode(pick.label + ' '));
+    node.appendChild(document.createTextNode(U.fmt.price(pick.item.price) + ' '));
+    const pct = el('span', {
+      class: pick.item.changePct > 0 ? 'ext-up' : (pick.item.changePct < 0 ? 'ext-down' : ''),
+      text: U.isNum(pick.item.changePct) ? U.fmt.pct(pick.item.changePct) : '—'
+    });
+    node.appendChild(pct);
+    node.title = extendedTitle(ext);
+  }
+
+  function paintWatchExtended(id, ext) {
+    const row = document.getElementById('wrow-' + cssId(id));
+    if (!row) return;
+    const line = row.querySelector('.watch-ext');
+    if (!line) return;
+    const pick = extendedPick(ext);
+    U.clear(line);
+    line.classList.remove('pre', 'post');
+    if (!pick) {
+      line.classList.add('hidden');
+      line.textContent = '';
+      line.title = '';
+      return;
+    }
+    line.classList.remove('hidden');
+    line.classList.add(pick.kind);
+    line.appendChild(el('span', { class: 'ext-label', text: pick.label + ' ' }));
+    line.appendChild(document.createTextNode(U.fmt.price(pick.item.price) + ' '));
+    line.appendChild(el('span', {
+      class: pick.item.changePct > 0 ? 'ext-up' : (pick.item.changePct < 0 ? 'ext-down' : ''),
+      text: U.isNum(pick.item.changePct) ? U.fmt.pct(pick.item.changePct) : '—'
+    }));
+    line.title = extendedTitle(ext);
+  }
+
+  /** Pinta un dato extendido ya obtenido (también usado por pruebas). */
+  function applyExtendedQuote(id, ext) {
+    if (ext && ext.ok === false) ext = null;
+    paintWatchExtended(id, ext);
+    if (id === state.symbolId) paintTopExtended(ext);
+    return ext;
+  }
+
+  function hideTopExtended() {
+    paintTopExtended(null);
+  }
+
+  function loadExtendedQuotes(map) {
+    if (!IV.Market || typeof IV.Market.extendedQuote !== 'function') return;
+    Object.keys(map || {}).forEach(function (id) {
+      const spec = specFor(id);
+      if (!isStockLikeSpec(spec)) return;
+      const q = map[id];
+      if (q && q.demo) { applyExtendedQuote(id, null); return; }
+      const cached = extendedQuotes[id];
+      if (cached && Date.now() - cached.at < EXTENDED_TTL_MS) {
+        applyExtendedQuote(id, cached.ext);
+        return;
+      }
+      if (extendedInFlight[id]) return;
+      extendedInFlight[id] = true;
+      Promise.resolve(IV.Market.extendedQuote(spec)).then(function (ext) {
+        delete extendedInFlight[id];
+        if (!ext || !ext.ok) { applyExtendedQuote(id, null); return; }
+        extendedQuotes[id] = { ext: ext, at: Date.now() };
+        applyExtendedQuote(id, ext);
+      }, function () {
+        delete extendedInFlight[id];
+        applyExtendedQuote(id, null);
+      });
+    });
   }
 
   function updateSymbolHeader(spec) {
@@ -1001,6 +1124,8 @@
         class: 'watch-del', title: 'Quitar de la lista', attrs: { 'aria-label': 'Quitar ' + (spec.label || id) },
         onclick: function (e) { e.stopPropagation(); removeWatch(id); }
       }, '✕'));
+      row.appendChild(el('span', { class: 'watch-ext hidden' }));
+      if (extendedQuotes[id]) paintWatchExtended(id, extendedQuotes[id].ext);
       box.appendChild(row);
     });
   }
@@ -2742,7 +2867,9 @@
     syncPositionRays: syncPositionRays,
     /* IA gratis y buscador de modelos (SPEC §29) */
     openModelBrowser: openModelBrowser,
-    activateFreeAi: activateFreeAi
+    activateFreeAi: activateFreeAi,
+    /* Precio extendido pre/post mercado (SPEC §34) */
+    applyExtendedQuote: applyExtendedQuote
   };
 
   // Arranque automático

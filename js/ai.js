@@ -361,6 +361,13 @@
     '.ai-root.ai-chat-focus .ai-cards,.ai-root.ai-chat-focus .ai-output,.ai-root.ai-chat-focus .ai-hint,.ai-root.ai-chat-focus .ai-reco{display:none}',
     '.ai-root.ai-chat-focus .ai-head,.ai-root.ai-chat-focus .ai-subtabs{display:none}',
     '.ai-root.ai-chat-focus .ai-chat{flex:1 1 auto}',
+    '.ai-output-expand{height:20px;padding:0 6px;font-size:10px}',
+    '.ai-root.ai-output-focus .ai-head,.ai-root.ai-output-focus .ai-hint,.ai-root.ai-output-focus .ai-reco,.ai-root.ai-output-focus .ai-subtabs,.ai-root.ai-output-focus .ai-cards,.ai-root.ai-output-focus .ai-chat,.ai-root.ai-output-focus .ai-tab-help,.ai-root.ai-output-focus .ai-tab-action{display:none}',
+    '.ai-root.ai-output-focus .ai-panel.active{flex:1 1 auto;min-height:0;overflow:hidden}',
+    '.ai-root.ai-output-focus .ai-out-host{flex:1 1 auto;min-height:0}',
+    '.ai-root.ai-output-focus .ai-output{flex:1 1 auto;min-height:0}',
+    '.ai-root.ai-output-focus .ai-output .card-body{flex:1 1 auto;min-height:0}',
+    '.ai-root.ai-output-focus .ai-md{flex:1 1 auto;min-height:0}',
     '.ai-chat .card-head{flex:0 0 auto;padding:6px 9px}',
     '.ai-chat-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:6px 9px 7px}',
     '.ai-chat-log{display:flex;flex-direction:column;gap:6px;flex:1 1 auto;min-height:140px;max-height:none;overflow:auto;padding:1px}',
@@ -402,6 +409,7 @@
     renderTimer: null,
     busy: false,
     chatFocus: false,
+    outputFocus: false,
     keyTarget: null,
     abortCtl: null,
     chatHistory: [],
@@ -3353,6 +3361,7 @@
     state.aiTab = id;
     if (!state.mounted) return id;
     if (state.chatFocus) setChatFocus(false);
+    if (state.outputFocus) setOutputFocus(false);
     const refs = state.refs || {};
     if (refs.tabBtns) {
       AI_TAB_IDS.forEach(function (tabId) {
@@ -3407,6 +3416,7 @@
   function setChatFocus(focus) {
     const refs = state.refs || {};
     if (focus && state.aiTab !== 'chat') setAiTab('chat');
+    if (focus && state.outputFocus) setOutputFocus(false);
     state.chatFocus = !!focus;
     if (refs.root) refs.root.classList.toggle('ai-chat-focus', state.chatFocus);
     if (refs.btnExpand) {
@@ -3424,9 +3434,43 @@
     return setChatFocus(!state.chatFocus);
   }
 
+  /**
+   * Activa/desactiva el modo «informe a pantalla completa» (SPEC §35):
+   * oculta estado, pestañas, tarjetas y chat; la salida llena el panel.
+   * Es exclusivo con ai-chat-focus.
+   */
+  function setOutputFocus(focus) {
+    const refs = state.refs || {};
+    const on = !!focus;
+    if (on) {
+      if (state.aiTab === 'chat') setAiTab('resumen');
+      if (state.chatFocus) setChatFocus(false);
+    }
+    state.outputFocus = on;
+    if (refs.root) refs.root.classList.toggle('ai-output-focus', state.outputFocus);
+    if (refs.btnOutputExpand) {
+      try {
+        refs.btnOutputExpand.setAttribute('aria-pressed', state.outputFocus ? 'true' : 'false');
+        refs.btnOutputExpand.title = state.outputFocus ? 'Restaurar la pestaña (Esc)' : 'Ampliar el informe (Esc para restaurar)';
+        refs.btnOutputExpand.textContent = state.outputFocus ? '⤡ Restaurar' : '⤢ Ampliar';
+      } catch (_) { /* ignore */ }
+    }
+    if (state.outputFocus) {
+      renderMarkdown(false);
+      const out = refs.out;
+      if (out) { try { out.scrollTop = 0; } catch (_) { /* ignore */ } }
+    }
+    return state.outputFocus;
+  }
+
+  function toggleOutputFocus() {
+    return setOutputFocus(!state.outputFocus);
+  }
+
   function onDocKeydown(e) {
-    if (!e || e.key !== 'Escape' || !state.chatFocus) return;
-    setChatFocus(false);
+    if (!e || e.key !== 'Escape') return;
+    if (state.chatFocus) { setChatFocus(false); return; }
+    if (state.outputFocus) setOutputFocus(false);
   }
 
   /** Escucha Esc en document (burbuja); un modal abierto detiene la propagación. */
@@ -3437,12 +3481,6 @@
     if (!target) return;
     state.keyTarget = target;
     target.addEventListener('keydown', onDocKeydown);
-    try {
-      if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
-      }
-      if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
-      }
-    } catch (_) {}
   }
 
   function unbindEscKey() {
@@ -3776,6 +3814,8 @@
     const key = mode;
     const tabId = OUTPUT_TAB[key] || 'resumen';
     setAiTab(tabId);
+    /* SPEC §35: al generar el informe completo desde Resumen, ampliarlo para leerlo. */
+    if (mode === 'full') setOutputFocus(true);
     const symbol = safeSymbol();
     const interval = safeInterval();
     const candles = safeCandles();
@@ -3881,7 +3921,10 @@
       }
       scheduleCardsRefresh();
       refreshPortfolioButton();
-      if (!state.busy) clearAllOutputs();
+      if (!state.busy) {
+        clearAllOutputs();
+        setOutputFocus(false);
+      }
     });
     add('app:settings', function () { refreshStatus(); });
     add('app:quotes', function () { refreshPortfolioButton(); });
@@ -3905,6 +3948,7 @@
     state.offs = [];
     unbindEscKey();
     state.chatFocus = false;
+    state.outputFocus = false;
     if (state.el && U && typeof U.clear === 'function') {
       try { U.clear(state.el); } catch (_) { /* ignore */ }
     }
@@ -4018,12 +4062,18 @@
       title: 'Copiar la salida de esta pestaña en markdown',
       on: { click: copyOutput }
     }, 'Copiar');
+    refs.btnOutputExpand = mk('button', {
+      class: 'btn sm ghost ai-output-expand',
+      attrs: { id: 'aiOutputExpand', type: 'button', 'aria-pressed': 'false' },
+      title: 'Ampliar el informe (Esc para restaurar)',
+      on: { click: function () { toggleOutputFocus(); } }
+    }, '⤢ Ampliar');
     refs.out = mk('div', { class: 'md ai-md', attrs: { 'aria-live': 'polite' } });
     refs.outEmpty = mk('div', { class: 'ai-placeholder small muted' });
     refs.outCard = mk('div', { class: 'card ai-output ai-out-empty' },
       mk('div', { class: 'card-head row between center' },
         refs.outTitle,
-        mk('div', { class: 'ai-row' }, refs.btnStop, refs.btnCopy)),
+        mk('div', { class: 'ai-row' }, refs.btnStop, refs.btnCopy, refs.btnOutputExpand)),
       mk('div', { class: 'card-body' }, refs.outEmpty, refs.out));
 
     function makePanel(id) {
@@ -4169,6 +4219,7 @@
         return sendChat();
       },
       focusChat: setChatFocus,
+      setOutputFocus: setOutputFocus,
       setTab: function (name) { return setAiTab(name); },
       destroy: destroy
     };
@@ -4202,7 +4253,7 @@
    * API pública
    * ============================================================ */
   IV.AI = {
-    VERSION: '1.4.0',
+    VERSION: '1.5.0',
     /** Catálogo ordenado de proveedores (gratis/local → pago barato → premium). */
     PROVIDERS: PROVIDERS,
     /** Entrada del catálogo para un id (con alias y fallback). */
@@ -4223,6 +4274,8 @@
       THINKING_HTML: THINKING_HTML,
       setChatFocus: setChatFocus,
       toggleChatFocus: toggleChatFocus,
+      setOutputFocus: setOutputFocus,
+      toggleOutputFocus: toggleOutputFocus,
       setAiTab: setAiTab,
       activeTabId: activeTabId,
       activeOutputKey: activeOutputKey,

@@ -36,7 +36,11 @@
  *    bucles de reintento y nunca rechaza por histórico corto.
  *  - Extras públicos documentados: `shutdown()` (libera timers/WS/cachés, útil
  *    en tests), `intervalMap` (mapeos de intervalos por proveedor, solo lectura)
- *    y `_internal` (funciones puras de Coinbase para tests/arnés, SPEC §30).
+ *    y `_internal` (funciones puras de Coinbase y del parser pre/post para
+ *    tests/arnés, SPEC §30 y §34).
+ *  - `extendedQuote()` (SPEC §34): pre/post mercado de acciones/ETF/índices vía
+ *    Yahoo chart 1m `includePrePost=true` a través de proxies CORS, con caché
+ *    60 s y parser puro `parseExtendedQuote`; es informativo y nunca lanza.
  */
 (function (global) {
   'use strict';
@@ -68,6 +72,7 @@
   const MAX_WS_RETRIES = 3;       // reintentos WS (1 s, 2 s, 4 s)
   const WS_DISABLED_MS = 60000;   // pausa antes de volver a intentar WS
   const QUOTE_TTL = 45000;
+  const EXTENDED_TTL = 60000;     // 60 s para cotización pre/post mercado (SPEC §34)
   const DEMO_TICK_MS = 1500;
   const YEAR_SEC = 365 * 86400;
   const MAX_LIMIT = 12000;        // máximo de velas por petición (SPEC §22.1)
@@ -530,6 +535,7 @@
     cache: new Map(),
     inflight: new Map(),
     quotes: new Map(),
+    extended: new Map(),      // caché de extendedQuote (60 s, SPEC §34)
     failures: new Map(),
     fundamentals: new Map(),
     coinbaseProducts: null,   // {at, ids:Set} de /products (Exchange API)
@@ -1312,6 +1318,104 @@
     if (!candles.length) return { error: 'Yahoo: sin velas para el símbolo' };
     return { candles: candles, meta: result.meta || null };
   }
+
+  /* ============================================================
+   * Cotización extendida pre/post mercado (Yahoo chart 1m, SPEC §34)
+   * ============================================================ */
+  /**
+   * Función PURA: normaliza la respuesta intradía de Yahoo
+   * (`meta.currentTradingPeriod`, `timestamp[]`, `close[]`) y calcula el
+   * último precio de pre-mercado y post-mercado, su cambio % respecto a
+   * `chartPreviousClose` y el estado del mercado según `nowSec`.
+   *
+   * Ventanas (segundos Unix, del propio Yahoo):
+   *  - pre:     [pre.start, regular.start)  (o [pre.start, pre.end))
+   *  - post:    [post.start, post.end]      (o (regular.end, …) si falta post)
+   * `timestamps` van en SEGUNDOS (como los devuelve Yahoo).
+   */
+  function parseExtendedQuote(meta, timestamps, closes, nowSec) {
+    function failure(state, error) {
+      return {
+        ok: false,
+        marketState: state || 'closed',
+        hasPrePost: false,
+        pre: null,
+        post: null,
+        prevClose: null,
+        ts: isNum(Number(nowSec)) ? Number(nowSec) * 1000 : Date.now(),
+        error: error || null
+      };
+    }
+    try {
+      const now = Number(nowSec);
+      if (!isNum(now)) return failure('closed', 'nowSec inválido');
+      if (!meta || typeof meta !== 'object') return failure('closed', 'Sin metadatos de Yahoo');
+      const period = meta.currentTradingPeriod;
+      if (!period || typeof period !== 'object') return failure('closed', 'Sin currentTradingPeriod');
+      function win(name) {
+        const w = period[name];
+        if (!w || typeof w !== 'object') return null;
+        const start = Number(w.start);
+        const end = Number(w.end);
+        if (!isNum(start) || !isNum(end) || end <= start) return null;
+        return { start: start, end: end };
+      }
+      const preWin = win('pre');
+      const regWin = win('regular');
+      const postWin = win('post');
+      let marketState = 'closed';
+      if (regWin && now >= regWin.start && now < regWin.end) marketState = 'regular';
+      else if (preWin && now >= preWin.start && now < preWin.end) marketState = 'pre';
+      else if (postWin && now >= postWin.start && now <= postWin.end) marketState = 'post';
+
+      const prevClose = toFloat(meta.chartPreviousClose) != null
+        ? toFloat(meta.chartPreviousClose)
+        : toFloat(meta.previousClose);
+      const preEnd = regWin ? regWin.start : (preWin ? preWin.end : null);
+      const prePrices = [];
+      const postPrices = [];
+      const tsArr = Array.isArray(timestamps) ? timestamps : [];
+      const clArr = Array.isArray(closes) ? closes : [];
+      const n = Math.min(tsArr.length, clArr.length);
+      for (let i = 0; i < n; i++) {
+        const t = Number(tsArr[i]);
+        const c = toFloat(clArr[i]);
+        if (!isNum(t) || c == null) continue;
+        if (preWin && preEnd != null && t >= preWin.start && t < preEnd) prePrices.push({ t: t, c: c });
+        if (postWin) {
+          if (t >= postWin.start && t <= postWin.end) postPrices.push({ t: t, c: c });
+        } else if (regWin && t > regWin.end) {
+          postPrices.push({ t: t, c: c });
+        }
+      }
+      function lastPrice(list) {
+        if (!list.length) return null;
+        let best = list[0];
+        for (let i = 1; i < list.length; i++) if (list[i].t >= best.t) best = list[i];
+        const changePct = (prevClose != null && prevClose !== 0)
+          ? ((best.c - prevClose) / prevClose) * 100
+          : null;
+        return { price: best.c, changePct: changePct };
+      }
+      const pre = lastPrice(prePrices);
+      const post = lastPrice(postPrices);
+      const hasPrePost = !!meta.hasPrePostMarketData || !!(pre || post);
+      return {
+        ok: true,
+        marketState: marketState,
+        hasPrePost: hasPrePost,
+        pre: pre,
+        post: post,
+        prevClose: prevClose,
+        ts: now * 1000,
+        error: null
+      };
+    } catch (e) {
+      return failure('closed', 'No se pudo parsear la cotización extendida: ' + ((e && e.message) || e));
+    }
+  }
+  /** Alias documentado del parser puro (SPEC §34). */
+  const parseYahooExtendedQuote = parseExtendedQuote;
 
   function aggregateCandles(candles, bucketSec, limit) {
     const map = new Map();
@@ -2503,6 +2607,90 @@
   }
 
   /* ============================================================
+   * extendedQuote(): pre-mercado / post-mercado (Yahoo, SPEC §34)
+   * ============================================================ */
+  function extendedError(error) {
+    return {
+      ok: false,
+      source: 'yahoo',
+      marketState: 'closed',
+      hasPrePost: false,
+      pre: null,
+      post: null,
+      ts: Date.now(),
+      error: error || null
+    };
+  }
+
+  function fetchExtendedQuote(spec) {
+    const symbol = (spec.sources && spec.sources.yahoo) || spec.id;
+    const target = 'https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(symbol) +
+      '?interval=1m&range=1d&includePrePost=true';
+    const urls = proxyUrls(target);
+    // Timeout corto (SPEC §34): no bloquea la UI por un proveedor lento.
+    const deadline = Date.now() + 8000;
+    let lastError = 'sin respuesta';
+    function attempt(i) {
+      if (i >= urls.length || Date.now() > deadline) {
+        return Promise.resolve(extendedError('Yahoo: ' + lastError));
+      }
+      return httpJson(urls[i]).then(function (res) {
+        if (!res.ok) { lastError = res.error || 'sin respuesta'; return attempt(i + 1); }
+        const data = res.data;
+        const chart = data && data.chart;
+        if (!chart || chart.error || !chart.result || !chart.result[0]) {
+          lastError = (chart && chart.error && chart.error.description) || 'respuesta inválida';
+          return attempt(i + 1);
+        }
+        const result = chart.result[0];
+        const quoteObj = result.indicators && result.indicators.quote && result.indicators.quote[0];
+        const parsed = parseExtendedQuote(
+          result.meta || null,
+          result.timestamp || [],
+          (quoteObj && quoteObj.close) || [],
+          Math.floor(Date.now() / 1000)
+        );
+        return Object.assign({}, parsed, { source: 'yahoo' });
+      }, function (err) {
+        lastError = (err && err.message) || String(err);
+        return attempt(i + 1);
+      });
+    }
+    return attempt(0);
+  }
+
+  /**
+   * Cotización extendida para acciones/ETF/índices vía Yahoo (includePrePost).
+   * Cache 60 s por símbolo y dedupe de peticiones en vuelo; nunca lanza.
+   * `opts.force === true` ignora la caché.
+   */
+  function extendedQuote(specOrId, opts) {
+    opts = opts || {};
+    let spec;
+    try { spec = byId(specOrId); } catch (_) { spec = syntheticSpec('CUSTOM'); }
+    const id = spec.id;
+    if (['stock', 'etf', 'index'].indexOf(spec.type) < 0) {
+      return Promise.resolve(extendedError('La cotización extendida solo está disponible para acciones, ETF e índices.'));
+    }
+    const hit = state.extended.get(id);
+    if (!opts.force && hit && (Date.now() - hit.at) < EXTENDED_TTL) {
+      return Promise.resolve(Object.assign({}, hit.payload, { cached: true }));
+    }
+    if (!hasProxies()) {
+      return Promise.resolve(extendedError('Yahoo requiere un proxy CORS configurado (Ajustes → Mercado).'));
+    }
+    return withDedupe('extended:' + id, function () { return fetchExtendedQuote(spec); })
+      .then(function (payload) {
+        // Se cachea también el "sin datos" para no martillear al proveedor 60 s.
+        state.extended.set(id, { at: Date.now(), payload: payload });
+        return payload;
+      })
+      .catch(function (err) {
+        return extendedError('No se pudo obtener la cotización extendida: ' + ((err && err.message) || err));
+      });
+  }
+
+  /* ============================================================
    * Modo de alimentación por símbolo (ws / rest / demo)
    * ============================================================ */
   function failureActive(spec) {
@@ -3478,6 +3666,7 @@
     state.cache.clear();
     state.inflight.clear();
     state.quotes.clear();
+    state.extended.clear();
     state.failures.clear();
     state.fundamentals.clear();
     state.coinbaseProducts = null;
@@ -3520,6 +3709,7 @@
     state.cache.clear();
     state.inflight.clear();
     state.quotes.clear();
+    state.extended.clear();
     state.failures.clear();
     state.fundamentals.clear();
     state.coinbaseProducts = null;
@@ -3542,7 +3732,7 @@
 
   /**
    * Funciones puras expuestas para tests/arnés (no forman parte del contrato
-   * de UI; SPEC §30). No cambian la API pública.
+   * de UI; SPEC §30 y §34). No cambian la API pública.
    */
   const _internal = {
     coinbaseProductId: coinbaseProductId,
@@ -3551,7 +3741,9 @@
     parseCoinbaseProduct: parseCoinbaseProduct,
     aggregateCandles: aggregateCandlesByFactor,       // (candles, factor)
     aggregateCandlesByBucket: aggregateCandles,       // (candles, bucketSec, limit)
-    medianStepSec: medianStepSec
+    medianStepSec: medianStepSec,
+    parseExtendedQuote: parseExtendedQuote,           // (meta, timestamps, closes, nowSec)
+    parseYahooExtendedQuote: parseYahooExtendedQuote  // alias
   };
 
   IV.Market = {
@@ -3562,6 +3754,7 @@
     search: search,
     candles: candles,
     quote: quote,
+    extendedQuote: extendedQuote,
     subscribeQuotes: subscribeQuotes,
     watchCandles: watchCandles,
     fundamentals: fundamentals,
