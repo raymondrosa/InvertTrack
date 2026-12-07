@@ -108,6 +108,7 @@
       indicators: ['ema20', 'ema50'],
       pane: 'rsi',
       tab: 'ai',
+      leftTab: 'watch',
       collapsed: { left: false, right: false },
       collapsedTouched: false,
       layout: { left: null, right: null, paneRatio: null },
@@ -163,6 +164,7 @@
     if (state.watchlist.indexOf(state.symbolId) < 0) state.watchlist.unshift(state.symbolId);
     if (!U.TF[state.interval]) state.interval = '1h';
     if (!Array.isArray(state.indicators)) state.indicators = ['ema20', 'ema50'];
+    if (state.leftTab !== 'draw' && state.leftTab !== 'watch') state.leftTab = 'watch';
     if (!state.settings || typeof state.settings !== 'object') state.settings = defaults().settings;
     state.settings = deepMerge(defaults().settings, state.settings);
     if (!state.layout || typeof state.layout !== 'object') state.layout = { left: null, right: null, paneRatio: null };
@@ -317,6 +319,7 @@
       bindChartEvents();
       applyViewMode();
       reapplyLayout();
+      openLeftTab(state.leftTab);
 
       U.bus.on('chart:paneRatio', function (p) {
         if (!p || !isFinite(p.ratio)) return;
@@ -1197,6 +1200,8 @@
         onclick: function () { selectTool(t.id); }
       });
       btn.innerHTML = t.icon || U.esc(t.name.slice(0, 2));
+      btn.appendChild(el('span', { class: 'draw-btn-label', text: t.name }));
+      if (t.key) btn.appendChild(el('span', { class: 'draw-key', text: t.key }));
       bar.appendChild(btn);
       if (t.id === 'cursor') bar.appendChild(el('div', { class: 'draw-sep' }));
     });
@@ -1228,6 +1233,22 @@
       const t = tools.filter(function (x) { return x.id === id; })[0];
       hint.textContent = t && t.hint ? t.hint : 'Rueda: zoom · Arrastrar: desplazar · Doble clic: reiniciar';
     }
+  }
+
+  function openLeftTab(tab) {
+    const id = tab === 'draw' ? 'draw' : 'watch';
+    state.leftTab = id;
+    saveState();
+    U.$$('#leftTabs .tab').forEach(function (b) {
+      const on = b.dataset.leftTab === id;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    U.$$('.left-pane').forEach(function (p) {
+      p.classList.toggle('active', p.dataset.pane === id);
+    });
+    const addBtn = U.$('#btnAddSymbol');
+    if (addBtn) addBtn.classList.remove('hidden');
   }
 
   function renderStylebar(sel) {
@@ -2693,7 +2714,10 @@
     };
 
     on('#btnSymbolPicker', 'click', function (e) { e.stopPropagation(); openSymbolPicker(); });
-    on('#btnAddSymbol', 'click', function (e) { e.stopPropagation(); openSymbolPicker(); });
+    on('#btnAddSymbol', 'click', function (e) { e.stopPropagation(); openLeftTab('watch'); openSymbolPicker(); });
+    U.$$('#leftTabs .tab').forEach(function (t) {
+      t.addEventListener('click', function () { openLeftTab(t.dataset.leftTab); });
+    });
     on('#btnProfile', 'click', function (e) { e.stopPropagation(); openProfiles(); });
     on('#btnNewAlert', 'click', function () {
       openTab('alerts');
