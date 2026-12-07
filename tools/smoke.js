@@ -2762,6 +2762,324 @@ async function runTests() {
     return 'technical/fundamental/full separados · placeholder propio por pestaña';
   });
 
+  /* ============================================================
+   * 5.22 Pre/post mercado y ampliar informes IA (SPEC §34–§35)
+   * ============================================================ */
+  await test('market: parseExtendedQuote detecta pre/regular/post/closed y precios', function () {
+    const Market = IV('Market');
+    const internal = Market._internal;
+    assert(internal && typeof internal.parseExtendedQuote === 'function',
+      'Market._internal.parseExtendedQuote no existe (SPEC §34)');
+    const preStart = 1796000000;
+    const preEnd = preStart + 4 * 3600;
+    const regStart = preEnd;
+    const regEnd = regStart + 6 * 3600;
+    const postStart = regEnd;
+    const postEnd = postStart + 4 * 3600;
+    const meta = {
+      chartPreviousClose: 100,
+      currentTradingPeriod: {
+        pre: { start: preStart, end: preEnd },
+        regular: { start: regStart, end: regEnd },
+        post: { start: postStart, end: postEnd }
+      },
+      hasPrePostMarketData: true
+    };
+    const ts = [preStart + 60, preStart + 120, regStart + 60, regStart + 120, postStart + 60, postStart + 120];
+    const closes = [101, 102, 105, 106, 107, 108];
+    const pre = internal.parseExtendedQuote(meta, ts, closes, preStart + 180);
+    assert(pre && pre.ok === true, 'parseExtendedQuote(pre) no devuelve ok:true: ' + describe(pre && pre.error));
+    assert(pre.marketState === 'pre', 'marketState en ventana pre = ' + describe(pre.marketState));
+    assert(pre.pre && pre.pre.price === 102, 'pre.price != 102 (' + describe(pre.pre && pre.pre.price) + ')');
+    assert(Math.abs(pre.pre.changePct - 2) < 1e-9, 'pre.changePct != 2 (' + describe(pre.pre.changePct) + ')');
+    const reg = internal.parseExtendedQuote(meta, ts, closes, regStart + 180);
+    assert(reg.marketState === 'regular', 'marketState en ventana regular = ' + describe(reg.marketState));
+    assert(reg.pre && reg.pre.price === 102, 'regular: pre.price != 102');
+    const post = internal.parseExtendedQuote(meta, ts, closes, postStart + 180);
+    assert(post.marketState === 'post', 'marketState en ventana post = ' + describe(post.marketState));
+    assert(post.post && post.post.price === 108, 'post.price != 108 (' + describe(post.post && post.post.price) + ')');
+    assert(Math.abs(post.post.changePct - 8) < 1e-9, 'post.changePct != 8 (' + describe(post.post.changePct) + ')');
+    const closed = internal.parseExtendedQuote(meta, ts, closes, postEnd + 3600);
+    assert(closed.marketState === 'closed', 'marketState fuera de ventanas = ' + describe(closed.marketState));
+    const edge = internal.parseExtendedQuote(meta, ts, closes, regEnd);
+    assert(edge.marketState === 'post', 'marketState en el borde regEnd/postStart = ' + describe(edge.marketState));
+    return 'pre(102,+2%) · regular · post(108,+8%) · closed · borde→post';
+  });
+
+  await test('market: parseExtendedQuote tolera entradas raras y extendedQuote (cripto/caché)', async function () {
+    const Market = IV('Market');
+    const internal = Market._internal;
+    assert(typeof internal.parseExtendedQuote === 'function', 'parseExtendedQuote no existe');
+    const failures = [
+      function () { return internal.parseExtendedQuote(null, null, null, 1796000000); },
+      function () { return internal.parseExtendedQuote({}, [], [], 1796000000); },
+      function () { return internal.parseExtendedQuote({ currentTradingPeriod: null }, [], [], 1796000000); },
+      function () { return internal.parseExtendedQuote({ currentTradingPeriod: {} }, [], [], NaN); }
+    ];
+    failures.forEach(function (fn, i) {
+      let res = null; let threw = null;
+      try { res = fn(); } catch (e) { threw = e; }
+      assert(!threw, 'parseExtendedQuote lanzó con entrada inválida #' + i + ': ' + (threw && threw.message));
+      assert(res && typeof res === 'object', 'parseExtendedQuote inválida #' + i + ' no devuelve objeto');
+      assert(res.ok === false, 'entrada inválida #' + i + ' debería ok:false');
+      assert(res.marketState === 'closed', 'entrada inválida #' + i + ' marketState debería closed (' + describe(res.marketState) + ')');
+    });
+    // Arrays malformados con meta válida: no lanza y devuelve datos vacíos.
+    const partial = internal.parseExtendedQuote(
+      { currentTradingPeriod: { pre: { start: 10, end: 20 } } }, ['x', null], [null, 'y'], 15
+    );
+    assert(partial && typeof partial === 'object', 'parseExtendedQuote con arrays malformados no devuelve objeto');
+    assert(partial.pre === null || partial.pre === undefined, 'arrays malformados no deben inventar precios');
+    // Cripto: no aplica y no toca red.
+    assert(typeof Market.extendedQuote === 'function', 'IV.Market.extendedQuote no existe (SPEC §34)');
+    const crypto = await withTimeout(Market.extendedQuote('BTCUSDT'), 5000, 'extendedQuote cripto timeout');
+    assert(crypto && crypto.ok === false, 'extendedQuote(cripto) debería ok:false');
+    assert(typeof crypto.error === 'string' && crypto.error.length > 0, 'extendedQuote(cripto) sin error claro');
+    // Equity con proxy: fetch offline falla, se cachea el error y force ignora la caché.
+    const prev = Market.getConfig();
+    try {
+      Market.init({ corsProxies: ['https://proxy.example/raw?url={url}'] });
+      const first = await withTimeout(Market.extendedQuote('AAPL', { force: true }), 8000, 'extendedQuote AAPL timeout');
+      assert(first && typeof first === 'object', 'extendedQuote(AAPL) no devuelve objeto');
+      assert(first.ok === false, 'offline extendedQuote(AAPL) debería ok:false');
+      const cached = await withTimeout(Market.extendedQuote('AAPL'), 8000, 'extendedQuote AAPL cached timeout');
+      assert(cached && cached.cached === true, 'la segunda extendedQuote no marcó cached:true');
+      const forced = await withTimeout(Market.extendedQuote('AAPL', { force: true }), 8000, 'extendedQuote AAPL force timeout');
+      assert(forced && forced.cached !== true, 'force debería ignorar la caché');
+    } finally {
+      try { Market.init(prev); } catch (_) { /* restauración best-effort */ }
+    }
+    return 'entradas inválidas seguras · cripto ok:false · caché/force de equity';
+  });
+
+  await test('ui: #topExtended y .watch-ext muestran Pre/Post y no rompen cripto', async function () {
+    const App = win.IV.App;
+    assert(typeof App.applyExtendedQuote === 'function', 'IV.App.applyExtendedQuote no expuesto (simulación)');
+    const top = doc.getElementById('topExtended');
+    assert(top, '#topExtended no existe en el topbar (SPEC §34)');
+    await withTimeout(Promise.resolve(App.setSymbol('AAPL')), 8000, 'App.setSymbol(AAPL) timeout');
+    await delay(120);
+    const row = doc.getElementById('wrow-AAPL');
+    assert(row, 'no se creó la fila de AAPL en la watchlist');
+    const line = row.querySelector('.watch-ext');
+    assert(line, '.watch-ext no existe en la fila de acciones (SPEC §34)');
+    // Datos pre simulados.
+    App.applyExtendedQuote('AAPL', {
+      ok: true, source: 'yahoo', marketState: 'pre', hasPrePost: true,
+      pre: { price: 350.12, changePct: 0.62 }, post: null
+    });
+    await delay(20);
+    assert(!top.classList.contains('hidden'), '#topExtended no se mostró con datos pre');
+    assert(/pre/i.test(top.textContent || ''), '#topExtended no muestra «Pre»: ' + top.textContent);
+    assert(top.classList.contains('pre'), '#topExtended no tiene la clase pre');
+    assert(!line.classList.contains('hidden'), '.watch-ext no se mostró con datos pre');
+    assert(/pre/i.test(line.textContent || ''), '.watch-ext no muestra «Pre»: ' + line.textContent);
+    // Datos post simulados.
+    App.applyExtendedQuote('AAPL', {
+      ok: true, source: 'yahoo', marketState: 'post', hasPrePost: true,
+      pre: null, post: { price: 348.9, changePct: -0.12 }
+    });
+    await delay(20);
+    assert(/post/i.test(top.textContent || ''), '#topExtended no muestra «Post»: ' + top.textContent);
+    assert(top.classList.contains('post'), '#topExtended no tiene la clase post');
+    assert(/post/i.test(line.textContent || ''), '.watch-ext no muestra «Post»: ' + line.textContent);
+    // Cripto: sin extendido, oculto y sin errores.
+    await withTimeout(Promise.resolve(App.setSymbol('BTCUSDT')), 8000, 'App.setSymbol(BTCUSDT) timeout');
+    await delay(120);
+    App.applyExtendedQuote('BTCUSDT', { ok: false, error: 'no aplica' });
+    await delay(20);
+    assert(top.classList.contains('hidden'), '#topExtended debería estar oculto en cripto');
+    assert((top.textContent || '').trim() === '', '#topExtended no debería tener texto en cripto');
+    return 'Pre/Post pintados en topbar y watchlist · cripto oculto sin romper';
+  });
+
+  await test('ui IA: #aiOutputExpand alterna ai-output-focus y Esc restaura', function () {
+    const AI = IV('AI');
+    const internal = AI._internal;
+    assert(typeof internal.setOutputFocus === 'function', '_internal.setOutputFocus no existe (SPEC §35)');
+    const btn = doc.getElementById('aiOutputExpand');
+    assert(btn, '#aiOutputExpand no existe');
+    const root = btn.closest('.ai-root');
+    assert(root, '.ai-root no encontrado');
+    internal.setAiTab('chat');
+    internal.setOutputFocus(false);
+    assert(!aiPanelActive(btn), '#aiOutputExpand debería estar fuera de la pestaña activa en Chat');
+    internal.setAiTab('resumen');
+    assert(aiPanelActive(btn), '#aiOutputExpand no está en la pestaña activa en Resumen');
+    btn.click();
+    assert(root.classList.contains('ai-output-focus'), 'el clic no activó ai-output-focus');
+    assert(btn.getAttribute('aria-pressed') === 'true', 'aria-pressed != "true" tras ampliar informe');
+    doc.dispatchEvent(new globalThis.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert(!root.classList.contains('ai-output-focus'), 'Esc no restauró el informe');
+    assert(btn.getAttribute('aria-pressed') !== 'true', 'aria-pressed no se restauró con Esc');
+    // Desde Chat, ampliar informe debe cambiar a Resumen.
+    internal.setAiTab('chat');
+    btn.click();
+    assert(root.classList.contains('ai-output-focus'), 'no activó output-focus desde Chat');
+    assert(internal.state.aiTab === 'resumen',
+      'ampliar informe desde Chat no cambió a Resumen (' + describe(internal.state.aiTab) + ')');
+    internal.setOutputFocus(false);
+    internal.setAiTab('chat');
+    return 'botón en pestañas de informe (no en Chat) · alterna clase/aria · Esc restaura';
+  });
+
+  await test('ui IA: foco exclusivo chat/informe y auto-foco al generar el completo', async function () {
+    const AI = IV('AI');
+    const internal = AI._internal;
+    const btn = doc.getElementById('aiOutputExpand');
+    const root = btn.closest('.ai-root');
+    internal.setAiTab('resumen');
+    internal.setOutputFocus(true);
+    assert(root.classList.contains('ai-output-focus'), 'no se activó output-focus');
+    internal.setChatFocus(true);
+    assert(!root.classList.contains('ai-output-focus'), 'chat-focus no desactivó output-focus');
+    assert(root.classList.contains('ai-chat-focus'), 'no se activó chat-focus');
+    internal.setOutputFocus(true);
+    assert(!root.classList.contains('ai-chat-focus'), 'output-focus no desactivó chat-focus');
+    assert(root.classList.contains('ai-output-focus'), 'no se activó output-focus (2)');
+    internal.setOutputFocus(false);
+    internal.setChatFocus(false);
+    internal.setAiTab('resumen');
+    const api = internal.state && internal.state.api;
+    assert(api && typeof api.run === 'function', 'api.run no disponible para simular la generación');
+    const pending = api.run('full');
+    assert(root.classList.contains('ai-output-focus'), 'generar "full" no activó el auto-foco');
+    assert(btn.getAttribute('aria-pressed') === 'true', 'aria-pressed del informe no es "true" tras generar full');
+    await withTimeout(Promise.resolve(pending), 15000, 'runReport(full) timeout');
+    assert(root.classList.contains('ai-output-focus'), 'el auto-foco se perdió al terminar la generación');
+    const out = doc.querySelector('#tab-ai .ai-md');
+    assert(out && (out.textContent || '').trim().length > 0, 'la salida del informe completo quedó vacía');
+    const outLen = (out.textContent || '').trim().length;
+    doc.dispatchEvent(new globalThis.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert(!root.classList.contains('ai-output-focus'), 'Esc no restauró tras generar el informe');
+    internal.setOutputFocus(false);
+    internal.setAiTab('chat');
+    if (typeof internal.clearAllOutputs === 'function') internal.clearAllOutputs();
+    return 'exclusivo con chat-focus · auto-foco en full · salida ' + outLen + ' chars';
+  });
+
+  /* ============================================================
+   * 5.23 Pestañas Símbolos/Dibujos del panel izquierdo (SPEC §36)
+   * ============================================================ */
+  await test('ui: #leftTabs con Símbolos/Dibujos, roles y pane por defecto', function () {
+    const App = win.IV.App;
+    const tabs = doc.querySelectorAll('#leftTabs [data-left-tab]');
+    assert(tabs.length === 2, 'se esperaban 2 botones [data-left-tab], hay ' + tabs.length);
+    const ids = [];
+    tabs.forEach(function (b) { ids.push(b.getAttribute('data-left-tab')); });
+    assert(ids.indexOf('watch') >= 0 && ids.indexOf('draw') >= 0,
+      'ids de pestañas izquierdas inesperados: ' + ids.join(','));
+    tabs.forEach(function (b) {
+      assert(b.getAttribute('role') === 'tab', 'pestaña ' + b.getAttribute('data-left-tab') + ' sin role=tab');
+      assert(b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-selected') === 'false',
+        'pestaña ' + b.getAttribute('data-left-tab') + ' sin aria-selected válido');
+    });
+    const watch = doc.getElementById('leftPaneWatch');
+    const draw = doc.getElementById('leftPaneDraw');
+    assert(watch && draw, 'faltan #leftPaneWatch/#leftPaneDraw');
+    assert(watch.classList.contains('active'), '#leftPaneWatch no está activo por defecto');
+    assert(!draw.classList.contains('active'), '#leftPaneDraw no debería estar activo por defecto');
+    assert(doc.querySelector('#leftTabs [data-left-tab="watch"]').getAttribute('aria-selected') === 'true',
+      'Símbolos no está marcado como activo por defecto');
+    assert(App.state() && App.state().leftTab === 'watch',
+      'state.leftTab por defecto != "watch" (' + describe(App.state() && App.state().leftTab) + ')');
+    const bar = doc.getElementById('drawToolbar');
+    assert(bar, '#drawToolbar no existe');
+    assert(draw.contains(bar), '#drawToolbar no está dentro de #leftPaneDraw');
+    assert(!bar.closest('#chartWrap'), '#drawToolbar sigue dentro de #chartWrap');
+    assert(!doc.querySelector('#chartWrap #drawToolbar, #chartWrap .draw-toolbar'),
+      'todavía hay un toolbar de dibujo dentro de #chartWrap');
+    return '2 pestañas · Símbolos activo · drawToolbar dentro de leftPaneDraw';
+  });
+
+  await test('ui: #drawToolbar con etiquetas, teclas y separadores', function () {
+    const bar = doc.getElementById('drawToolbar');
+    assert(bar, '#drawToolbar no existe');
+    const btns = bar.querySelectorAll('.draw-btn');
+    assert(btns.length >= 12, '.draw-btn = ' + btns.length + ' (se esperaban ≥12)');
+    let withLabel = 0;
+    let withKey = 0;
+    btns.forEach(function (b) {
+      assert(b.dataset.tool, 'botón sin data-tool');
+      const label = b.querySelector('.draw-btn-label');
+      assert(label, 'botón ' + b.dataset.tool + ' sin .draw-btn-label');
+      assert((label.textContent || '').trim().length > 0, 'etiqueta vacía en ' + b.dataset.tool);
+      withLabel++;
+      const key = b.querySelector('.draw-key');
+      if (key) {
+        withKey++;
+        assert((key.textContent || '').trim().length > 0, 'tecla vacía en ' + b.dataset.tool);
+      }
+    });
+    assert(withLabel >= 12, 'solo ' + withLabel + ' botones con etiqueta');
+    assert(withKey >= 12, 'solo ' + withKey + ' botones con tecla (se esperaban ≥12)');
+    const seps = bar.querySelectorAll('.draw-sep');
+    assert(seps.length >= 1, 'no hay separadores (.draw-sep) en la toolbar de dibujos');
+    return btns.length + ' botones · ' + withLabel + ' etiquetas · ' + withKey + ' teclas · ' +
+      seps.length + ' separadores';
+  });
+
+  await test('ui: clic Dibujos/Símbolos alterna paneles y persiste leftTab', async function () {
+    const App = win.IV.App;
+    const U = win.IV.util;
+    const drawTab = doc.querySelector('#leftTabs [data-left-tab="draw"]');
+    const watchTab = doc.querySelector('#leftTabs [data-left-tab="watch"]');
+    assert(drawTab && watchTab, 'faltan las pestañas Dibujos/Símbolos');
+    drawTab.click();
+    assert(App.state().leftTab === 'draw', 'state.leftTab != "draw" tras clic en Dibujos (' + describe(App.state().leftTab) + ')');
+    assert(doc.getElementById('leftPaneDraw').classList.contains('active'), '#leftPaneDraw no se activó');
+    assert(!doc.getElementById('leftPaneWatch').classList.contains('active'), '#leftPaneWatch sigue activo');
+    assert(drawTab.getAttribute('aria-selected') === 'true', 'aria-selected de Dibujos no es true');
+    assert(watchTab.getAttribute('aria-selected') === 'false', 'aria-selected de Símbolos no pasó a false');
+    await delay(350); // saveState (debounce 250 ms)
+    const storedDraw = U.storage.get('state.v1', null);
+    assert(storedDraw && storedDraw.leftTab === 'draw',
+      'leftTab "draw" no persistido en state.v1 (' + describe(storedDraw && storedDraw.leftTab) + ')');
+    watchTab.click();
+    assert(App.state().leftTab === 'watch', 'state.leftTab no volvió a "watch"');
+    assert(doc.getElementById('leftPaneWatch').classList.contains('active'), '#leftPaneWatch no se reactivó');
+    assert(!doc.getElementById('leftPaneDraw').classList.contains('active'), '#leftPaneDraw sigue activo');
+    await delay(350);
+    const storedWatch = U.storage.get('state.v1', null);
+    assert(storedWatch && storedWatch.leftTab === 'watch',
+      'leftTab "watch" no persistido en state.v1 (' + describe(storedWatch && storedWatch.leftTab) + ')');
+    return 'alternancia de paneles y persistencia de leftTab en state.v1';
+  });
+
+  await test('ui: ＋ vuelve a Símbolos, abre el buscador y el chart sigue cargando', async function () {
+    const App = win.IV.App;
+    doc.querySelector('#leftTabs [data-left-tab="draw"]').click();
+    assert(App.state().leftTab === 'draw', 'no se pudo activar Dibujos antes de probar ＋');
+    const add = doc.getElementById('btnAddSymbol');
+    assert(add, '#btnAddSymbol no existe');
+    assert(!add.classList.contains('hidden'), '＋ oculto en la pestaña Dibujos');
+    add.click();
+    assert(App.state().leftTab === 'watch', '＋ no volvió a Símbolos (leftTab=' + describe(App.state().leftTab) + ')');
+    assert(doc.getElementById('leftPaneWatch').classList.contains('active'), '＋ no activó #leftPaneWatch');
+    await delay(60);
+    const modal = doc.querySelector('#modalRoot .modal');
+    assert(modal, 'el buscador de símbolos no se abrió tras pulsar ＋');
+    const modalText = modal.textContent || '';
+    assert(/buscar s[ií]mbolo|busca por s[ií]mbolo/i.test(modalText),
+      'el modal abierto no parece el buscador: ' + modalText.slice(0, 160));
+    const closeX = modal.querySelector('.modal-x');
+    if (closeX) closeX.click();
+    await delay(250);
+    const chart = App.getChart();
+    assert(chart, 'el chart es null tras la fase');
+    const g = chart.geometry();
+    assertFinite(g.candles, 'geometry().candles');
+    assert(g.candles > 0, 'el chart no tiene velas cargadas (' + g.candles + ')');
+    const host = doc.getElementById('chartHost');
+    assert(host, '#chartHost no existe');
+    assert(!host.classList.contains('hidden'), '#chartHost está oculto');
+    assert(host.parentNode && host.parentNode.id === 'chartWrap', '#chartHost no está dentro de #chartWrap');
+    assert(doc.querySelectorAll('#chartHost canvas').length >= 1, '#chartHost no tiene canvas del chart');
+    assert(!doc.querySelector('#chartWrap .draw-toolbar, #chartWrap #drawToolbar'),
+      'sigue habiendo toolbar de dibujos dentro de #chartWrap');
+    return '＋ → Símbolos + buscador · chart ' + g.candles + ' velas · chartHost OK';
+  });
+
   /* ---------- 5.14 Estado final ---------- */
   await delay(100);
   await test('final: sin excepciones/rechazos no capturados durante el smoke', function () {

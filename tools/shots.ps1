@@ -166,6 +166,21 @@ $seed = @'
       st.settings.ai = st.settings.ai || {};
       st.settings.ai.provider = 'none';
       U.storage.set(KEY, st);
+    } else if (sc === 'stock-premarket') {
+      st.settings.viewMode = 'desktop';
+      st.symbolId = 'AAPL';
+      st.watchlist = ['AAPL', 'MSFT', 'NVDA', 'BTCUSDT'];
+      U.storage.set(KEY, st);
+    } else if (sc === 'ai-output-expand') {
+      st.settings.viewMode = 'desktop';
+      st.tab = 'ai';
+      st.settings.ai = st.settings.ai || {};
+      st.settings.ai.provider = 'none';
+      U.storage.set(KEY, st);
+    } else if (sc === 'draw-tab') {
+      st.settings.viewMode = 'desktop';
+      st.leftTab = 'draw';
+      U.storage.set(KEY, st);
     } else if (sc === 'notes') {
       st.tab = 'notes';
       U.storage.set(KEY, st);
@@ -493,6 +508,37 @@ $scenario = @'
           return md && (md.textContent || '').trim().length > 40;
         }, 20000);
         await sleep(900);
+      } else if (sc === 'stock-premarket') {
+        await waitFor(function () { return chart && chart.geometry && chart.geometry().candles > 50; }, 24000);
+        await sleep(1000);
+        try {
+          IV.App.applyExtendedQuote('AAPL', { ok: true, source: 'yahoo', marketState: 'pre', pre: { price: 352.4, changePct: 1.24 }, post: null });
+          IV.App.applyExtendedQuote('MSFT', { ok: true, source: 'yahoo', marketState: 'pre', pre: { price: 488.15, changePct: 0.62 }, post: null });
+        } catch (e) { /* ignore */ }
+        await sleep(600);
+        forcePaint();
+      } else if (sc === 'ai-output-expand') {
+        IV.App.openTab('ai');
+        await waitFor(function () { return document.querySelector('#tab-ai [data-ai-tab="resumen"]'); }, 8000);
+        var rtab = document.querySelector('#tab-ai [data-ai-tab="resumen"]');
+        if (rtab) rtab.click();
+        await sleep(500);
+        var fullBtn = document.querySelector('#tab-ai [data-mode="full"]');
+        if (fullBtn) fullBtn.click();
+        await waitFor(function () {
+          var md = document.querySelector('#tab-ai .ai-md');
+          return md && (md.textContent || '').trim().length > 80;
+        }, 20000);
+        await sleep(700);
+        var expOut = document.querySelector('#aiOutputExpand');
+        if (expOut && expOut.getAttribute('aria-pressed') !== 'true') { try { expOut.click(); } catch (e) { /* ignore */ } }
+        await sleep(700);
+      } else if (sc === 'draw-tab') {
+        await waitFor(function () { return chart && chart.geometry && chart.geometry().candles > 100; }, 20000);
+        await sleep(1200);
+        forcePaint();
+        await sleep(400);
+        forcePaint();
       } else if (sc === 'profiles') {
         IV.App.openProfiles();
         await sleep(700);
@@ -601,7 +647,10 @@ $all = @(
   @{ name = 'fractional'; hash = 'fractional'; w = 1600; h = 900; budget = 26000 },
   @{ name = 'ai-chat'; hash = 'ai-chat'; w = 1600; h = 900; budget = 18000 },
   @{ name = 'ai-tabs'; hash = 'ai-tabs'; w = 1600; h = 900; budget = 18000 },
-  @{ name = 'ai-tabs-technical'; hash = 'ai-tabs-technical'; w = 1600; h = 900; budget = 28000 }
+  @{ name = 'ai-tabs-technical'; hash = 'ai-tabs-technical'; w = 1600; h = 900; budget = 28000 },
+  @{ name = 'stock-premarket'; hash = 'stock-premarket'; w = 1600; h = 900; budget = 18000 },
+  @{ name = 'ai-output-expand'; hash = 'ai-output-expand'; w = 1600; h = 900; budget = 24000 },
+  @{ name = 'draw-tab'; hash = 'draw-tab'; w = 1600; h = 900; budget = 20000 }
 )
 
 if ($Only) {
