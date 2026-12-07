@@ -55,22 +55,39 @@
   <!-- ===================== ÁREA DE TRABAJO ===================== -->
   <main class="workspace">
 
-    <!-- ---------- Panel izquierdo: watchlist ---------- -->
+    <!-- ---------- Panel izquierdo: símbolos / dibujos ---------- -->
     <aside class="left-panel" id="leftPanel">
-      <div class="panel-head">
-        <div class="panel-title">Lista de seguimiento</div>
+      <div class="panel-head left-head">
+        <div class="tabs left-tabs" id="leftTabs" role="tablist" aria-label="Panel izquierdo">
+          <button class="tab active" data-left-tab="watch" role="tab" aria-selected="true">Símbolos</button>
+          <button class="tab" data-left-tab="draw" role="tab" aria-selected="false">Dibujos</button>
+        </div>
         <div class="head-actions">
           <button class="btn icon" id="btnAddSymbol" title="Añadir símbolo">＋</button>
           <button class="btn icon" id="btnCollapseLeft" title="Ocultar panel">‹</button>
         </div>
       </div>
-      <div class="watch-head">
-        <span>Símbolo</span><span class="ta-r">Último</span><span class="ta-r">24 h</span>
-      </div>
-      <div class="watchlist" id="watchlist" role="list" aria-label="Lista de seguimiento"></div>
-      <div class="panel-foot">
-        <div class="foot-row"><span>Cotizaciones</span><b id="leftSource">—</b></div>
-        <div class="foot-row"><span>Actualizado</span><b id="leftUpdated">—</b></div>
+
+      <div class="left-panes">
+        <div class="left-pane active" id="leftPaneWatch" data-pane="watch" role="tabpanel" aria-label="Símbolos">
+          <div class="watch-head">
+            <span>Símbolo</span><span class="ta-r">Último</span><span class="ta-r">24 h</span>
+          </div>
+          <div class="watchlist" id="watchlist" role="list" aria-label="Lista de seguimiento"></div>
+          <div class="panel-foot">
+            <div class="foot-row"><span>Cotizaciones</span><b id="leftSource">—</b></div>
+            <div class="foot-row"><span>Actualizado</span><b id="leftUpdated">—</b></div>
+          </div>
+        </div>
+
+        <div class="left-pane" id="leftPaneDraw" data-pane="draw" role="tabpanel" aria-label="Herramientas de dibujo">
+          <div class="draw-tools-head">
+            <div class="draw-tools-title">Herramientas</div>
+            <div class="draw-tools-sub">Elige una y dibuja sobre el gráfico</div>
+          </div>
+          <div class="draw-tools" id="drawToolbar" role="toolbar" aria-label="Herramientas de dibujo"></div>
+          <div class="draw-help" id="drawLeftHint">Selecciona una herramienta y haz clic en el gráfico. Supr borra · Esc cancela · Los dibujos se guardan por símbolo.</div>
+        </div>
       </div>
     </aside>
 
@@ -97,7 +114,6 @@
       </div>
 
       <div class="chart-wrap" id="chartWrap">
-        <div class="draw-toolbar" id="drawToolbar" role="toolbar" aria-label="Herramientas de dibujo"></div>
         <div class="chart-host" id="chartHost"></div>
         <div class="chart-msg hidden" id="chartMsg"></div>
         <div class="draw-stylebar hidden" id="drawStylebar"></div>

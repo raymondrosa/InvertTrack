@@ -10,7 +10,7 @@ Cada usuario tiene **perfiles independientes** (marcas, comentarios firmados, ca
 
 | Análisis con IA | Dibujos y niveles |
 |---|---|
-| ![Pestaña IA](tools/shots/ai.png) | ![Dibujos](tools/shots/drawings.png) |
+| ![Pestaña IA](tools/shots/ai.png) | ![Pestaña Dibujos](tools/shots/draw-tab.png) |
 
 | Notas y comentarios firmados | Perfiles independientes y copias `.json` |
 |---|---|
@@ -84,7 +84,8 @@ Abre el archivo con **Chrome, Edge, Firefox o Safari** actualizados. No hace fal
 3. Cambia el marco temporal en la barra superior del gráfico: `1m · 5m · 15m · 30m · 1h · 4h · 1d · 1w`.
 4. Usa los botones de **rango** `1A · 3A · 5A · Todo` para ver un año, tres, cinco o todo el histórico disponible (carga velas diarias y ajusta la vista).
 5. Arrastra el gráfico para desplazarte, usa la rueda para hacer zoom y haz doble clic para reiniciar la vista. Arrastra los **divisores** entre paneles para ajustar el ancho del gráfico y el divisor del oscilador para su altura.
-5. A la derecha tienes cuatro pestañas: **IA**, **Cartera**, **Avisos** y **Ajustes**.
+5. El panel izquierdo tiene pestañas **Símbolos** y **Dibujos**: cambia a *Dibujos* para elegir la herramienta y vuelve a *Símbolos* para la lista. Puedes ocultar todo el panel con `‹` (se recupera con la pestaña del borde) para dejar más espacio al gráfico.
+6. A la derecha tienes las pestañas **IA**, **Cartera**, **Avisos**, **Notas** y **Ajustes**.
 
 La primera vez que entres en **Ajustes** verás el estado de los proveedores de datos. Las criptomonedas funcionan sin configurar nada; para acciones, índices y divisas reales necesitas una clave gratuita (ver §6).
 
@@ -97,6 +98,7 @@ La primera vez que entres en **Ajustes** verás el estado de los proveedores de 
 - **Oscilador inferior** (menú *Oscilador*): RSI 14, MACD (12, 26, 9) o Estocástico (14, 3). También se guarda.
 - **Crosshair** con lectura OHLC en la barra de estado.
 - **Rangos rápidos**: `1A`, `3A`, `5A` y `Todo` cargan el histórico necesario y ajustan la vista; si la serie es muy larga, el gráfico se dibuja en modo comprimido (línea de cierre) y vuelve a velas al hacer zoom.
+- **Panel de dibujo aparte**: las herramientas ya no ocupan una columna sobre el gráfico; viven en la pestaña *Dibujos* del panel izquierdo, que además puedes plegar por completo.
 - **Paneles redimensionables**: arrastra los divisores laterales para cambiar el ancho de la lista y del panel derecho; arrastra el divisor del oscilador para cambiar su altura. Doble clic restablece.
 - **Escalas arrastrables**: arrastra la **barra del eje de precio** (derecha) para estirar/comprimir la escala vertical y la **barra del eje de tiempo** (abajo) para ajustar el zoom horizontal. Doble clic en cada eje la restablece; el botón ↕ de la barra superior reinicia ambas.
 - Botón **⛶** para ajustar la vista a las últimas velas y **⤓** para descargar una **captura PNG** del gráfico (incluye tus dibujos).
@@ -104,7 +106,7 @@ La primera vez que entres en **Ajustes** verás el estado de los proveedores de 
 
 ### Herramientas de dibujo
 
-Barra vertical a la izquierda del gráfico. Se guardan **automáticamente por símbolo** y siguen ahí cuando vuelves más tarde.
+Están en el panel izquierdo, en la pestaña **Dibujos** (junto a **Símbolos**). Así el gráfico no pierde ancho. Los dibujos se guardan **automáticamente por símbolo** y siguen ahí cuando vuelves más tarde.
 
 | Herramienta | Tecla | Qué hace |
 |---|---|---|
@@ -419,8 +421,8 @@ Cada visitante guarda sus propias marcas, comentarios y cartera en su navegador 
 Este proyecto se validó en tres niveles:
 
 1. **Tests unitarios** de lógica pura (`tests/*.test.js`): indicadores (3.444 comprobaciones), mercado (1.642), dibujos (80), gráfico (67), notas (13), cartera/alertas (62) e IA (37).
-2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **90 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, rangos, fitAll, rayos de entrada, Coinbase, Pollinations, buscador de modelos y **formatos numéricos localizados**).
-3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 37 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, rango 5 años, entrada de posición, paneles redimensionados, proveedores gratuitos, escalas ajustadas, cartera auditada, último toque de la compra, **Coinbase**, **IA gratis**, **buscador de modelos**, **posición fraccionaria**, **chat IA ampliado**, **IA por sub-pestañas**, **Técnico en pestaña**, **pre/post mercado** y **informe ampliado**) revisados visualmente.
+2. **Smoke test de integración sin navegador** (`tools/smoke.js`): arranca `index.html` completo sobre un DOM simulado y verifica **94 comprobaciones** (arranque, chart, watchlist, pestañas, datos demo, indicadores, dibujos, IA, cartera, alertas, perfiles, `.json`, comentarios, coordenadas, notas, rangos, fitAll, rayos de entrada, Coinbase, Pollinations, buscador de modelos y **formatos numéricos localizados**).
+3. **Capturas reales con Edge headless** (`tools/shots.ps1`): 38 escenarios (vista principal, IA, dibujos, cartera, avisos, notas, perfiles, `.json`, ajustes, buscador, tema claro, diario, acciones demo, 1024 px, tableta, móvil, paneles colapsados, ajustes de IA, rayo con nota, coordenadas, rango 5 años, entrada de posición, paneles redimensionados, proveedores gratuitos, escalas ajustadas, cartera auditada, último toque de la compra, **Coinbase**, **IA gratis**, **buscador de modelos**, **posición fraccionaria**, **chat IA ampliado**, **IA por sub-pestañas**, **Técnico en pestaña**, **pre/post mercado**, **informe ampliado** y **pestaña Dibujos**) revisados visualmente.
 4. **Auditoría matemática de la cartera** (`tools/audit-portfolio.js`, incluida en `check-all`): **471 comprobaciones** de invariantes (P&L = valor − invertido, P&L del día, pesos de asignación al 100 %, precios sin cotización, fechas y duplicados) — **0 fallos**.
 
 Resultado final: **check-all en verde** (`tools/check-all.ps1`), arranque limpio (sin banner de error) y el archivo único `InverTrack.html` probado abriéndolo directamente desde disco.

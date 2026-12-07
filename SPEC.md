@@ -1057,3 +1057,15 @@ El informe completo en Resumen queda debajo de las tarjetas y apenas se lee; reu
 - `ai-output-focus` y `ai-chat-focus` son mutuamente excluyentes (entrar en uno desactiva el otro); cambiar de pestaña o de símbolo restaura la vista normal (las salidas se conservan/limpian según §33).
 - API `api.setOutputFocus(on)` / `_internal.setOutputFocus` para pruebas; tests: botón presente, alterna clase/aria, Esc restaura, foco exclusivo con chat, auto-foco al generar `full`, no romper scroll/copiar/detener.
 
+---
+
+## 36. Panel izquierdo con pestañas: Símbolos / Dibujos
+
+El usuario quiere la barra de herramientas de dibujo dentro del panel izquierdo, en una pestaña aparte de los símbolos, para ganar espacio en el gráfico (y poder ocultar todo el panel).
+
+- **Estructura (`index.html`)**: el panel izquierdo tiene un `.left-head` con pestañas **Símbolos · Dibujos** (`#leftTabs`, `role=tablist`, botones `data-left-tab`, aria-selected) y los botones ＋/ocultar. Debajo, `.left-panes` con `#leftPaneWatch` (watch-head + watchlist + panel-foot) y `#leftPaneDraw` (`#drawToolbar` + ayuda). La barra vertical `.draw-toolbar` **sale de `.chart-wrap`**: el gráfico usa todo el ancho; `chart-wrap` ya no reserva 54 px ni `.draw-stylebar` deja hueco.
+- **Dibujos**: `#drawToolbar` se renderiza como **cuadrícula de 2 columnas** con icono, nombre y atajo (`.draw-btn-label`, `.draw-key`), separador full-width y estado activo; scroll si no cabe. Se mantiene el `hint` y el estilo al seleccionar dibujos.
+- **Comportamiento (`js/app.js`)**: `state.leftTab` (`'watch'|'draw'`) persistido por perfil; `openLeftTab(tab)` alterna aria/paneles y oculta el botón ＋ en Dibujos. Por defecto Símbolos. ＋ vuelve a Símbolos y abre el buscador. Al colapsar el panel izquierdo se recupera con la pestaña de borde como antes; el gráfico se mantiene.
+- **Móvil/tableta**: las pestañas funcionan en el panel superpuesto; no se muestran ambas barras a la vez. El estilo antiguo `.draw-toolbar` vertical deja de usarse.
+- Tests de arnés: pestañas, paneles, `#drawToolbar` dentro de `#leftPaneDraw` y no de `#chartWrap`, botones con nombre/atajo, persistencia y ＋; smoke 19/19.
+

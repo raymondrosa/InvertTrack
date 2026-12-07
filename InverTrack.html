@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- InverTrack · build único generado 2026-12-07 11:55. Edita index.html + css/ + js/ y vuelve a ejecutar build.ps1 -->
+<!-- InverTrack · build único generado 2026-12-07 19:27. Edita index.html + css/ + js/ y vuelve a ejecutar build.ps1 -->
 
 <html lang="es" data-theme="dark">
 <head>
@@ -554,13 +554,12 @@ svg { display: block; }
   position: relative;
   min-height: 0;
   min-width: 0;
-  padding-left: 54px;
   overflow: hidden;
 }
 
 .chart-host {
   position: absolute;
-  inset: 0 0 0 54px;
+  inset: 0;
   overflow: hidden;
 }
 
@@ -669,7 +668,7 @@ html[data-theme="light"] .chart-msg.msg-demo { background: rgba(255, 255, 255, 0
 
 .draw-stylebar {
   position: absolute;
-  left: 62px;
+  left: 14px;
   bottom: 14px;
   z-index: 22;
   display: flex;
@@ -1833,6 +1832,77 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 .watch-ext .ext-down { color: var(--down); font-weight: 650; }
 html[data-view="mobile"] .top-ext { display: none; }
 
+/* ============================================================
+   15. PANEL IZQUIERDO CON PESTAÑAS: SÍMBOLOS / DIBUJOS
+   ============================================================ */
+.left-head { padding: 0 6px 0 4px; min-height: 42px; }
+.left-tabs { flex: 1 1 auto; min-width: 0; }
+.left-tabs .tab { height: 42px; padding: 0 8px; font-size: 11px; }
+.left-panes { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.left-pane { display: none; flex: 1 1 auto; min-height: 0; flex-direction: column; }
+.left-pane.active { display: flex; }
+
+.draw-tools-head { flex: none; padding: 10px 12px 6px; border-bottom: 1px solid var(--border); }
+.draw-tools-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: var(--text-2);
+}
+.draw-tools-sub { margin-top: 2px; font-size: 10px; color: var(--text-3); line-height: 1.3; }
+
+.draw-tools {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 4px;
+  padding: 8px;
+}
+.draw-tools .draw-btn {
+  width: auto;
+  height: auto;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: left;
+}
+.draw-tools .draw-btn:hover { background: var(--bg-3); color: var(--text); border-color: var(--border); }
+.draw-tools .draw-btn.active { background: var(--accent-soft); color: var(--text); border-color: var(--accent); }
+.draw-tools .draw-btn svg { width: 15px; height: 15px; flex: none; }
+.draw-tools .draw-btn-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.draw-tools .draw-key {
+  margin-left: auto;
+  flex: none;
+  font-size: 8.5px;
+  line-height: 1.4;
+  color: var(--text-3);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.draw-tools .draw-sep { grid-column: 1 / -1; height: 1px; margin: 3px 2px; background: var(--border); }
+.draw-help {
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: 7px 12px 9px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--text-3);
+}
+
 </style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23131722'/%3E%3Cpath d='M6 23l6-7 4 4 9-11' fill='none' stroke='%2326a69a' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 </head>
@@ -1882,22 +1952,39 @@ html[data-view="mobile"] .top-ext { display: none; }
   <!-- ===================== ÁREA DE TRABAJO ===================== -->
   <main class="workspace">
 
-    <!-- ---------- Panel izquierdo: watchlist ---------- -->
+    <!-- ---------- Panel izquierdo: símbolos / dibujos ---------- -->
     <aside class="left-panel" id="leftPanel">
-      <div class="panel-head">
-        <div class="panel-title">Lista de seguimiento</div>
+      <div class="panel-head left-head">
+        <div class="tabs left-tabs" id="leftTabs" role="tablist" aria-label="Panel izquierdo">
+          <button class="tab active" data-left-tab="watch" role="tab" aria-selected="true">Símbolos</button>
+          <button class="tab" data-left-tab="draw" role="tab" aria-selected="false">Dibujos</button>
+        </div>
         <div class="head-actions">
           <button class="btn icon" id="btnAddSymbol" title="Añadir símbolo">＋</button>
           <button class="btn icon" id="btnCollapseLeft" title="Ocultar panel">‹</button>
         </div>
       </div>
-      <div class="watch-head">
-        <span>Símbolo</span><span class="ta-r">Último</span><span class="ta-r">24 h</span>
-      </div>
-      <div class="watchlist" id="watchlist" role="list" aria-label="Lista de seguimiento"></div>
-      <div class="panel-foot">
-        <div class="foot-row"><span>Cotizaciones</span><b id="leftSource">—</b></div>
-        <div class="foot-row"><span>Actualizado</span><b id="leftUpdated">—</b></div>
+
+      <div class="left-panes">
+        <div class="left-pane active" id="leftPaneWatch" data-pane="watch" role="tabpanel" aria-label="Símbolos">
+          <div class="watch-head">
+            <span>Símbolo</span><span class="ta-r">Último</span><span class="ta-r">24 h</span>
+          </div>
+          <div class="watchlist" id="watchlist" role="list" aria-label="Lista de seguimiento"></div>
+          <div class="panel-foot">
+            <div class="foot-row"><span>Cotizaciones</span><b id="leftSource">—</b></div>
+            <div class="foot-row"><span>Actualizado</span><b id="leftUpdated">—</b></div>
+          </div>
+        </div>
+
+        <div class="left-pane" id="leftPaneDraw" data-pane="draw" role="tabpanel" aria-label="Herramientas de dibujo">
+          <div class="draw-tools-head">
+            <div class="draw-tools-title">Herramientas</div>
+            <div class="draw-tools-sub">Elige una y dibuja sobre el gráfico</div>
+          </div>
+          <div class="draw-tools" id="drawToolbar" role="toolbar" aria-label="Herramientas de dibujo"></div>
+          <div class="draw-help" id="drawLeftHint">Selecciona una herramienta y haz clic en el gráfico. Supr borra · Esc cancela · Los dibujos se guardan por símbolo.</div>
+        </div>
       </div>
     </aside>
 
@@ -1924,7 +2011,6 @@ html[data-view="mobile"] .top-ext { display: none; }
       </div>
 
       <div class="chart-wrap" id="chartWrap">
-        <div class="draw-toolbar" id="drawToolbar" role="toolbar" aria-label="Herramientas de dibujo"></div>
         <div class="chart-host" id="chartHost"></div>
         <div class="chart-msg hidden" id="chartMsg"></div>
         <div class="draw-stylebar hidden" id="drawStylebar"></div>
@@ -23898,6 +23984,7 @@ html[data-view="mobile"] .top-ext { display: none; }
       indicators: ['ema20', 'ema50'],
       pane: 'rsi',
       tab: 'ai',
+      leftTab: 'watch',
       collapsed: { left: false, right: false },
       collapsedTouched: false,
       layout: { left: null, right: null, paneRatio: null },
@@ -23953,6 +24040,7 @@ html[data-view="mobile"] .top-ext { display: none; }
     if (state.watchlist.indexOf(state.symbolId) < 0) state.watchlist.unshift(state.symbolId);
     if (!U.TF[state.interval]) state.interval = '1h';
     if (!Array.isArray(state.indicators)) state.indicators = ['ema20', 'ema50'];
+    if (state.leftTab !== 'draw' && state.leftTab !== 'watch') state.leftTab = 'watch';
     if (!state.settings || typeof state.settings !== 'object') state.settings = defaults().settings;
     state.settings = deepMerge(defaults().settings, state.settings);
     if (!state.layout || typeof state.layout !== 'object') state.layout = { left: null, right: null, paneRatio: null };
@@ -24107,6 +24195,7 @@ html[data-view="mobile"] .top-ext { display: none; }
       bindChartEvents();
       applyViewMode();
       reapplyLayout();
+      openLeftTab(state.leftTab);
 
       U.bus.on('chart:paneRatio', function (p) {
         if (!p || !isFinite(p.ratio)) return;
@@ -24987,6 +25076,8 @@ html[data-view="mobile"] .top-ext { display: none; }
         onclick: function () { selectTool(t.id); }
       });
       btn.innerHTML = t.icon || U.esc(t.name.slice(0, 2));
+      btn.appendChild(el('span', { class: 'draw-btn-label', text: t.name }));
+      if (t.key) btn.appendChild(el('span', { class: 'draw-key', text: t.key }));
       bar.appendChild(btn);
       if (t.id === 'cursor') bar.appendChild(el('div', { class: 'draw-sep' }));
     });
@@ -25018,6 +25109,22 @@ html[data-view="mobile"] .top-ext { display: none; }
       const t = tools.filter(function (x) { return x.id === id; })[0];
       hint.textContent = t && t.hint ? t.hint : 'Rueda: zoom · Arrastrar: desplazar · Doble clic: reiniciar';
     }
+  }
+
+  function openLeftTab(tab) {
+    const id = tab === 'draw' ? 'draw' : 'watch';
+    state.leftTab = id;
+    saveState();
+    U.$$('#leftTabs .tab').forEach(function (b) {
+      const on = b.dataset.leftTab === id;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    U.$$('.left-pane').forEach(function (p) {
+      p.classList.toggle('active', p.dataset.pane === id);
+    });
+    const addBtn = U.$('#btnAddSymbol');
+    if (addBtn) addBtn.classList.remove('hidden');
   }
 
   function renderStylebar(sel) {
@@ -26483,7 +26590,10 @@ html[data-view="mobile"] .top-ext { display: none; }
     };
 
     on('#btnSymbolPicker', 'click', function (e) { e.stopPropagation(); openSymbolPicker(); });
-    on('#btnAddSymbol', 'click', function (e) { e.stopPropagation(); openSymbolPicker(); });
+    on('#btnAddSymbol', 'click', function (e) { e.stopPropagation(); openLeftTab('watch'); openSymbolPicker(); });
+    U.$$('#leftTabs .tab').forEach(function (t) {
+      t.addEventListener('click', function () { openLeftTab(t.dataset.leftTab); });
+    });
     on('#btnProfile', 'click', function (e) { e.stopPropagation(); openProfiles(); });
     on('#btnNewAlert', 'click', function () {
       openTab('alerts');
