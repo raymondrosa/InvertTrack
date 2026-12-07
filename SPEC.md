@@ -1031,3 +1031,29 @@ Problema: las tarjetas de análisis, los botones de informes y el chat compiten 
 - API de UI: `api.setTab(name)` y `_internal.setAiTab(name)` para pruebas; `state.aiTab`.
 - Tests: 5 pestañas con roles/aria; por defecto Chat visible y tarjetas/salida ocultas; clic en Resumen muestra tarjetas; Técnico/Fundamental/Cartera muestran su botón y salida (ocultas las demás); los outputs no se mezclan (simulado con `_internal.setOutput` si aplica); «Ampliar» sigue funcionando; no regresión de chat.
 
+---
+
+## 34. Precio de pre-mercado y post-mercado (acciones/ETF)
+
+- **Datos (`js/market.js` — data-dev):** nueva API pública `IV.Market.extendedQuote(spec) -> Promise<{ok, source:'yahoo', marketState:'pre'|'regular'|'post'|'closed', pre:{price,changePct}|null, post:{price,changePct}|null, ts, error?}>`.
+  - Solo para acciones/ETF/índices (no cripto/FX/demo); usa Yahoo chart `v8/finance/chart/{symbol}?interval=1m&range=1d&includePrePost=true` a través de los `corsProxies` (cache ~60 s; nunca lanza; si no hay proxies/devuelve error silencioso).
+  - Con `meta.currentTradingPeriod` (pre/regular/post en timestamps) y arrays `timestamp/closes`: `preMarketPrice` = último cierre dentro de la ventana pre; `postMarketPrice` = último cierre dentro de post; `changePct` respecto a `chartPreviousClose`; `marketState` según ahora vs ventanas.
+  - Helper puro `parseExtendedQuote(meta, timestamps, closes, nowSec)` expuesto en `_internal` para tests (pre, post, estados PRE/REGULAR/POST/CLOSED, sin datos, arrays malformados, timezone por timestamps).
+- **UI (`js/app.js` — Lead):**
+  - `#topExtended` en el topbar junto al precio/cambio del símbolo activo: p. ej. «Pre 350,12 +0,62 %» o «Post 348,90 −0,12 %» con color y tooltip; se actualiza al cambiar de símbolo y con las cotizaciones; si no hay datos, oculto.
+  - En la watchlist, una línea compacta bajo la fila para acciones/ETF con «Pre/Post precio %» cuando exista; actualizar sin re-render completo.
+  - El precio principal y los cálculos de cartera siguen usando el precio regular; el extendido es informativo.
+  - CSS de `.top-ext`, `.watch-ext`; texto claro «pre»/«post» y fuente Yahoo.
+- Tests: parser puro, API con fetch simulado, UI con datos simulados (se muestra/oculta), no romper cripto.
+
+---
+
+## 35. «Ampliar» en los informes de IA (Resumen incluido)
+
+El informe completo en Resumen queda debajo de las tarjetas y apenas se lee; reutilizar el patrón de «Ampliar» del chat.
+
+- Botón **`#aiOutputExpand`** «⤢ Ampliar» en la cabecera de la tarjeta de salida (visible en Resumen/Técnico/Fundamental/Cartera). Activa `.ai-root.ai-output-focus`: oculta estado, sub-pestañas, tarjetas, chat, recomendación y ayudas; la tarjeta de salida ocupa todo el panel y su markdown hace scroll interno. Texto alternativo «⤡ Restaurar», `aria-pressed`, Esc restaura.
+- **Al generar el informe completo desde Resumen**, activar automáticamente `ai-output-focus` para que el informe se lea de inmediato; el usuario puede restaurar para volver a las tarjetas.
+- `ai-output-focus` y `ai-chat-focus` son mutuamente excluyentes (entrar en uno desactiva el otro); cambiar de pestaña o de símbolo restaura la vista normal (las salidas se conservan/limpian según §33).
+- API `api.setOutputFocus(on)` / `_internal.setOutputFocus` para pruebas; tests: botón presente, alterna clase/aria, Esc restaura, foco exclusivo con chat, auto-foco al generar `full`, no romper scroll/copiar/detener.
+

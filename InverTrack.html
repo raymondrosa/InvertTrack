@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- InverTrack · build único generado 2026-12-05 14:58. Edita index.html + css/ + js/ y vuelve a ejecutar build.ps1 -->
+<!-- InverTrack · build único generado 2026-12-07 11:55. Edita index.html + css/ + js/ y vuelve a ejecutar build.ps1 -->
 
 <html lang="es" data-theme="dark">
 <head>
@@ -1794,6 +1794,45 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 .mb-price { font-size: 11px; font-weight: 700; color: var(--text-2); white-space: nowrap; }
 .mb-price.free { color: var(--up); }
 
+/* ============================================================
+   14. PRECIOS PRE / POST MERCADO
+   ============================================================ */
+.top-ext {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--text-2);
+  white-space: nowrap;
+  cursor: help;
+  font-variant-numeric: tabular-nums;
+}
+.top-ext.pre { color: var(--warn); border-color: rgba(245, 166, 35, 0.45); }
+.top-ext.post { color: var(--accent); border-color: rgba(41, 98, 255, 0.45); }
+.top-ext .ext-up { color: var(--up); }
+.top-ext .ext-down { color: var(--down); }
+.watch-ext {
+  grid-column: 1 / -1;
+  margin-top: -1px;
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  padding-left: 2px;
+}
+.watch-ext .ext-label { font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px; }
+.watch-ext .ext-up { color: var(--up); font-weight: 650; }
+.watch-ext .ext-down { color: var(--down); font-weight: 650; }
+html[data-view="mobile"] .top-ext { display: none; }
+
 </style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23131722'/%3E%3Cpath d='M6 23l6-7 4 4 9-11' fill='none' stroke='%2326a69a' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 </head>
@@ -1819,6 +1858,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       <div class="sym-live">
         <span class="sym-price" id="topPrice">—</span>
         <span class="sym-chg" id="topChange">—</span>
+        <span class="top-ext hidden" id="topExtended" title="Precio de pre/post mercado (Yahoo)"></span>
       </div>
     </div>
 
@@ -4222,7 +4262,11 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
  *    bucles de reintento y nunca rechaza por histórico corto.
  *  - Extras públicos documentados: `shutdown()` (libera timers/WS/cachés, útil
  *    en tests), `intervalMap` (mapeos de intervalos por proveedor, solo lectura)
- *    y `_internal` (funciones puras de Coinbase para tests/arnés, SPEC §30).
+ *    y `_internal` (funciones puras de Coinbase y del parser pre/post para
+ *    tests/arnés, SPEC §30 y §34).
+ *  - `extendedQuote()` (SPEC §34): pre/post mercado de acciones/ETF/índices vía
+ *    Yahoo chart 1m `includePrePost=true` a través de proxies CORS, con caché
+ *    60 s y parser puro `parseExtendedQuote`; es informativo y nunca lanza.
  */
 (function (global) {
   'use strict';
@@ -4254,6 +4298,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   const MAX_WS_RETRIES = 3;       // reintentos WS (1 s, 2 s, 4 s)
   const WS_DISABLED_MS = 60000;   // pausa antes de volver a intentar WS
   const QUOTE_TTL = 45000;
+  const EXTENDED_TTL = 60000;     // 60 s para cotización pre/post mercado (SPEC §34)
   const DEMO_TICK_MS = 1500;
   const YEAR_SEC = 365 * 86400;
   const MAX_LIMIT = 12000;        // máximo de velas por petición (SPEC §22.1)
@@ -4716,6 +4761,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     cache: new Map(),
     inflight: new Map(),
     quotes: new Map(),
+    extended: new Map(),      // caché de extendedQuote (60 s, SPEC §34)
     failures: new Map(),
     fundamentals: new Map(),
     coinbaseProducts: null,   // {at, ids:Set} de /products (Exchange API)
@@ -5498,6 +5544,104 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     if (!candles.length) return { error: 'Yahoo: sin velas para el símbolo' };
     return { candles: candles, meta: result.meta || null };
   }
+
+  /* ============================================================
+   * Cotización extendida pre/post mercado (Yahoo chart 1m, SPEC §34)
+   * ============================================================ */
+  /**
+   * Función PURA: normaliza la respuesta intradía de Yahoo
+   * (`meta.currentTradingPeriod`, `timestamp[]`, `close[]`) y calcula el
+   * último precio de pre-mercado y post-mercado, su cambio % respecto a
+   * `chartPreviousClose` y el estado del mercado según `nowSec`.
+   *
+   * Ventanas (segundos Unix, del propio Yahoo):
+   *  - pre:     [pre.start, regular.start)  (o [pre.start, pre.end))
+   *  - post:    [post.start, post.end]      (o (regular.end, …) si falta post)
+   * `timestamps` van en SEGUNDOS (como los devuelve Yahoo).
+   */
+  function parseExtendedQuote(meta, timestamps, closes, nowSec) {
+    function failure(state, error) {
+      return {
+        ok: false,
+        marketState: state || 'closed',
+        hasPrePost: false,
+        pre: null,
+        post: null,
+        prevClose: null,
+        ts: isNum(Number(nowSec)) ? Number(nowSec) * 1000 : Date.now(),
+        error: error || null
+      };
+    }
+    try {
+      const now = Number(nowSec);
+      if (!isNum(now)) return failure('closed', 'nowSec inválido');
+      if (!meta || typeof meta !== 'object') return failure('closed', 'Sin metadatos de Yahoo');
+      const period = meta.currentTradingPeriod;
+      if (!period || typeof period !== 'object') return failure('closed', 'Sin currentTradingPeriod');
+      function win(name) {
+        const w = period[name];
+        if (!w || typeof w !== 'object') return null;
+        const start = Number(w.start);
+        const end = Number(w.end);
+        if (!isNum(start) || !isNum(end) || end <= start) return null;
+        return { start: start, end: end };
+      }
+      const preWin = win('pre');
+      const regWin = win('regular');
+      const postWin = win('post');
+      let marketState = 'closed';
+      if (regWin && now >= regWin.start && now < regWin.end) marketState = 'regular';
+      else if (preWin && now >= preWin.start && now < preWin.end) marketState = 'pre';
+      else if (postWin && now >= postWin.start && now <= postWin.end) marketState = 'post';
+
+      const prevClose = toFloat(meta.chartPreviousClose) != null
+        ? toFloat(meta.chartPreviousClose)
+        : toFloat(meta.previousClose);
+      const preEnd = regWin ? regWin.start : (preWin ? preWin.end : null);
+      const prePrices = [];
+      const postPrices = [];
+      const tsArr = Array.isArray(timestamps) ? timestamps : [];
+      const clArr = Array.isArray(closes) ? closes : [];
+      const n = Math.min(tsArr.length, clArr.length);
+      for (let i = 0; i < n; i++) {
+        const t = Number(tsArr[i]);
+        const c = toFloat(clArr[i]);
+        if (!isNum(t) || c == null) continue;
+        if (preWin && preEnd != null && t >= preWin.start && t < preEnd) prePrices.push({ t: t, c: c });
+        if (postWin) {
+          if (t >= postWin.start && t <= postWin.end) postPrices.push({ t: t, c: c });
+        } else if (regWin && t > regWin.end) {
+          postPrices.push({ t: t, c: c });
+        }
+      }
+      function lastPrice(list) {
+        if (!list.length) return null;
+        let best = list[0];
+        for (let i = 1; i < list.length; i++) if (list[i].t >= best.t) best = list[i];
+        const changePct = (prevClose != null && prevClose !== 0)
+          ? ((best.c - prevClose) / prevClose) * 100
+          : null;
+        return { price: best.c, changePct: changePct };
+      }
+      const pre = lastPrice(prePrices);
+      const post = lastPrice(postPrices);
+      const hasPrePost = !!meta.hasPrePostMarketData || !!(pre || post);
+      return {
+        ok: true,
+        marketState: marketState,
+        hasPrePost: hasPrePost,
+        pre: pre,
+        post: post,
+        prevClose: prevClose,
+        ts: now * 1000,
+        error: null
+      };
+    } catch (e) {
+      return failure('closed', 'No se pudo parsear la cotización extendida: ' + ((e && e.message) || e));
+    }
+  }
+  /** Alias documentado del parser puro (SPEC §34). */
+  const parseYahooExtendedQuote = parseExtendedQuote;
 
   function aggregateCandles(candles, bucketSec, limit) {
     const map = new Map();
@@ -6689,6 +6833,90 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   }
 
   /* ============================================================
+   * extendedQuote(): pre-mercado / post-mercado (Yahoo, SPEC §34)
+   * ============================================================ */
+  function extendedError(error) {
+    return {
+      ok: false,
+      source: 'yahoo',
+      marketState: 'closed',
+      hasPrePost: false,
+      pre: null,
+      post: null,
+      ts: Date.now(),
+      error: error || null
+    };
+  }
+
+  function fetchExtendedQuote(spec) {
+    const symbol = (spec.sources && spec.sources.yahoo) || spec.id;
+    const target = 'https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(symbol) +
+      '?interval=1m&range=1d&includePrePost=true';
+    const urls = proxyUrls(target);
+    // Timeout corto (SPEC §34): no bloquea la UI por un proveedor lento.
+    const deadline = Date.now() + 8000;
+    let lastError = 'sin respuesta';
+    function attempt(i) {
+      if (i >= urls.length || Date.now() > deadline) {
+        return Promise.resolve(extendedError('Yahoo: ' + lastError));
+      }
+      return httpJson(urls[i]).then(function (res) {
+        if (!res.ok) { lastError = res.error || 'sin respuesta'; return attempt(i + 1); }
+        const data = res.data;
+        const chart = data && data.chart;
+        if (!chart || chart.error || !chart.result || !chart.result[0]) {
+          lastError = (chart && chart.error && chart.error.description) || 'respuesta inválida';
+          return attempt(i + 1);
+        }
+        const result = chart.result[0];
+        const quoteObj = result.indicators && result.indicators.quote && result.indicators.quote[0];
+        const parsed = parseExtendedQuote(
+          result.meta || null,
+          result.timestamp || [],
+          (quoteObj && quoteObj.close) || [],
+          Math.floor(Date.now() / 1000)
+        );
+        return Object.assign({}, parsed, { source: 'yahoo' });
+      }, function (err) {
+        lastError = (err && err.message) || String(err);
+        return attempt(i + 1);
+      });
+    }
+    return attempt(0);
+  }
+
+  /**
+   * Cotización extendida para acciones/ETF/índices vía Yahoo (includePrePost).
+   * Cache 60 s por símbolo y dedupe de peticiones en vuelo; nunca lanza.
+   * `opts.force === true` ignora la caché.
+   */
+  function extendedQuote(specOrId, opts) {
+    opts = opts || {};
+    let spec;
+    try { spec = byId(specOrId); } catch (_) { spec = syntheticSpec('CUSTOM'); }
+    const id = spec.id;
+    if (['stock', 'etf', 'index'].indexOf(spec.type) < 0) {
+      return Promise.resolve(extendedError('La cotización extendida solo está disponible para acciones, ETF e índices.'));
+    }
+    const hit = state.extended.get(id);
+    if (!opts.force && hit && (Date.now() - hit.at) < EXTENDED_TTL) {
+      return Promise.resolve(Object.assign({}, hit.payload, { cached: true }));
+    }
+    if (!hasProxies()) {
+      return Promise.resolve(extendedError('Yahoo requiere un proxy CORS configurado (Ajustes → Mercado).'));
+    }
+    return withDedupe('extended:' + id, function () { return fetchExtendedQuote(spec); })
+      .then(function (payload) {
+        // Se cachea también el "sin datos" para no martillear al proveedor 60 s.
+        state.extended.set(id, { at: Date.now(), payload: payload });
+        return payload;
+      })
+      .catch(function (err) {
+        return extendedError('No se pudo obtener la cotización extendida: ' + ((err && err.message) || err));
+      });
+  }
+
+  /* ============================================================
    * Modo de alimentación por símbolo (ws / rest / demo)
    * ============================================================ */
   function failureActive(spec) {
@@ -7664,6 +7892,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     state.cache.clear();
     state.inflight.clear();
     state.quotes.clear();
+    state.extended.clear();
     state.failures.clear();
     state.fundamentals.clear();
     state.coinbaseProducts = null;
@@ -7706,6 +7935,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     state.cache.clear();
     state.inflight.clear();
     state.quotes.clear();
+    state.extended.clear();
     state.failures.clear();
     state.fundamentals.clear();
     state.coinbaseProducts = null;
@@ -7728,7 +7958,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 
   /**
    * Funciones puras expuestas para tests/arnés (no forman parte del contrato
-   * de UI; SPEC §30). No cambian la API pública.
+   * de UI; SPEC §30 y §34). No cambian la API pública.
    */
   const _internal = {
     coinbaseProductId: coinbaseProductId,
@@ -7737,7 +7967,9 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     parseCoinbaseProduct: parseCoinbaseProduct,
     aggregateCandles: aggregateCandlesByFactor,       // (candles, factor)
     aggregateCandlesByBucket: aggregateCandles,       // (candles, bucketSec, limit)
-    medianStepSec: medianStepSec
+    medianStepSec: medianStepSec,
+    parseExtendedQuote: parseExtendedQuote,           // (meta, timestamps, closes, nowSec)
+    parseYahooExtendedQuote: parseYahooExtendedQuote  // alias
   };
 
   IV.Market = {
@@ -7748,6 +7980,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     search: search,
     candles: candles,
     quote: quote,
+    extendedQuote: extendedQuote,
     subscribeQuotes: subscribeQuotes,
     watchCandles: watchCandles,
     fundamentals: fundamentals,
@@ -19567,6 +19800,13 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     '.ai-root.ai-chat-focus .ai-cards,.ai-root.ai-chat-focus .ai-output,.ai-root.ai-chat-focus .ai-hint,.ai-root.ai-chat-focus .ai-reco{display:none}',
     '.ai-root.ai-chat-focus .ai-head,.ai-root.ai-chat-focus .ai-subtabs{display:none}',
     '.ai-root.ai-chat-focus .ai-chat{flex:1 1 auto}',
+    '.ai-output-expand{height:20px;padding:0 6px;font-size:10px}',
+    '.ai-root.ai-output-focus .ai-head,.ai-root.ai-output-focus .ai-hint,.ai-root.ai-output-focus .ai-reco,.ai-root.ai-output-focus .ai-subtabs,.ai-root.ai-output-focus .ai-cards,.ai-root.ai-output-focus .ai-chat,.ai-root.ai-output-focus .ai-tab-help,.ai-root.ai-output-focus .ai-tab-action{display:none}',
+    '.ai-root.ai-output-focus .ai-panel.active{flex:1 1 auto;min-height:0;overflow:hidden}',
+    '.ai-root.ai-output-focus .ai-out-host{flex:1 1 auto;min-height:0}',
+    '.ai-root.ai-output-focus .ai-output{flex:1 1 auto;min-height:0}',
+    '.ai-root.ai-output-focus .ai-output .card-body{flex:1 1 auto;min-height:0}',
+    '.ai-root.ai-output-focus .ai-md{flex:1 1 auto;min-height:0}',
     '.ai-chat .card-head{flex:0 0 auto;padding:6px 9px}',
     '.ai-chat-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:6px 9px 7px}',
     '.ai-chat-log{display:flex;flex-direction:column;gap:6px;flex:1 1 auto;min-height:140px;max-height:none;overflow:auto;padding:1px}',
@@ -19608,6 +19848,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     renderTimer: null,
     busy: false,
     chatFocus: false,
+    outputFocus: false,
     keyTarget: null,
     abortCtl: null,
     chatHistory: [],
@@ -22559,6 +22800,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     state.aiTab = id;
     if (!state.mounted) return id;
     if (state.chatFocus) setChatFocus(false);
+    if (state.outputFocus) setOutputFocus(false);
     const refs = state.refs || {};
     if (refs.tabBtns) {
       AI_TAB_IDS.forEach(function (tabId) {
@@ -22613,6 +22855,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
   function setChatFocus(focus) {
     const refs = state.refs || {};
     if (focus && state.aiTab !== 'chat') setAiTab('chat');
+    if (focus && state.outputFocus) setOutputFocus(false);
     state.chatFocus = !!focus;
     if (refs.root) refs.root.classList.toggle('ai-chat-focus', state.chatFocus);
     if (refs.btnExpand) {
@@ -22630,9 +22873,43 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     return setChatFocus(!state.chatFocus);
   }
 
+  /**
+   * Activa/desactiva el modo «informe a pantalla completa» (SPEC §35):
+   * oculta estado, pestañas, tarjetas y chat; la salida llena el panel.
+   * Es exclusivo con ai-chat-focus.
+   */
+  function setOutputFocus(focus) {
+    const refs = state.refs || {};
+    const on = !!focus;
+    if (on) {
+      if (state.aiTab === 'chat') setAiTab('resumen');
+      if (state.chatFocus) setChatFocus(false);
+    }
+    state.outputFocus = on;
+    if (refs.root) refs.root.classList.toggle('ai-output-focus', state.outputFocus);
+    if (refs.btnOutputExpand) {
+      try {
+        refs.btnOutputExpand.setAttribute('aria-pressed', state.outputFocus ? 'true' : 'false');
+        refs.btnOutputExpand.title = state.outputFocus ? 'Restaurar la pestaña (Esc)' : 'Ampliar el informe (Esc para restaurar)';
+        refs.btnOutputExpand.textContent = state.outputFocus ? '⤡ Restaurar' : '⤢ Ampliar';
+      } catch (_) { /* ignore */ }
+    }
+    if (state.outputFocus) {
+      renderMarkdown(false);
+      const out = refs.out;
+      if (out) { try { out.scrollTop = 0; } catch (_) { /* ignore */ } }
+    }
+    return state.outputFocus;
+  }
+
+  function toggleOutputFocus() {
+    return setOutputFocus(!state.outputFocus);
+  }
+
   function onDocKeydown(e) {
-    if (!e || e.key !== 'Escape' || !state.chatFocus) return;
-    setChatFocus(false);
+    if (!e || e.key !== 'Escape') return;
+    if (state.chatFocus) { setChatFocus(false); return; }
+    if (state.outputFocus) setOutputFocus(false);
   }
 
   /** Escucha Esc en document (burbuja); un modal abierto detiene la propagación. */
@@ -22643,12 +22920,6 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     if (!target) return;
     state.keyTarget = target;
     target.addEventListener('keydown', onDocKeydown);
-    try {
-      if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
-      }
-      if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
-      }
-    } catch (_) {}
   }
 
   function unbindEscKey() {
@@ -22982,6 +23253,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     const key = mode;
     const tabId = OUTPUT_TAB[key] || 'resumen';
     setAiTab(tabId);
+    /* SPEC §35: al generar el informe completo desde Resumen, ampliarlo para leerlo. */
+    if (mode === 'full') setOutputFocus(true);
     const symbol = safeSymbol();
     const interval = safeInterval();
     const candles = safeCandles();
@@ -23087,7 +23360,10 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       }
       scheduleCardsRefresh();
       refreshPortfolioButton();
-      if (!state.busy) clearAllOutputs();
+      if (!state.busy) {
+        clearAllOutputs();
+        setOutputFocus(false);
+      }
     });
     add('app:settings', function () { refreshStatus(); });
     add('app:quotes', function () { refreshPortfolioButton(); });
@@ -23111,6 +23387,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     state.offs = [];
     unbindEscKey();
     state.chatFocus = false;
+    state.outputFocus = false;
     if (state.el && U && typeof U.clear === 'function') {
       try { U.clear(state.el); } catch (_) { /* ignore */ }
     }
@@ -23224,12 +23501,18 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       title: 'Copiar la salida de esta pestaña en markdown',
       on: { click: copyOutput }
     }, 'Copiar');
+    refs.btnOutputExpand = mk('button', {
+      class: 'btn sm ghost ai-output-expand',
+      attrs: { id: 'aiOutputExpand', type: 'button', 'aria-pressed': 'false' },
+      title: 'Ampliar el informe (Esc para restaurar)',
+      on: { click: function () { toggleOutputFocus(); } }
+    }, '⤢ Ampliar');
     refs.out = mk('div', { class: 'md ai-md', attrs: { 'aria-live': 'polite' } });
     refs.outEmpty = mk('div', { class: 'ai-placeholder small muted' });
     refs.outCard = mk('div', { class: 'card ai-output ai-out-empty' },
       mk('div', { class: 'card-head row between center' },
         refs.outTitle,
-        mk('div', { class: 'ai-row' }, refs.btnStop, refs.btnCopy)),
+        mk('div', { class: 'ai-row' }, refs.btnStop, refs.btnCopy, refs.btnOutputExpand)),
       mk('div', { class: 'card-body' }, refs.outEmpty, refs.out));
 
     function makePanel(id) {
@@ -23375,6 +23658,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
         return sendChat();
       },
       focusChat: setChatFocus,
+      setOutputFocus: setOutputFocus,
       setTab: function (name) { return setAiTab(name); },
       destroy: destroy
     };
@@ -23408,7 +23692,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
    * API pública
    * ============================================================ */
   IV.AI = {
-    VERSION: '1.4.0',
+    VERSION: '1.5.0',
     /** Catálogo ordenado de proveedores (gratis/local → pago barato → premium). */
     PROVIDERS: PROVIDERS,
     /** Entrada del catálogo para un id (con alias y fallback). */
@@ -23429,6 +23713,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       THINKING_HTML: THINKING_HTML,
       setChatFocus: setChatFocus,
       toggleChatFocus: toggleChatFocus,
+      setOutputFocus: setOutputFocus,
+      toggleOutputFocus: toggleOutputFocus,
       setAiTab: setAiTab,
       activeTabId: activeTabId,
       activeOutputKey: activeOutputKey,
@@ -23588,6 +23874,9 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
 
   let quotes = Object.create(null);
   let quotesUnsub = null;
+  const EXTENDED_TTL_MS = 45000;
+  const extendedQuotes = Object.create(null);
+  const extendedInFlight = Object.create(null);
   let candlesUnsub = null;
   let loadToken = 0;
   let clockTimer = null;
@@ -24246,6 +24535,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     const token = ++loadToken;
 
     state.symbolId = id;
+    hideTopExtended();
     if (state.watchlist.indexOf(id) < 0) {
       state.watchlist.push(id);
       renderWatchlist();
@@ -24364,6 +24654,7 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
         paintTopPrice(q);
       }
     });
+    loadExtendedQuotes(map);
     const lu = U.$('#leftUpdated');
     if (lu) lu.textContent = 'ahora';
     const ls = U.$('#leftSource');
@@ -24388,6 +24679,124 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
       chgEl.textContent = U.isNum(q.changePct) ? U.fmt.pct(q.changePct) : '—';
       chgEl.className = 'sym-chg ' + (up ? 'up' : down ? 'down' : '');
     }
+  }
+
+  /* ============================================================
+   * Precio extendido: pre-mercado / post-mercado (acciones/ETF)
+   * ============================================================ */
+  function isStockLikeSpec(spec) {
+    return !!spec && (spec.type === 'stock' || spec.type === 'etf' || spec.type === 'index');
+  }
+
+  function extendedPick(ext) {
+    if (!ext || ext.ok === false) return null;
+    const pre = ext.pre && isFinite(ext.pre.price) ? ext.pre : null;
+    const post = ext.post && isFinite(ext.post.price) ? ext.post : null;
+    if (!pre && !post) return null;
+    const st = String(ext.marketState || '').toLowerCase();
+    if (st === 'pre' && pre) return { kind: 'pre', label: 'Pre', item: pre };
+    if (st === 'post' && post) return { kind: 'post', label: 'Post', item: post };
+    if (post) return { kind: 'post', label: 'Post', item: post };
+    return pre ? { kind: 'pre', label: 'Pre', item: pre } : null;
+  }
+
+  function extendedTitle(ext) {
+    const parts = [];
+    if (ext && ext.pre && isFinite(ext.pre.price)) {
+      parts.push('Pre ' + U.fmt.price(ext.pre.price) + ' ' + U.fmt.pct(ext.pre.changePct));
+    }
+    if (ext && ext.post && isFinite(ext.post.price)) {
+      parts.push('Post ' + U.fmt.price(ext.post.price) + ' ' + U.fmt.pct(ext.post.changePct));
+    }
+    let st = ext && ext.marketState ? ' · mercado: ' + ext.marketState : '';
+    return (parts.length ? parts.join(' · ') : 'Precio extendido') + st + ' · Yahoo Finance';
+  }
+
+  function paintTopExtended(ext) {
+    const node = U.$('#topExtended');
+    if (!node) return;
+    const pick = extendedPick(ext);
+    node.classList.remove('pre', 'post');
+    if (!pick) {
+      node.classList.add('hidden');
+      node.textContent = '';
+      node.title = 'Precio de pre/post mercado (Yahoo)';
+      return;
+    }
+    node.classList.remove('hidden');
+    node.classList.add(pick.kind);
+    U.clear(node);
+    node.appendChild(document.createTextNode(pick.label + ' '));
+    node.appendChild(document.createTextNode(U.fmt.price(pick.item.price) + ' '));
+    const pct = el('span', {
+      class: pick.item.changePct > 0 ? 'ext-up' : (pick.item.changePct < 0 ? 'ext-down' : ''),
+      text: U.isNum(pick.item.changePct) ? U.fmt.pct(pick.item.changePct) : '—'
+    });
+    node.appendChild(pct);
+    node.title = extendedTitle(ext);
+  }
+
+  function paintWatchExtended(id, ext) {
+    const row = document.getElementById('wrow-' + cssId(id));
+    if (!row) return;
+    const line = row.querySelector('.watch-ext');
+    if (!line) return;
+    const pick = extendedPick(ext);
+    U.clear(line);
+    line.classList.remove('pre', 'post');
+    if (!pick) {
+      line.classList.add('hidden');
+      line.textContent = '';
+      line.title = '';
+      return;
+    }
+    line.classList.remove('hidden');
+    line.classList.add(pick.kind);
+    line.appendChild(el('span', { class: 'ext-label', text: pick.label + ' ' }));
+    line.appendChild(document.createTextNode(U.fmt.price(pick.item.price) + ' '));
+    line.appendChild(el('span', {
+      class: pick.item.changePct > 0 ? 'ext-up' : (pick.item.changePct < 0 ? 'ext-down' : ''),
+      text: U.isNum(pick.item.changePct) ? U.fmt.pct(pick.item.changePct) : '—'
+    }));
+    line.title = extendedTitle(ext);
+  }
+
+  /** Pinta un dato extendido ya obtenido (también usado por pruebas). */
+  function applyExtendedQuote(id, ext) {
+    if (ext && ext.ok === false) ext = null;
+    paintWatchExtended(id, ext);
+    if (id === state.symbolId) paintTopExtended(ext);
+    return ext;
+  }
+
+  function hideTopExtended() {
+    paintTopExtended(null);
+  }
+
+  function loadExtendedQuotes(map) {
+    if (!IV.Market || typeof IV.Market.extendedQuote !== 'function') return;
+    Object.keys(map || {}).forEach(function (id) {
+      const spec = specFor(id);
+      if (!isStockLikeSpec(spec)) return;
+      const q = map[id];
+      if (q && q.demo) { applyExtendedQuote(id, null); return; }
+      const cached = extendedQuotes[id];
+      if (cached && Date.now() - cached.at < EXTENDED_TTL_MS) {
+        applyExtendedQuote(id, cached.ext);
+        return;
+      }
+      if (extendedInFlight[id]) return;
+      extendedInFlight[id] = true;
+      Promise.resolve(IV.Market.extendedQuote(spec)).then(function (ext) {
+        delete extendedInFlight[id];
+        if (!ext || !ext.ok) { applyExtendedQuote(id, null); return; }
+        extendedQuotes[id] = { ext: ext, at: Date.now() };
+        applyExtendedQuote(id, ext);
+      }, function () {
+        delete extendedInFlight[id];
+        applyExtendedQuote(id, null);
+      });
+    });
   }
 
   function updateSymbolHeader(spec) {
@@ -24505,6 +24914,8 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
         class: 'watch-del', title: 'Quitar de la lista', attrs: { 'aria-label': 'Quitar ' + (spec.label || id) },
         onclick: function (e) { e.stopPropagation(); removeWatch(id); }
       }, '✕'));
+      row.appendChild(el('span', { class: 'watch-ext hidden' }));
+      if (extendedQuotes[id]) paintWatchExtended(id, extendedQuotes[id].ext);
       box.appendChild(row);
     });
   }
@@ -26246,7 +26657,9 @@ html[data-view="mobile"] .right-panel { width: min(92vw, 360px) !important; }
     syncPositionRays: syncPositionRays,
     /* IA gratis y buscador de modelos (SPEC §29) */
     openModelBrowser: openModelBrowser,
-    activateFreeAi: activateFreeAi
+    activateFreeAi: activateFreeAi,
+    /* Precio extendido pre/post mercado (SPEC §34) */
+    applyExtendedQuote: applyExtendedQuote
   };
 
   // Arranque automático
